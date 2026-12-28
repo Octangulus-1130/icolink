@@ -18,14 +18,15 @@ export function createLifecycle(ctx) {
   } = ctx;
   const { selectTemplate, newDraft, renderAddButtons, renderTemplateList } = ctx;
 
-  async function open() {
+  async function open(options = {}) {
     if (!dom.view) return;
+    const silent = options && options.silent === true;
     // 已经加载过就别重来：再走一遍 loadTemplates → selectTemplate 会把
     // 画布上未保存的改动悄悄换掉。切走再切回来应该还是原来那张图。
     if (state.ready && state.current) {
       // 离开视图时 suspend 停了轮询，运行本身仍在继续：回来要接着看（R2-05）。
       resumePolling?.();
-      dom.canvas?.focus();
+      if (!silent) dom.canvas?.focus();
       return;
     }
     try {
@@ -43,9 +44,9 @@ export function createLifecycle(ctx) {
         state.templates.find((item) => item.id === remembered)?.id ||
         state.templates[0]?.id ||
         '';
-      if (pick) await selectTemplate(pick);
-      else newDraft();
-      dom.canvas.focus();
+      if (pick) await selectTemplate(pick, { silent: true });
+      else newDraft({ silent: true });
+      if (!silent) dom.canvas?.focus();
     } catch (error) {
       notify(errorText(error), 'error');
     }
@@ -92,5 +93,10 @@ export function createLifecycle(ctx) {
     renderTemplateList();
   }
 
-  return { open, close, suspend, loadTemplates };
+  async function ensureContext() {
+    if (!state.ready) await loadContext();
+    await loadTemplates();
+  }
+
+  return { open, close, suspend, loadTemplates, ensureContext };
 }

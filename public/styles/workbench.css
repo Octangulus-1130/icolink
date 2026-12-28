@@ -1,0 +1,656 @@
+/* icolink · 常驻双视窗工作台样式（批次 1a）
+   只影响会话视图（body[data-view='sessions']）；工作流/触发器视图保持原布局。
+   颜色全部走 styles.css 的语义变量，明暗主题自动跟随。 */
+
+/* ── 主区网格：工具栏跨列，左对话 + 分隔条 + 右画布 ─────────── */
+body[data-view='sessions']:not(.legacy-workbench) .main {
+  display: grid;
+  grid-template-columns:
+    calc((100% - 6px) * var(--wb-ratio, 0.6))
+    6px
+    minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'toolbar toolbar toolbar'
+    'chat split graph'
+    'composer split graph';
+  min-height: 0;
+  overflow: hidden;
+}
+
+body[data-view='sessions']:not(.legacy-workbench) .main > .toolbar {
+  grid-area: toolbar;
+}
+body[data-view='sessions']:not(.legacy-workbench) .main > .stage {
+  grid-area: chat;
+  min-height: 0;
+}
+body[data-view='sessions']:not(.legacy-workbench) .main > .composer {
+  grid-area: composer;
+}
+body[data-view='sessions']:not(.legacy-workbench) .main > #workbench-splitter {
+  grid-area: split;
+}
+body[data-view='sessions']:not(.legacy-workbench) .main > #graph-pane {
+  grid-area: graph;
+}
+
+.main.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+/* 会话工具栏在 960 等较窄桌面宽度下给标题保底宽度，避免被右侧动作挤成 0 后
+   预算/副标题逐字竖排把整条工具栏撑高、进而挤压舞台。 */
+body[data-view='sessions']:not(.legacy-workbench) .main > .toolbar .titles {
+  flex: 1 1 120px;
+  min-width: 120px;
+}
+body[data-view='sessions']:not(.legacy-workbench) .main > .toolbar .toolbar-actions {
+  flex: 0 0 auto;
+}
+
+/* ── 工具栏里的画布切换与窄屏页签 ───────────────────────────── */
+.wb-narrow-tabs {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control, 8px);
+  background: var(--surface-2);
+  flex: none;
+}
+.wb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 600 var(--text-xs, 12px) / 1 var(--font-ui);
+  cursor: pointer;
+}
+.wb-tab[aria-selected='true'] {
+  background: var(--surface);
+  color: var(--content);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.wb-tab-dot {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--err);
+  color: var(--on-status);
+  font-size: 10px;
+  line-height: 1;
+}
+.wb-toggle {
+  flex: none;
+}
+
+/* ── 分隔条（可拖拽 + 键盘可调） ─────────────────────────────── */
+#workbench-splitter {
+  position: relative;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  outline: none;
+  z-index: 2;
+}
+#workbench-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: var(--separator);
+  transition: background-color 120ms ease;
+}
+#workbench-splitter:hover::after,
+#workbench-splitter:focus-visible::after,
+.main.is-resizing #workbench-splitter::after {
+  background: var(--accent);
+}
+#workbench-splitter:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* ── 右栏画布容器 ───────────────────────────────────────────── */
+#graph-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-window);
+  border-left: 1px solid var(--separator);
+  overflow: hidden;
+}
+.graph-pane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.graph-pane-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.graph-pane-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--content);
+  white-space: nowrap;
+}
+.graph-turn-badge,
+.graph-legacy-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warn-weak);
+  color: var(--warn);
+  white-space: nowrap;
+}
+.graph-legacy-badge {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.graph-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.graph-turn-picker select {
+  max-width: 150px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--content);
+  font: inherit;
+  font-size: 12px;
+}
+.graph-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.graph-canvas-host {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+}
+.graph-collapsed-rail {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  height: 100%;
+}
+
+/* 折叠态：右栏收成 40px 竖条，只留展开按钮与状态点。
+   只在 ≥900px 桌面宽度生效；窄屏用「对话/画布」页签而不是折叠态。
+   全屏画布（is-graph-full）只临时覆盖布局，不隐藏画布内部。 */
+@media (min-width: 900px) {
+  body[data-view='sessions']:not(.legacy-workbench) .main.is-graph-collapsed:not(.is-graph-full) {
+    grid-template-columns: minmax(0, 1fr) 0 40px;
+  }
+  .main.is-graph-collapsed:not(.is-graph-full) #workbench-splitter {
+    display: none;
+  }
+  .main.is-graph-collapsed #graph-pane {
+    border-left: 1px solid var(--separator);
+  }
+  .main.is-graph-collapsed:not(.is-graph-full) #graph-pane .graph-pane-head,
+  .main.is-graph-collapsed:not(.is-graph-full) #graph-pane .graph-body,
+  .main.is-graph-collapsed:not(.is-graph-full) #graph-pane .node-inspector {
+    display: none !important;
+  }
+  .main.is-graph-collapsed:not(.is-graph-full) #graph-pane .graph-collapsed-rail {
+    display: flex;
+  }
+}
+.graph-expand-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--content-2);
+  cursor: pointer;
+}
+.graph-expand-btn .ico {
+  transform: rotate(180deg);
+}
+.graph-rail-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.graph-rail-dot.is-failed {
+  background: var(--err);
+}
+
+/* 全屏画布：隐藏左栏与分隔条 */
+body[data-view='sessions']:not(.legacy-workbench) .main.is-graph-full {
+  grid-template-columns: 0 0 minmax(0, 1fr);
+}
+.main.is-graph-full .stage,
+.main.is-graph-full .composer,
+.main.is-graph-full #workbench-splitter {
+  visibility: hidden;
+  pointer-events: none;
+}
+.main.is-graph-full #graph-pane {
+  border-left: 0;
+}
+
+/* ── 运行态只读画布 ─────────────────────────────────────────── */
+.graph-canvas {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.graph-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface);
+}
+.graph-tool {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.graph-tool .ico {
+  width: 14px;
+  height: 14px;
+}
+.graph-zoom-label {
+  min-width: 40px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--content-2);
+  font-variant-numeric: tabular-nums;
+}
+.graph-run-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--content-2);
+  white-space: nowrap;
+}
+.graph-run-status::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--separator-strong);
+}
+.graph-run-status[data-status='ok'] {
+  color: var(--ok);
+}
+.graph-run-status[data-status='ok']::before {
+  background: var(--ok);
+}
+.graph-run-status[data-status='failed'] {
+  color: var(--err);
+}
+.graph-run-status[data-status='failed']::before {
+  background: var(--err);
+}
+.graph-run-status[data-status='running'] {
+  color: var(--accent-text);
+}
+.graph-run-status[data-status='running']::before {
+  background: var(--accent);
+}
+.graph-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sunken);
+  touch-action: none;
+  outline: none;
+}
+.graph-viewport:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.graph-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.graph-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.graph-edge {
+  fill: none;
+  stroke: var(--separator-strong);
+  stroke-width: 1.6;
+}
+.graph-edge.is-done {
+  stroke: var(--ok);
+}
+.graph-edge.is-failed {
+  stroke: var(--err);
+}
+.graph-edge.is-running {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+  animation: graph-dash 1s linear infinite;
+}
+.graph-edge.is-round {
+  stroke-dasharray: 2 4;
+}
+.graph-edge {
+  transition: opacity 150ms ease;
+}
+.graph-edge.is-dimmed {
+  opacity: 0.18;
+}
+.graph-edge.is-focused {
+  stroke-width: 2.2;
+}
+.graph-groups {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.graph-group {
+  position: absolute;
+  border: 1px dashed var(--separator-strong);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.graph-group-head {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--content-2);
+  font: 600 12px/1 var(--font-ui);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.graph-group-head:hover {
+  border-color: var(--accent);
+  color: var(--content);
+}
+.graph-group-arrow {
+  font-size: 11px;
+  line-height: 1;
+}
+.graph-group.is-collapsed {
+  background: transparent;
+}
+@keyframes graph-dash {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+.graph-nodes {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.graph-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--separator-strong);
+  border-left: 4px solid var(--separator-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--content);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-sizing: border-box;
+  transition:
+    opacity 150ms ease,
+    box-shadow 120ms ease,
+    border-color 120ms ease;
+}
+.graph-node:hover {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+.graph-node[data-status='ok'] {
+  border-left-color: var(--ok);
+}
+.graph-node[data-status='failed'] {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 5%, var(--surface));
+}
+.graph-node[data-status='running'] {
+  border-left-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-weak-2);
+}
+.graph-node[data-status='blocked'] {
+  border-left-color: var(--warn);
+}
+.graph-node[data-status='cancelled'],
+.graph-node[data-status='skipped'] {
+  border-left-color: var(--content-3);
+  opacity: 0.75;
+}
+.graph-node.is-selected {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  background: var(--surface-2);
+}
+.graph-node.is-dimmed {
+  opacity: 0.35;
+}
+.graph-node.is-human {
+  border-color: var(--warn);
+}
+.gn-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.gn-kind {
+  flex: none;
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.gn-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+.gn-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--content-2);
+}
+.gn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--separator-strong);
+  flex: none;
+}
+.gn-status[data-status='ok'] {
+  color: var(--ok);
+}
+.gn-status[data-status='ok'] .gn-dot {
+  background: var(--ok);
+}
+.gn-status[data-status='failed'] {
+  color: var(--err);
+}
+.gn-status[data-status='failed'] .gn-dot {
+  background: var(--err);
+}
+.gn-status[data-status='running'] {
+  color: var(--accent-text);
+}
+.gn-status[data-status='running'] .gn-dot {
+  background: var(--accent);
+}
+.gn-status[data-status='blocked'] .gn-dot {
+  background: var(--warn);
+}
+.gn-status.is-human {
+  color: var(--warn);
+}
+.gn-status.is-human .gn-dot {
+  background: var(--warn);
+}
+.gn-meta {
+  font-size: 12px;
+  color: var(--content-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gn-meta.is-error {
+  color: var(--err);
+}
+.graph-canvas.is-zoom-far .gn-meta,
+.graph-canvas.is-zoom-far .gn-kind,
+.graph-canvas.is-zoom-far .gn-status-text {
+  display: none;
+}
+.graph-canvas.is-zoom-far .graph-node {
+  justify-content: center;
+}
+.graph-empty,
+.graph-loading,
+.graph-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+  color: var(--content-2);
+  font-size: 13px;
+}
+.graph-empty {
+  pointer-events: none;
+}
+.graph-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--content);
+}
+.graph-empty-copy {
+  margin: 0;
+  font-size: 12px;
+  color: var(--content-3);
+}
+.graph-error {
+  background: var(--surface);
+  pointer-events: auto;
+}
+.graph-minimap {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 96px;
+  height: 64px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  overflow: hidden;
+  z-index: 2;
+  opacity: 0.85;
+}
+.graph-minimap-dots {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.graph-minimap-dot {
+  position: absolute;
+  width: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--separator-strong);
+}
+.graph-minimap-dot.is-ok {
+  background: var(--ok);
+}
+.graph-minimap-dot.is-failed {
+  background: var(--err);
+}
+.graph-minimap-dot.is-running {
+  background: var(--accent);
+}
+.graph-minimap-dot.is-selected {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 1px;
+}

@@ -6,7 +6,7 @@ export function editorDom() {
   const dom = {
     // 工作流现在是主区里的视图，不再是 <dialog>。
     view: document.getElementById('view-workflows'),
-    sub: document.getElementById('wf-sub'),
+    sub: undefined,
     templates: document.getElementById('wf-templates'),
     sideEmpty: document.getElementById('wf-side-empty'),
     count: document.getElementById('wf-count'),
@@ -60,7 +60,6 @@ export function editorDom() {
     previewCancel: document.getElementById('wf-preview-cancel'),
     closePreview: document.getElementById('close-wf-preview'),
     run: document.getElementById('wf-run'),
-    newBtn: document.getElementById('wf-new'),
     // D3：模板检索/筛选
     templateSearch: document.getElementById('wf-template-search'),
     templateDomain: document.getElementById('wf-template-domain'),
@@ -75,7 +74,6 @@ export function editorDom() {
     exampleList: document.getElementById('wf-example-list'),
     exampleNote: document.getElementById('wf-example-note'),
     exampleClose: document.getElementById('wf-example-close'),
-    close: document.getElementById('wf-close'),
     layout: document.getElementById('wf-layout'),
     zoomIn: document.getElementById('wf-zoom-in'),
     zoomOut: document.getElementById('wf-zoom-out'),

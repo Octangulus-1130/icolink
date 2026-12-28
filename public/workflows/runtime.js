@@ -33,6 +33,7 @@ function syncBusy(ctx) {
   mark(dom.trial, state.trialPending);
 }
 
+// eslint-disable-next-line complexity -- 保存前校验/命名/元数据字段拼装集中一次请求
 async function save(ctx, { silent = false } = {}) {
   const { state, request, notify, errorText, t, loadTemplates, render, renderProblems } = ctx;
   if (state.saving) return false;
@@ -45,6 +46,7 @@ async function save(ctx, { silent = false } = {}) {
   if (problems.length) {
     state.problems = problems;
     renderProblems();
+    ctx.onEvent?.('validation:failed', { message: problems[0].message, count: problems.length });
     notify(t(problems[0].message), 'error');
     return false;
   }
@@ -78,6 +80,12 @@ async function save(ctx, { silent = false } = {}) {
     await loadTemplates();
     render();
     if (!silent) notify(t('已保存'));
+    ctx.onEvent?.('template:saved', {
+      id: state.current?.id || '',
+      name: state.current?.name || '',
+      version: state.current?.version || 1,
+      silent,
+    });
     return true;
   } catch (error) {
     notify(errorText(error), 'error');
@@ -290,6 +298,7 @@ async function rerunSelected(ctx) {
     renderCanvas();
     renderFooter();
     startPolling(data.run.id);
+    ctx.onEvent?.('run:started', { run: data.run });
     ctx.onRunStarted?.(data.run.id, data.run);
   } catch (error) {
     notify(errorText(error), 'error');
@@ -623,6 +632,7 @@ async function openPreview(ctx) {
   if (problems.length) {
     state.problems = problems;
     renderProblems();
+    ctx.onEvent?.('validation:failed', { message: problems[0].message, count: problems.length });
     notify(t(problems[0].message), 'error');
     return;
   }
@@ -668,6 +678,14 @@ async function runTemplate(ctx) {
   const { save: saveNow, renderFooter, startPolling } = ctx.run;
   // 保存、参数对话框、POST 全程持锁：连点两次「运行」不能启动两次（R2-04）。
   if (state.runPending) return;
+  const problems = validateDraft(state.nodes);
+  if (problems.length) {
+    state.problems = problems;
+    ctx.renderProblems?.();
+    ctx.onEvent?.('validation:failed', { message: problems[0].message, count: problems.length });
+    notify(t(problems[0].message), 'error');
+    return;
+  }
   state.runPending = true;
   syncBusy(ctx);
   try {
@@ -703,6 +721,7 @@ async function runTemplate(ctx) {
       startPolling(data.run.id);
       // 工作流视图发出的运行也是「正在跑的那一条」：会话侧的停止按钮、发送锁、
       // 历史列表都要跟着它走（R2-01 / R2-12）。
+      ctx.onEvent?.('run:started', { run: data.run });
       ctx.onRunStarted?.(data.run.id, data.run);
     } catch (error) {
       notify(errorText(error), 'error');

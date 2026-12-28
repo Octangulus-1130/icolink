@@ -42,12 +42,12 @@ function edgeClassName(branch, info, selected) {
   return classes.join(' ');
 }
 
-function appendEdgeLabel(svg, a, b, branch) {
+function appendEdgeLabel(svg, a, b, branch, selected = false) {
   if (branch === null) return;
   const label = svgEl('text', {
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2 - 6,
-    class: `wf-edge-label ${branch ? 'is-true' : 'is-false'}`,
+    class: `wf-edge-label ${branch ? 'is-true' : 'is-false'}${selected ? ' is-active' : ''}`,
     'text-anchor': 'middle',
   });
   label.textContent = t(branch ? '成立' : '不成立');
@@ -82,10 +82,12 @@ function drawNodeEdges(ctx, node) {
       svgEl('path', {
         d,
         class: edgeClassName(branch, info, selected),
+        'data-from': depId,
+        'data-to': node.id,
         'marker-end': 'url(#wf-arrow)',
       }),
     );
-    appendEdgeLabel(svg, a, b, branch);
+    appendEdgeLabel(svg, a, b, branch, selected);
   }
 }
 

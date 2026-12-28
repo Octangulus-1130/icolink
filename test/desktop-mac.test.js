@@ -265,6 +265,18 @@ test('前端分流：is-mac 加入 body、隐藏 Windows 自绘按钮；Windows 
   assert.match(css, /body\.is-mac \.brand\s*\{[^}]*padding-left:\s*82px/);
   assert.match(css, /body\.is-mac \.window\.is-sidebar-collapsed \.toolbar\s*\{[^}]*padding-left:\s*84px/);
   assert.match(css, /body\.is-mac\.is-fullscreen \.brand/);
+  // R4：极窄 44px 图标栏回归；macOS 交通灯避让改到图标栏顶部，全屏时收回。
+  const redesign = read('public/styles/redesign.css');
+  const r3 = read('public/styles/r3.css');
+  const r4 = read('public/styles/r4.css');
+  const indexHtml = read('public/index.html');
+  assert.match(redesign, /body\.is-mac \.side-head\s*\{[^}]*padding-left:\s*34px/);
+  assert.ok(indexHtml.includes('id="rail"'), 'R4 重新渲染左侧极窄图标栏');
+  assert.match(r4, /grid-template-columns:\s*44px 264px minmax\(0, 1fr\)/);
+  assert.match(r4, /body\.is-mac \.rail\s*\{[^}]*padding-top:\s*38px/);
+  assert.match(r4, /body\.is-mac\.is-fullscreen \.rail\s*\{[^}]*padding-top:\s*8px/);
+  assert.match(r3, /body\.is-mac \.side-head\s*\{[^}]*padding-left:\s*34px/);
+  assert.match(r3, /body\.is-mac\.is-fullscreen \.side-head\s*\{[^}]*padding-left:\s*14px/);
   // 全屏+侧栏折叠：用长写保留基础 .brand 的 right(10px)/bottom(13px)，不用 padding 简写清空。
   assert.match(
     css,

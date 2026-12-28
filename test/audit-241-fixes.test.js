@@ -572,6 +572,7 @@ test('P2-10 跨进程取消 202 后舞台停止按钮保持停止中，直到终
       cancelPendingRuns: new Set(),
     };
     let applyCount = 0;
+    let settleCount = 0;
     let syncCount = 0;
     let toastText = '';
     const controller = createRunStreamController({
@@ -583,6 +584,9 @@ test('P2-10 跨进程取消 202 后舞台停止按钮保持停止中，直到终
       runViewController: {
         applyRun: () => {
           applyCount += 1;
+        },
+        settleRunUI: () => {
+          settleCount += 1;
         },
         refreshHistory: async () => {},
       },
@@ -621,6 +625,7 @@ test('P2-10 跨进程取消 202 后舞台停止按钮保持停止中，直到终
     assert.ok(scheduled.length >= 1);
     await scheduled[0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(settleCount, 1, '跨进程终态确认必须调用 settleRunUI 收尾');
     assert.equal(state.cancelPending, false);
     assert.equal(state.cancelPendingRuns.has('run_cross001'), false);
   } finally {

@@ -1,0 +1,607 @@
+/* icolink · R4 壳层收口：极窄图标栏 + 单一会话侧栏 + 顶部极简标签头 + 底部停靠输入面板
+   加载于 r3.css 之后；只在 r3 冷峻低饱和令牌与结构之上重排壳层，不引入新色系。 */
+
+/* ── 1. 外壳三列：44px 图标栏 / 会话侧栏 / 主区 ─────────────── */
+.window {
+  grid-template-columns: 44px 264px minmax(0, 1fr);
+}
+.window.is-sidebar-collapsed {
+  grid-template-columns: 44px 0 minmax(0, 1fr);
+}
+.rail {
+  grid-column: 1;
+  position: relative;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 44px;
+  min-width: 44px;
+  padding: 8px 0 10px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--separator);
+  overflow: visible;
+}
+.sidebar {
+  grid-column: 2;
+  width: 264px;
+  max-width: 264px;
+}
+.main {
+  grid-column: 3;
+}
+.window.is-sidebar-collapsed .sidebar-body {
+  display: none;
+}
+
+/* ── 2. 左侧极窄图标栏 ─────────────────────────────────────── */
+.rail-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-bottom: 8px;
+}
+.rail-brand {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--content-2);
+}
+.rail-brand-mark {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.rail-main {
+  flex: 1 1 auto;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--separator) 65%, transparent);
+}
+.rail-bottom {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--separator) 65%, transparent);
+}
+.rail-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
+}
+.rail-btn .ico {
+  width: 17px;
+  height: 17px;
+}
+.rail-btn:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.rail-btn[aria-current='page'],
+.rail-btn.is-open {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.rail-btn[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.rail-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.rail-btn.is-alert {
+  color: var(--err);
+}
+.rail-btn .nav-badge,
+.rail-btn .update-badge {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--content);
+  border: 1px solid var(--separator-strong);
+  font: 600 11px/13px var(--font-ui);
+  text-align: center;
+}
+.rail-btn .nav-badge[hidden],
+.rail-btn .update-badge[hidden] {
+  display: none;
+}
+.rail .inbox-panel {
+  position: absolute;
+  top: 58px;
+  left: 52px;
+  right: auto;
+  z-index: 90;
+  width: min(248px, calc(100vw - 64px));
+  padding: 12px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.rail .inbox-panel[hidden] {
+  display: none !important;
+}
+
+/* ── 3. 会话侧栏：顶部常驻搜索框 + 分组列表 + 底部静默状态行 ── */
+.sidebar-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.side-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 8px 8px 10px;
+}
+.side-search-box {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--content-3);
+}
+.side-search-box .ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.side-search-box .history-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--content);
+  font: 400 13px/1.2 var(--font-ui);
+  outline: none;
+}
+.side-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-weak);
+}
+.side-top .icon-btn {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
+  flex: none;
+}
+.side-top .icon-btn:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.side-top .icon-btn.is-open {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.side-top .icon-btn .ico {
+  width: 16px;
+  height: 16px;
+}
+.side-top .filter-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.side-top .filter-dot[hidden] {
+  display: none;
+}
+.sidebar .side-filter-pop {
+  top: 50px;
+  left: 8px;
+  right: 8px;
+  z-index: 70;
+}
+.sidebar .section-history {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: none;
+  padding: 0;
+  border-top: 0;
+  overflow: hidden;
+}
+.sidebar .history-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 2px 12px;
+}
+.sidebar-status {
+  flex: none;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-top: 1px solid color-mix(in srgb, var(--separator) 65%, transparent);
+  color: var(--content-3);
+  font: 400 12px/1.2 var(--font-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar-status:empty {
+  display: none;
+}
+
+/* 窄屏：侧栏抽屉从图标栏右侧滑出 */
+@media (max-width: 1120px) {
+  .window,
+  .window.is-sidebar-collapsed {
+    grid-template-columns: 44px 240px minmax(0, 1fr);
+  }
+  .window.is-sidebar-collapsed {
+    grid-template-columns: 44px 0 minmax(0, 1fr);
+  }
+  .sidebar {
+    width: 240px;
+    max-width: 240px;
+  }
+}
+@media (max-width: 900px) {
+  .window,
+  .window.is-sidebar-collapsed {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  .window .sidebar,
+  .window.is-sidebar-collapsed .sidebar {
+    position: absolute;
+    z-index: 45;
+    top: 0;
+    bottom: 0;
+    left: 44px;
+    width: min(280px, calc(100vw - 50px));
+    max-width: none;
+  }
+  .window:not(.is-sidebar-collapsed) .scrim {
+    left: 44px;
+  }
+  .main {
+    grid-column: 2;
+  }
+}
+
+/* ── 4. 主区顶部：极简标签头 + 唯一「新建」入口 + 画布开关 ── */
+.main > .toolbar {
+  min-height: 42px;
+  gap: 6px;
+  padding: 5px 10px;
+}
+.toolbar .titles h1 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.window.is-empty-session .toolbar {
+  border-bottom-color: var(--separator);
+  background: var(--bg-window);
+}
+.window.is-empty-session .toolbar .titles {
+  display: flex;
+}
+.toolbar-new {
+  position: relative;
+  flex: none;
+}
+.toolbar-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 500 13px/1 var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toolbar-new-btn .ico {
+  width: 14px;
+  height: 14px;
+}
+.toolbar-new-btn:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.toolbar-new-btn.is-open {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.toolbar-new .side-new-menu {
+  top: calc(100% + 6px);
+  left: auto;
+  right: 0;
+  z-index: 95;
+  width: 168px;
+}
+.toolbar .icon-btn.wb-toggle {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 6px;
+  color: var(--content-2);
+}
+.toolbar .icon-btn.wb-toggle:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.toolbar .icon-btn.wb-toggle[aria-pressed='true'] {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.toolbar .icon-btn.wb-toggle .graph-rail-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  margin: 0;
+  border-radius: 50%;
+  background: var(--err);
+  box-shadow: 0 0 0 2px var(--bg-window);
+}
+.graph-rail-dot[hidden] {
+  display: none;
+}
+@media (max-width: 899px) {
+  .toolbar .icon-btn.wb-toggle {
+    display: none;
+  }
+}
+/* 中等宽度（如 960 带侧栏）：运行结果动作只留图标+计数（aria-label/title 保留），
+   避免把唯一「新建」与画布开关挤出主区顶栏。 */
+@media (min-width: 761px) and (max-width: 1120px) {
+  .toolbar-actions .toolbar-group .btn > span:not(.count) {
+    display: none;
+  }
+  .toolbar-actions .toolbar-group .btn {
+    padding: 0 6px;
+  }
+}
+
+/* 折叠右栏：整块收起，仅由顶栏画布开关展开（不再有 40px 竖条与重复展开按钮） */
+@media (min-width: 900px) {
+  body[data-view='sessions']:not(.legacy-workbench) .main.is-graph-collapsed:not(.is-graph-full) {
+    grid-template-columns: minmax(0, 1fr) 0 0;
+  }
+  .main.is-graph-collapsed:not(.is-graph-full) #graph-pane {
+    display: none;
+  }
+  .main.is-graph-collapsed:not(.is-graph-full) #workbench-splitter {
+    display: none;
+  }
+}
+
+/* ── 5. 输入面板：底部停靠 + 紧凑工具栏（+ / 模型 · 自动 ▾ / 发送） ── */
+.composer {
+  min-width: 0;
+}
+.composer-bar {
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+.composer-left {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.composer-right {
+  gap: 4px;
+  margin-left: auto;
+}
+.composer-right .harness-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  max-width: 190px;
+  padding: 0 8px;
+  color: var(--content-2);
+  font: 500 13px/1 var(--font-ui);
+}
+.composer-right .harness-trigger .caret {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  transform: rotate(90deg);
+  opacity: 0.65;
+}
+.composer-right .harness-trigger.is-open .caret {
+  transform: rotate(-90deg);
+}
+.composer-right .harness-popover {
+  left: auto;
+  right: 0;
+  width: min(304px, calc(100vw - 32px));
+}
+.composer-right .btn-stop {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.composer-right .btn-stop[hidden] {
+  display: none;
+}
+
+@media (max-width: 560px) {
+  .composer-right #harness-anchor {
+    position: static;
+  }
+  .composer-right .harness-popover {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* 当前工作目录：贴在输入框外框下沿左侧（空会话随居中面板贴其左下沿） */
+.composer-cwd {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  margin: 4px 0 0;
+  padding: 0 4px;
+}
+.composer-cwd .side-cwd-btn {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: min(280px, 72%);
+  min-height: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  font: 500 12px/1.2 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.composer-cwd .side-cwd-btn:hover {
+  background: var(--hover);
+  color: var(--content-2);
+}
+.composer-cwd .side-cwd-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.composer-cwd .side-cwd-btn .ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--content-3);
+}
+.composer-cwd .side-cwd-btn .caret {
+  width: 11px;
+  height: 11px;
+  transform: rotate(90deg);
+  opacity: 0.65;
+}
+.composer-cwd .side-cwd-btn #cwd-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 空会话与活跃线程统一底部停靠：上方留白，不再垂直居中漂浮 */
+@media (min-width: 900px) {
+  .window.is-empty-session .composer {
+    align-self: end;
+    max-width: 900px;
+    padding: 16px clamp(16px, 4vw, 40px) 14px;
+  }
+}
+@media (max-width: 899px) {
+  body[data-view='sessions']:not(.legacy-workbench)
+    .window.is-empty-session
+    .main:not([data-wb-tab='graph'])
+    > .composer {
+    align-self: end;
+    padding: 12px 12px 10px;
+  }
+}
+
+/* ── 6. 右栏 Workbench 头部精简：流程名 + 必要操作 + ⋯ ───── */
+.graph-pane-head {
+  min-height: 40px;
+  padding: 4px 8px 4px 12px;
+}
+#graph-pane[data-mode='edit'] .graph-pane-actions .wb-primary-add .ico {
+  width: 14px;
+  height: 14px;
+}
+.wb-menu-item[hidden] {
+  display: none !important;
+}
+
+/* macOS 原生交通灯：避让图标栏顶部品牌位，全屏时收回。 */
+body.is-mac .rail {
+  padding-top: 38px;
+}
+body.is-mac.is-fullscreen .rail {
+  padding-top: 8px;
+}
+
+/* 无边框桌面窗口：图标栏顶部与侧栏搜索行作为拖动区；控件与弹窗打开时退出拖动。 */
+body.is-app .rail-top,
+body.is-app .side-top {
+  -webkit-app-region: drag;
+}
+body.is-app .rail-top button,
+body.is-app .side-top input,
+body.is-app .side-top button {
+  -webkit-app-region: no-drag;
+}
+body.is-app:has(dialog[open]) .rail-top,
+body.is-app:has(dialog[open]) .side-top {
+  -webkit-app-region: no-drag;
+}

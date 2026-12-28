@@ -32,10 +32,14 @@ let composerController;
 let adoptLiveRun;
 let runViewController;
 let channelsController;
-let renderActiveRuns;
 let syncThreadContext = () => {};
 let confirmBudgetDetail = () => '';
 let refreshRunScope = () => {};
+let onStreamEvent = () => {};
+let tryDraftCommand = () => ({ handled: false });
+let onRunShown = () => {};
+let onRunCleared = () => {};
+let onStreamStart = () => {};
 // 跨进程取消的等待循环去重：同一条 run 只留一个轮询。
 const cancelWatches = new Set();
 // 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
@@ -57,10 +61,15 @@ export function createRunStreamController(ctx) {
   showBoot = ctx.showBoot;
   syncRunControls = ctx.syncRunControls;
   adoptLiveRun = ctx.adoptLiveRun;
-  renderActiveRuns = ctx.renderActiveRuns;
   syncThreadContext = typeof ctx.syncThreadContext === 'function' ? ctx.syncThreadContext : () => {};
   confirmBudgetDetail = typeof ctx.confirmBudgetDetail === 'function' ? ctx.confirmBudgetDetail : () => '';
   refreshRunScope = typeof ctx.refreshRunScope === 'function' ? ctx.refreshRunScope : () => {};
+  onStreamEvent = typeof ctx.onStreamEvent === 'function' ? ctx.onStreamEvent : () => {};
+  tryDraftCommand =
+    typeof ctx.tryDraftCommand === 'function' ? ctx.tryDraftCommand : () => ({ handled: false });
+  onRunShown = typeof ctx.onRunShown === 'function' ? ctx.onRunShown : () => {};
+  onRunCleared = typeof ctx.onRunCleared === 'function' ? ctx.onRunCleared : () => {};
+  onStreamStart = typeof ctx.onStreamStart === 'function' ? ctx.onStreamStart : () => {};
   return {
     send,
     beginRun,
@@ -78,6 +87,7 @@ export function createRunStreamController(ctx) {
 }
 
 function resetStage() {
+  onRunCleared();
   // 台上这一幕要被换掉了，任何还在飞的 loadRun 立刻作废：否则它回来之后会
   // 把刚发起的新会话覆盖成那份旧存档。
   state.loadSeq += 1;
@@ -164,6 +174,7 @@ function beginRun(run) {
   runViewController.applyRun(run);
   renderHistory();
   syncThreadContext(run);
+  onRunShown(run);
 }
 
 /** 同一话题追加了一轮：保留此前各轮的历史，再让新运行接管舞台。 */
@@ -181,6 +192,7 @@ function beginTurn(run, priorTurns) {
   runViewController.applyRun(run);
   renderHistory();
   syncThreadContext(run);
+  onRunShown(run);
 }
 
 /**
@@ -218,6 +230,18 @@ async function hydrateThread(runId) {
   }
 }
 
+function consumeDraftCommand(prompt) {
+  const result = tryDraftCommand(prompt);
+  if (!result || !result.handled) return false;
+  if (result.ok) {
+    ui.prompt.value = '';
+    autosizePrompt();
+    composerController.refresh();
+  }
+  return true;
+}
+
+// eslint-disable-next-line complexity -- 发送入口集中组装请求体与错误收尾，线性分支一处处理。
 async function send() {
   if (!canSend()) {
     if (!state.selected.size) toast(t('先勾选至少一个 Harness。'), 'error');
@@ -225,6 +249,8 @@ async function send() {
     return;
   }
   const prompt = ui.prompt.value.trim();
+  // 对话自然语言改图（最小 GraphPatch）：右侧正在编辑草稿时，先尝试把它当改图指令。
+  if (consumeDraftCommand(prompt)) return;
   const harnessIds = selectedHarnesses().map((harness) => harness.id);
   // A-408：附件不再自己拼进指令，改为随请求发给服务端统一登记。
   // 服务端会做三件前端做不了的事：按本次 cwd 校验路径、把「抽出了多少字 /
@@ -260,7 +286,6 @@ async function send() {
     });
     if (!ok) {
       state.fullAccess = false;
-      ui.fullAccessToggle.checked = false;
       return;
     }
   }
@@ -280,12 +305,16 @@ async function send() {
             harnessIds,
             // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
             ...(materials.length ? { materials } : {}),
-            // 执行选项按界面当前状态传；工作目录与项目跟着话题走，不在这里换。
+            // 执行选项按界面当前状态传；R5 起追问携带当前 cwd/workspace/projectId（旧轮次记录保留原 cwd）。
             mode: state.mode,
             rounds: state.rounds,
             synthesize: state.synthesize && harnessIds.length > 1,
             // 空串表示「自动」：显式传，免得选了自动还沿用上一轮点名的汇总者。
             synthesizerId: state.synthesizerId || '',
+            // R5：新消息使用当前选择的工作目录；旧轮次各自保留原 cwd。
+            cwd: state.cwd || '',
+            workspace: state.cwd || '',
+            projectId: projectIdForCwd(state.projects, state.cwd),
             // 完全访问是单次授权，每一轮都要重新确认。
             ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
           },
@@ -322,7 +351,6 @@ async function send() {
     composerController.renderAttachments();
     // 授权只属于这一条任务：发送成功即作废，不给下一条留下默认值。
     state.fullAccess = false;
-    ui.fullAccessToggle.checked = false;
     if (previous) beginTurn(data.run, data.turns);
     else beginRun(data.run);
     // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
@@ -366,6 +394,7 @@ function handleEvent(line, expectedRunId = '') {
   // P1-2：切换舞台后旧连接的滞留事件绝不能写进新 run 的卡片/状态。
   if (expectedRunId && state.run?.id !== expectedRunId) return false;
   if (expectedRunId && state.liveRunId && state.liveRunId !== expectedRunId) return false;
+  onStreamEvent(event);
 
   if (event.t === 'run' && event.run) {
     if (event.run.id && expectedRunId && event.run.id !== expectedRunId) return false;
@@ -408,6 +437,7 @@ function followRun(runId) {
       }, STREAM_IDLE_MS);
     };
     try {
+      onStreamStart(runId);
       const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`, {
         headers: { Authorization: `Bearer ${state.token}` },
         cache: 'no-store',
@@ -495,7 +525,6 @@ function watchCancelResult(runId) {
       state.cancelPending = false;
       syncRunControls();
     }
-    renderActiveRuns?.();
   };
   const poll = async () => {
     let run = null;
@@ -509,9 +538,12 @@ function watchCancelResult(runId) {
       }
     }
     if (run && TERMINAL.has(run.state || '')) {
-      if (state.run?.id === runId) runViewController.applyRun(run);
+      if (state.run?.id === runId) {
+        runViewController.applyRun(run);
+        // 跨进程持有者已确认终态：立刻收尾（隐藏停止/恢复发送），不能只更新快照。
+        runViewController.settleRunUI(run, { silent: true });
+      }
       runViewController.refreshHistory().catch((error) => noteBackgroundError('取消结果刷新', error));
-      renderActiveRuns?.();
       if (run.state === 'CANCELLED') {
         toast(t('已停止这次运行'));
       } else {
@@ -548,11 +580,16 @@ async function cancelRun(runId = '') {
     state.cancelPending = true;
     syncRunControls();
   }
-  renderActiveRuns?.();
   let pendingCrossProcess = false;
   try {
     const data = await api(`/api/runs/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' });
-    if (viewingTarget && data?.run) runViewController.applyRun(data.run);
+    if (viewingTarget && data?.run) {
+      runViewController.applyRun(data.run);
+      // 取消响应已带回终态：立刻收尾（隐藏停止、恢复发送），不必等 SSE/轮询下一帧。
+      if (TERMINAL.has(String(data.run.state || ''))) {
+        runViewController.settleRunUI(data.run, { silent: true });
+      }
+    }
     if (data?.cancelRequested) {
       pendingCrossProcess = watchCancelResult(targetId);
       if (pendingCrossProcess) {
@@ -570,7 +607,6 @@ async function cancelRun(runId = '') {
       if (viewingTarget) state.cancelPending = false;
     }
     if (viewingTarget) syncRunControls();
-    renderActiveRuns?.();
   }
 }
 

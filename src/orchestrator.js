@@ -704,6 +704,7 @@ export class Orchestrator {
    *   fullAccess?: boolean, acknowledgeFullAccess?: boolean}} [input]
    * @returns {Promise<import('./types.js').RunRecord>}
    */
+  // eslint-disable-next-line complexity -- 本轮可显式带新 cwd/workspace/projectId，其余参数逐项透传。
   async continueThread(runId, input = {}) {
     const origin = this.store.get(runId);
     if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -733,15 +734,31 @@ export class Orchestrator {
       // 按分支的同一套规矩退回主管（有图时）或广播。
       const mode = continueMode(latest, input.mode);
       const harnessIds = continueHarnesses(latest, input.harnessIds);
+      // R5：允许本轮显式切换工作目录 / 工作空间归属 / 项目（校验仍由 start 的 resolveScope 完成）；
+      // 每一项独立覆盖，未提供时沿用话题最新一轮，保持旧行为。
+      const overrideCwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : '';
+      const cwd = overrideCwd || latest.cwd;
+      const workspace =
+        typeof input.workspace === 'string'
+          ? input.workspace.trim()
+          : overrideCwd
+            ? overrideCwd
+            : typeof latest.workspace === 'string'
+              ? latest.workspace
+              : latest.cwd || '';
+      const projectId =
+        typeof input.projectId === 'string'
+          ? input.projectId.trim()
+          : overrideCwd
+            ? ''
+            : latest.projectId || '';
       return await this.start({
         prompt: input.prompt,
         harnessIds,
         mode,
-        // 工作目录与项目跟着话题走：追问要能接着读上一轮改过的文件；
-        // 工作空间归属也继承（包括显式空串的「无归属会话」）。
-        cwd: latest.cwd,
-        workspace: typeof latest.workspace === 'string' ? latest.workspace : latest.cwd || '',
-        projectId: latest.projectId || '',
+        cwd,
+        workspace,
+        projectId,
         // 试运行派生出来的运行仍是试运行。
         kind: latest.kind === 'trial' ? 'trial' : 'run',
         // 工作流归属随话题延续：同一模板的多轮追问仍属于该模板/版本。

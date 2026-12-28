@@ -217,7 +217,7 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
   });
 
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-cwd-pick').isVisible(), true, '真机应显示原生选择按钮');
   await page.click('#ws-cwd-pick');
   await until(async () => (await page.inputValue('#ws-cwd')) === 'D:/Work/ElectronPick');
@@ -230,13 +230,13 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
   await wait(400);
   assert.equal(await page.inputValue('#ws-cwd'), 'D:/Work/ElectronPick', '取消选择不应改动工作目录');
 
-  // 再选一个新目录：只填进表单，点「保存」才真正切换并授权。
+  // 再选一个新目录：只填进表单，点「保存」才真正切换并授权；不再显示说明小字。
   await app.evaluate(() => {
     globalThis.__pickResult = { canceled: false, filePaths: ['D:/Work/AllowedDir'] };
   });
   await page.click('#ws-cwd-pick');
   await until(async () => (await page.inputValue('#ws-cwd')) === 'D:/Work/AllowedDir');
-  assert.match(await page.locator('#ws-cwd-note').innerText(), /保存后会把这个目录设为工作目录/);
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '', '不再显示保存后切换的说明小字');
 
   const calls = await app.evaluate(() => globalThis.__pickCalls);
   assert.equal(calls.length, 3, '每次点击应只调用一次主进程 dialog');

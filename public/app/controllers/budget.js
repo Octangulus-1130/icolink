@@ -272,22 +272,47 @@ export function createBudgetController(ctx) {
     return found?.name || fallback || id;
   }
 
-  // eslint-disable-next-line complexity -- 逐类胶囊（上限/不可控/累计/历史）线性拼接，拆分反而割裂口径。
-  function renderPreflight() {
+  function setCostEmpty(text) {
+    if (!ui.costBody) return;
+    const p = document.createElement('p');
+    p.className = 'popover-empty';
+    p.textContent = text;
+    ui.costBody.replaceChildren(p);
+  }
+
+  function setPreflightNotice(text, tone = '') {
     const strip = ui.preflightStrip;
     if (!strip) return;
-    const ids = selectedIds();
-    const preflight = state.preflight;
-    if (!ids.length) {
+    if (!text) {
       strip.hidden = true;
       strip.replaceChildren();
       return;
     }
+    const line = document.createElement('p');
+    line.className = `preflight-line${tone ? ` is-${tone}` : ''}`;
+    line.textContent = text;
+    strip.replaceChildren(line);
+    strip.hidden = false;
+  }
+
+  // eslint-disable-next-line complexity -- 逐类胶囊（上限/不可控/累计/历史）线性拼接，拆分反而割裂口径。
+  function renderPreflight() {
+    const strip = ui.preflightStrip;
+    const detail = ui.costBody;
+    if (!strip && !detail) return;
+    const ids = selectedIds();
+    if (!ids.length) {
+      setPreflightNotice('');
+      setCostEmpty(t('暂无成本信息'));
+      if (ui.costBtn) ui.costBtn.classList.remove('has-notice');
+      return;
+    }
     const currentKey = keyOf(ids);
+    const preflight = state.preflight;
     if (preflight && state.preflightKey && state.preflightKey !== currentKey) {
       // 选择/目录/预算已经变化但新预检还没回来：先收起旧结果，避免误导确认框。
-      strip.hidden = true;
-      strip.replaceChildren();
+      setPreflightNotice('');
+      setCostEmpty(t('正在更新成本信息…'));
       return;
     }
     const frag = document.createDocumentFragment();
@@ -299,11 +324,13 @@ export function createBudgetController(ctx) {
           t('暂时不可用：{reason}', { reason: state.preflightError }),
           'budget-warning',
         );
-        strip.replaceChildren(frag);
-        strip.hidden = false;
+        if (detail) detail.replaceChildren(frag);
+        setPreflightNotice('');
+        if (ui.costBtn) ui.costBtn.classList.add('has-notice');
       } else {
-        strip.hidden = true;
-        strip.replaceChildren();
+        setCostEmpty(t('正在读取成本信息…'));
+        setPreflightNotice('');
+        if (ui.costBtn) ui.costBtn.classList.remove('has-notice');
       }
       return;
     }
@@ -438,8 +465,21 @@ export function createBudgetController(ctx) {
         'preflight-history',
       );
     }
-    strip.replaceChildren(frag);
-    strip.hidden = false;
+    if (detail) detail.replaceChildren(frag);
+
+    // 主界面只保留一行极简提示：只有真的配置了预算上限时才出现；
+    // 成本明细面板已从输入区移除，不再向 preflight 条倾倒整组胶囊。
+    if (active.length) {
+      const parts = active.map((key) => `${limitLabel(key)} ${limitValueText(key, limits[key])}`);
+      const warn =
+        (limits.maxTokens != null && summary.tokens !== 'all') ||
+        (limits.maxCostUsd != null && summary.cost !== 'all');
+      setPreflightNotice(t('预算上限：{summary}', { summary: parts.join(' · ') }), warn ? 'warn' : '');
+      if (ui.costBtn) ui.costBtn.classList.add('has-notice');
+    } else {
+      setPreflightNotice('');
+      if (ui.costBtn) ui.costBtn.classList.remove('has-notice');
+    }
   }
 
   async function fetchPreflight(ids, key) {

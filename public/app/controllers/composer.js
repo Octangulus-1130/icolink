@@ -225,23 +225,19 @@ function setAttachMenu(ctx, open) {
   const { ui } = ctx;
   if (!ui.attachMenu || !ui.attachBtn) return;
   ui.attachMenu.hidden = !open;
-  (ui.attachToggle || ui.attachBtn)?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  ui.attachBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   ui.attachPicker?.classList.toggle('is-open', open);
   if (open) ui.attachMenu.querySelector('button:not([hidden]):not([disabled])')?.focus();
 }
 
 function bind(ctx) {
   const { ui } = ctx;
-  // 主按钮直接开文件选择器（少一次点击）；箭头按钮才开「文件 / 文件夹」菜单。
-  ui.attachBtn?.addEventListener('click', () => {
-    setAttachMenu(ctx, false);
-    ui.attachInput?.click();
-  });
-  ui.attachToggle?.addEventListener('click', (event) => {
+  // 附件只有一个「+」图标：点开小菜单选择文件或文件夹。
+  ui.attachBtn?.addEventListener('click', (event) => {
     event.stopPropagation();
     setAttachMenu(ctx, ui.attachMenu?.hidden !== false);
   });
-  ui.attachToggle?.addEventListener('keydown', (event) => {
+  ui.attachBtn?.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' && ui.attachMenu?.hidden !== false) {
       event.preventDefault();
       setAttachMenu(ctx, true);
@@ -281,7 +277,7 @@ function bind(ctx) {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && ui.attachMenu?.hidden === false) {
       setAttachMenu(ctx, false);
-      (ui.attachToggle || ui.attachBtn)?.focus();
+      ui.attachBtn?.focus();
     }
   });
   window.addEventListener('blur', () => setAttachMenu(ctx, false));
@@ -306,6 +302,7 @@ function bind(ctx) {
   const acceptsDrop = () => {
     if (document.body.dataset.view !== 'sessions') return false;
     if (document.querySelector('dialog[open]')) return false;
+    if (document.querySelector('.r5-drawer:not([hidden])')) return false;
     return Boolean(ui.stage && !ui.stage.hidden);
   };
   window.addEventListener('dragenter', (event) => {
@@ -365,13 +362,13 @@ function composerHint(ctx) {
   const active = state.activeRuns instanceof Map ? [...state.activeRuns.keys()] : [];
   const others = active.filter((id) => id !== state.run?.id);
   if (others.length) {
-    return t('另有 {n} 个会话正在运行；可在顶部运行列表切换查看或停止，继续发送会新开一条会话。', {
+    return t('另有 {n} 个会话正在运行；可在侧栏切换查看或停止，继续发送会新开一条会话。', {
       n: others.length,
     });
   }
   const count = selectedHarnesses().length;
   const blocked = authBlocked(ctx);
-  if (!count) return t('先在左侧勾选参与协作的 Harness。');
+  if (!count) return t('请先选择参与协作的 Harness。');
   if (blocked.length === count) {
     // authHint 是一整句说明，塞进「先补齐 …」里读不通；这里只认真正的凭据名。
     const allLogin = blocked.every((item) => !item.needsKey?.length && item.authMode === 'login');
@@ -388,10 +385,41 @@ function composerHint(ctx) {
   return blockedNote(blocked);
 }
 
+/** 输入区外壳状态：模型选择按钮文案/警示、空会话底部停靠布局。 */
+function modelTriggerLabel(ctx, count) {
+  const { state, selectedHarnesses } = ctx;
+  if (!count) return t('模型 · 未选');
+  if (!state.selectionManual) return t('模型 · 自动');
+  if (count === 1) {
+    const name = selectedHarnesses()[0]?.name || '';
+    return name ? t('模型 · {name}', { name }) : t('模型 · 已选 1');
+  }
+  return t('模型 · 已选 {n}', { n: count });
+}
+
+function renderComposerChrome(ctx, count, allowedCount) {
+  const { state, ui } = ctx;
+  if (ui.harnessPickerLabel) {
+    const label = modelTriggerLabel(ctx, count);
+    ui.harnessPickerLabel.textContent = label;
+    const hint = t('{label}，点击选择模型', { label });
+    ui.harnessPickerBtn?.setAttribute('aria-label', hint);
+    if (ui.harnessPickerBtn) ui.harnessPickerBtn.title = hint;
+  }
+  ui.harnessPickerBtn?.classList.toggle('is-warn', count === 0 || allowedCount === 0);
+  // 空会话（还没有选中任何运行、没有待恢复/并行运行）走居中极简输入区；
+  // 有运行、活跃会话或恢复条时回到线程视图，避免它们被空会话布局藏掉。
+  const empty =
+    !state.run &&
+    !(state.activeRuns?.size > 0) &&
+    !(Array.isArray(state.recoveryEntries) && state.recoveryEntries.length > 0);
+  ui.window?.classList.toggle('is-empty-session', empty);
+}
+
 function refreshComposer(ctx) {
-  const { state, ui, selectedHarnesses, canSend, isRunActive, basename, renderEmpty, syncRunControls } = ctx;
+  const { state, ui, selectedHarnesses, canSend, renderEmpty, syncRunControls } = ctx;
   const count = selectedHarnesses().length;
-  const effectiveSynth = state.synthesize && count > 1;
+  const allowedCount = selectedHarnesses().filter((h) => h.authStatus !== 'missing').length;
 
   // 切换工作目录（R2-11）：旧目录下传的附件不属于新目录，发送时会被服务端当「未纳入」。
   // 清掉并说出来，而不是把旧 chip 留在输入区静默混用。
@@ -406,56 +434,39 @@ function refreshComposer(ctx) {
   }
   ctx.attachmentsCwd = scopeKey;
 
-  ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
+  renderComposerChrome(ctx, count, allowedCount);
   const hint = composerHint(ctx);
   ui.modeHint.textContent = hint;
   ui.modeHint.hidden = !hint;
-  ui.cwdLabel.textContent = state.cwd
-    ? state.cwd.length <= 26
-      ? state.cwd
-      : basename(state.cwd)
-    : t('选择工作目录');
-  ui.cwdBtn.title = state.cwd ? t('工作目录：{path}', { path: state.cwd }) : t('设置工作目录');
-
-  const needsRounds = state.mode === 'roundtable';
-  ui.roundsField.hidden = !needsRounds;
-  if (needsRounds) ui.roundsInput.value = String(state.rounds);
-
-  // 接力的最后一棒就是成品，服务端不会再跑一次汇总，所以这个开关对它没有意义。
-  ui.synthField.hidden = state.mode === 'relay';
-
-  ui.synthToggle.checked = effectiveSynth;
-  ui.synthToggle.disabled = count < 2;
-  renderSynthBy(ctx, effectiveSynth, count);
-
-  // 完全访问只对本次任务有效：设置里允许才会露出这个开关，勾选状态存在
-  // state 里而不写回 settings；发送成功后自动清掉，下一条任务从关闭开始。
-  const allowFull = state.settings?.allowFullAccess === true;
-  ui.fullAccessField.hidden = !allowFull;
-  if (!allowFull) state.fullAccess = false;
-  ui.fullAccessToggle.checked = allowFull && state.fullAccess === true;
-
-  // 执行选项整组：四项全被藏掉时连分组标题一起收起，不留一条空行。
-  if (ui.composerOptions) {
-    ui.composerOptions.hidden =
-      ui.synthField.hidden && ui.synthByField.hidden && ui.roundsField.hidden && ui.fullAccessField.hidden;
-  }
-
+  renderSideCwd(ctx);
   ui.sendBtn.disabled = !canSend();
   ui.sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
-  ui.sendLabel.textContent = state.busy ? t('发送中…') : isRunActive() ? t('运行中') : t('发送');
+  // 空闲显示「发送」；运行中由 syncRunControls 隐藏发送、只显示一个主按钮「停止」。
+  ui.sendLabel.textContent = state.busy ? t('发送中…') : t('发送');
   renderContinueNote(ctx);
-  renderSendScope(ctx, count);
   ctx.refreshPreflight?.();
 
   renderEmpty();
   syncRunControls();
 }
 
-/**
- * 同一话题的下一轮：屏幕上是一条已结束的运行时，发送会接着它往下讲。
- * 在发送按钮旁明说「继续第 N 轮对话」，并提示换话题点左侧「新建会话」。
- */
+/** 侧栏底部/Workbench 工作目录：只显示目录名，完整路径放 title。 */
+function renderSideCwd(ctx) {
+  const { state, ui, basename } = ctx;
+  const name = state.cwd ? basename(state.cwd) || state.cwd : '';
+  if (ui.cwdLabel) {
+    ui.cwdLabel.textContent = name || t('选择工作目录');
+  }
+  if (ui.cwdBtn) {
+    ui.cwdBtn.title = state.cwd ? t('工作目录：{path}', { path: state.cwd }) : t('设置工作目录');
+  }
+  if (ui.wbCwd) {
+    ui.wbCwd.hidden = !name;
+    ui.wbCwd.title = state.cwd || '';
+  }
+  if (ui.wbCwdLabel) ui.wbCwdLabel.textContent = name;
+}
+
 function renderContinueNote(ctx) {
   const { state, ui, isRunActive } = ctx;
   if (!ui.continueNote) return;
@@ -469,69 +480,5 @@ function renderContinueNote(ctx) {
   const ownTurn = Number(state.run.turn) > 0 ? Number(state.run.turn) : 1;
   const next = Math.max(ownTurn, Number(state.threadLatestTurn) || 0) + 1;
   ui.continueNote.textContent = t('继续第 {n} 轮对话', { n: next });
-  ui.continueNote.title = t('发送后会接着这个话题聊，不会新开话题；要换话题请点左侧「新建会话」。');
-}
-
-/**
- * 发送范围提示（R2-33）：首次默认已勾选全部可用 Harness，广播模式下一键就是并行发 N 份。
- * 把范围写在发送按钮旁（并作为按钮的 aria-describedby），而不是让用户事后才发现。
- */
-function renderSendScope(ctx, count) {
-  const { state, ui } = ctx;
-  const scope = ui.sendScope;
-  if (!scope) return;
-  if (count < 2) {
-    scope.hidden = true;
-    scope.textContent = '';
-    scope.title = '';
-    ui.sendBtn.removeAttribute('aria-describedby');
-    return;
-  }
-  const text =
-    state.mode === 'broadcast'
-      ? t('将并行发送给 {n} 个 Harness', { n: count })
-      : t('将发送给 {n} 个 Harness', { n: count });
-  scope.textContent = text;
-  scope.title = text;
-  scope.hidden = false;
-  ui.sendBtn.setAttribute('aria-describedby', 'send-scope');
-}
-
-/**
- * 「由谁汇总」下拉。
- *
- * 默认留空＝自动（第一个真正发过言的参与者），因为用户多半不关心是谁收口；
- * 但圆桌里各家风格差得远，想指定一个更稳的收口人也该给得出来。
- *
- * 选项只在「选中的 Harness 变了」时重建：每次 refreshComposer 都重建会把
- * 用户刚点下的选择清回自动。
- */
-function renderSynthBy(ctx, enabled, count) {
-  const { state, ui, selectedHarnesses } = ctx;
-  const usable = enabled && count > 1 && state.mode !== 'relay';
-  ui.synthByField.hidden = !usable;
-  if (!usable) return;
-
-  const list = selectedHarnesses();
-  const key = list.map((harness) => harness.id).join(',');
-  if (ui.synthBy.dataset.key !== key) {
-    ui.synthBy.dataset.key = key;
-    const make = elem;
-    const frag = document.createDocumentFragment();
-    const auto = make('option', null, t('自动'));
-    auto.value = '';
-    frag.append(auto);
-    for (const harness of list) {
-      const option = make('option', null, harness.name);
-      option.value = harness.id;
-      frag.append(option);
-    }
-    ui.synthBy.replaceChildren(frag);
-  }
-
-  // 指定的那个人被取消勾选时回落到自动，别把一个不在场的人写进请求。
-  if (state.synthesizerId && !list.some((harness) => harness.id === state.synthesizerId)) {
-    state.synthesizerId = '';
-  }
-  ui.synthBy.value = state.synthesizerId;
+  ui.continueNote.title = t('发送后会接着这个话题聊，不会新开话题；要换话题请点侧栏顶部「+」新建会话。');
 }

@@ -312,8 +312,43 @@ async function testTrigger(ctx) {
 
 function closeTestDialog(ctx) {
   const { dom } = ctx;
-  if (typeof dom.testDialog?.close === 'function') dom.testDialog.close();
-  else dom.testDialog?.removeAttribute('open');
+  if (dom.testPanel) dom.testPanel.hidden = true;
+}
+
+async function toggle(ctx, id) {
+  const { state, request, notify, errorText, t, view } = ctx;
+  if (!id || state.togglingId) return;
+  const trigger = state.triggers.find((item) => item.id === id);
+  if (!trigger) return;
+  const next = trigger.enabled === false;
+  state.togglingId = id;
+  view.renderList();
+  try {
+    const data = await request(`/api/triggers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { enabled: next },
+    });
+    if (data?.trigger) {
+      const at = state.triggers.findIndex((item) => item.id === id);
+      if (at !== -1) state.triggers[at] = data.trigger;
+      if (state.current?.id === id) {
+        state.current = data.trigger;
+        // 正在编辑的当前触发器被行内开关切换：表单勾选同步到服务端值，避免稍后保存把开关改回去。
+        const { dom } = ctx;
+        if (dom.enabled) dom.enabled.checked = data.trigger.enabled !== false;
+      }
+    }
+    state.refreshGen = (state.refreshGen || 0) + 1;
+    notify(t(next ? '已启用：{name}' : '已暂停：{name}', { name: trigger.name || id }));
+    await refresh(ctx);
+  } catch (error) {
+    notify(errorText(error), 'error');
+  } finally {
+    state.togglingId = '';
+    view.renderList();
+    view.renderStatus();
+    view.updateActions();
+  }
 }
 
 async function remove(ctx) {
@@ -371,6 +406,7 @@ export function createTriggersController(ctx) {
     testTrigger: () => testTrigger(ctx),
     closeTestDialog: () => closeTestDialog(ctx),
     remove: () => remove(ctx),
+    toggle: (id) => toggle(ctx, id),
     confirmDiscard: (message) => confirmDiscard(ctx, message),
     discard: () => discard(ctx),
   };

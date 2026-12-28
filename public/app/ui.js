@@ -19,17 +19,36 @@ export const ui = {
   skipLink: document.getElementById('skip-link'),
   sidebar: document.getElementById('sidebar'),
   scrim: document.getElementById('scrim'),
-  sessionSetup: document.getElementById('session-setup'),
+  railInbox: document.getElementById('rail-inbox'),
+  railTheme: document.getElementById('rail-theme'),
+  sidebarStatus: document.getElementById('sidebar-status'),
+  newMenu: document.getElementById('new-menu'),
+  newSessionItem: document.getElementById('new-session-item'),
+  newBlankItem: document.getElementById('new-blank-item'),
+  newTemplateItem: document.getElementById('new-template-item'),
+  navTriggerBadge: document.getElementById('nav-trigger-badge'),
+  inboxBadge: document.getElementById('inbox-badge'),
+  inboxPanel: document.getElementById('inbox-panel'),
+  inboxBody: document.getElementById('inbox-body'),
+  inboxClose: document.getElementById('inbox-close'),
+  historySearch: document.getElementById('history-search'),
+  historyFilterToggle: document.getElementById('history-filter-toggle'),
+  historyFilterPop: document.getElementById('history-filter-pop'),
+  historyFilterClear: document.getElementById('history-filter-clear'),
+  historyFilterDot: document.getElementById('history-filter-dot'),
+  harnessPickerBtn: document.getElementById('harness-picker-btn'),
+  harnessPickerLabel: document.getElementById('harness-picker-label'),
+  harnessPopover: document.getElementById('harness-popover'),
+  cwdBtn: document.getElementById('cwd-btn'),
+  cwdLabel: document.getElementById('cwd-label'),
   hideSidebar: document.getElementById('hide-sidebar'),
   showSidebar: document.getElementById('show-sidebar'),
-  modeList: document.getElementById('mode-list'),
   harnessList: document.getElementById('harness-list'),
   harnessMore: document.getElementById('harness-more'),
   harnessNote: document.getElementById('harness-note'),
   refreshHarness: document.getElementById('refresh-harness'),
   addHarness: document.getElementById('add-harness'),
   historyList: document.getElementById('history-list'),
-  historySearch: document.getElementById('history-search'),
   historyProject: document.getElementById('history-project'),
   historyFrom: document.getElementById('history-from'),
   historyTo: document.getElementById('history-to'),
@@ -52,11 +71,17 @@ export const ui = {
   // 工作流编辑器（A-404）：入口不随运行变化，永远可见。
   // 目的地导航（会话 / 工作流 / 触发器）
   navSessions: document.getElementById('nav-sessions'),
-  navWorkflows: document.getElementById('nav-workflows'),
   navTriggers: document.getElementById('nav-triggers'),
+  automationDrawer: document.getElementById('automation-drawer'),
+  automationOverlay: document.getElementById('automation-overlay'),
+  automationClose: document.getElementById('automation-close'),
+  automationEditor: document.getElementById('automation-editor'),
+  trgCount: document.getElementById('trg-count'),
+  trgFormTitle: document.getElementById('trg-form-title'),
+  trgTestPanel: document.getElementById('trg-test-panel'),
   navRecoveryBadge: document.getElementById('nav-recovery-badge'),
   viewWorkflows: document.getElementById('view-workflows'),
-  viewTriggers: document.getElementById('view-triggers'),
+  viewTriggers: null,
   sideSessions: document.getElementById('side-sessions'),
   sideWorkflows: document.getElementById('side-workflows'),
   sideTriggers: document.getElementById('side-triggers'),
@@ -64,14 +89,18 @@ export const ui = {
   runSubtitle: document.getElementById('run-subtitle'),
   runProgress: document.getElementById('run-progress'),
   budgetStrip: document.getElementById('budget-strip'),
-  selectionChip: document.getElementById('selection-chip'),
-  sendScope: document.getElementById('send-scope'),
   continueNote: document.getElementById('continue-note'),
   boardBtn: document.getElementById('board-btn'),
   boardCount: document.getElementById('board-count'),
   knowledgeBtn: document.getElementById('knowledge-btn'),
-  knowledgeDialog: document.getElementById('knowledge-dialog'),
+  knowledgeDrawer: document.getElementById('knowledge-drawer'),
+  knowledgeOverlay: document.getElementById('knowledge-overlay'),
   knowledgeSub: document.getElementById('knowledge-sub'),
+  knowledgeAdvancedToggle: document.getElementById('knowledge-advanced-toggle'),
+  knowledgeAdvancedPop: document.getElementById('knowledge-advanced-pop'),
+  knowledgeAdvancedClear: document.getElementById('knowledge-advanced-clear'),
+  knowledgeAdvancedDone: document.getElementById('knowledge-advanced-done'),
+  knowledgeAdvancedDot: document.getElementById('knowledge-advanced-dot'),
   knowledgeScope: document.getElementById('knowledge-scope'),
   knowledgeType: document.getElementById('knowledge-type'),
   knowledgeKind: document.getElementById('knowledge-kind'),
@@ -88,7 +117,6 @@ export const ui = {
   knowledgeMore: document.getElementById('knowledge-more'),
   knowledgeNote: document.getElementById('knowledge-note'),
   closeKnowledge: document.getElementById('close-knowledge'),
-  knowledgeDone: document.getElementById('knowledge-done'),
   compareBtn: document.getElementById('compare-btn'),
   compareDialog: document.getElementById('compare-dialog'),
   compareSub: document.getElementById('compare-sub'),
@@ -298,11 +326,16 @@ export const ui = {
   branchCancel: document.getElementById('branch-cancel'),
   closeBranch: document.getElementById('close-branch'),
   stopBtn: document.getElementById('stop-btn'),
-  activeRuns: document.getElementById('active-runs'),
+  stopLabel: document.getElementById('stop-label'),
   runMore: document.getElementById('run-more'),
   runMoreBtn: document.getElementById('run-more-btn'),
   runMoreMenu: document.getElementById('run-more-menu'),
   newBtn: document.getElementById('new-btn'),
+  wbCwd: document.getElementById('wb-cwd'),
+  wbCwdLabel: document.getElementById('wb-cwd-label'),
+  graphCanvasHost: document.getElementById('graph-canvas-host'),
+  graphPane: document.getElementById('graph-pane'),
+  workbenchSplitter: document.getElementById('workbench-splitter'),
   stage: document.getElementById('stage'),
   emptyState: document.getElementById('empty-state'),
   // 使用指南（原帮助）
@@ -358,26 +391,13 @@ export const ui = {
   modeHint: document.getElementById('mode-hint'),
   preflightStrip: document.getElementById('preflight-strip'),
   prompt: document.getElementById('prompt'),
-  cwdBtn: document.getElementById('cwd-btn'),
-  cwdLabel: document.getElementById('cwd-label'),
   composer: document.getElementById('composer'),
   attachBtn: document.getElementById('attach-btn'),
-  attachToggle: document.getElementById('attach-toggle'),
   attachPicker: document.getElementById('attach-picker'),
   attachMenu: document.getElementById('attach-menu'),
   attachInput: document.getElementById('attach-input'),
   attachDirInput: document.getElementById('attach-dir-input'),
-  composerOptions: document.getElementById('composer-options'),
   attachList: document.getElementById('attach-list'),
-  synthField: document.getElementById('synth-field'),
-  synthToggle: document.getElementById('synth-toggle'),
-  synthByField: document.getElementById('synth-by-field'),
-  synthBy: document.getElementById('synth-by'),
-  fullAccessField: document.getElementById('full-access-field'),
-  fullAccessToggle: document.getElementById('full-access-toggle'),
-  roundsField: document.getElementById('rounds-field'),
-  roundsInput: document.getElementById('rounds-input'),
-  roundsHint: document.getElementById('rounds-hint'),
   sendBtn: document.getElementById('send-btn'),
   sendLabel: document.getElementById('send-label'),
   boot: document.getElementById('boot'),
@@ -551,7 +571,9 @@ export const ui = {
   closeQuality: document.getElementById('close-quality'),
   qualityDone: document.getElementById('quality-done'),
   hdSave: document.getElementById('hd-save'),
-  workspaceDialog: document.getElementById('workspace-dialog'),
+  workspacePop: document.getElementById('workspace-pop'),
+  workspaceAnchor: document.getElementById('workspace-anchor'),
+  wsClose: document.getElementById('ws-close'),
   workspaceForm: document.getElementById('workspace-form'),
   wsCwd: document.getElementById('ws-cwd'),
   wsCwdPick: document.getElementById('ws-cwd-pick'),
@@ -579,16 +601,12 @@ export const ui = {
 
 /** 工作目录提示：只做词法规范化后的包含判断，不声称目录真的存在或服务端一定接受。 */
 function syncWorkspaceValidity(ctx) {
-  const { ui, state, insidePath } = ctx;
+  const { ui } = ctx;
   if (!ui.wsCwdNote) return;
-  const wanted = String(ui.wsCwd?.value || '').trim();
-  const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
-  let note = '';
-  if (!wanted) note = t('留空会沿用当前工作目录。');
-  else if (roots.some((root) => insidePath(wanted, root))) note = t('保存后切换到该工作目录。');
-  else note = t('保存后会把这个目录设为工作目录。');
-  ui.wsCwdNote.textContent = note;
+  // 不再显示「保存后切换到该工作目录」这类说明小字；只在真正出错时由保存逻辑写入原因。
+  ui.wsCwdNote.textContent = '';
   ui.wsCwdNote.classList.remove('is-error');
+  ui.wsCwd?.removeAttribute('aria-invalid');
 }
 
 /** 「检查更新」区的状态文案（正常 / 错误 / 成功三种语气）。 */
@@ -605,14 +623,35 @@ export function renderSavedWorkspaceRoots(ctx) {
   if (!ui.wsSaved || !ui.wsSavedList) return;
   const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
   ui.wsSaved.hidden = roots.length === 0;
+  const norm = (value) =>
+    String(value || '')
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+  const active = norm(ui.wsCwd?.value || state.cwd || '');
   const frag = document.createDocumentFragment();
   for (const root of roots) {
     const li = document.createElement('li');
     li.className = 'ws-saved-item';
+    if (active && norm(root) === active) li.classList.add('is-active');
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'ws-saved-pick';
+    pick.title = root;
+    pick.setAttribute('aria-label', t('切换到工作目录：{path}', { path: root }));
     const path = document.createElement('code');
     path.className = 'ws-saved-path';
     path.textContent = root;
-    path.title = root;
+    pick.append(path);
+    pick.addEventListener('click', () => {
+      if (!ui.wsCwd) return;
+      ui.wsCwd.value = root;
+      ui.wsCwd.dispatchEvent(new Event('input', { bubbles: true }));
+      for (const item of ui.wsSavedList.querySelectorAll('.ws-saved-item')) {
+        item.classList.toggle('is-active', item === li);
+      }
+      ui.wsCwd.focus();
+    });
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'mini ws-saved-remove';
@@ -623,7 +662,7 @@ export function renderSavedWorkspaceRoots(ctx) {
     remove.addEventListener('click', () => {
       ctx.removeSavedWorkingDir?.(root, remove);
     });
-    li.append(path, remove);
+    li.append(pick, remove);
     frag.append(li);
   }
   ui.wsSavedList.replaceChildren(frag);
@@ -635,9 +674,10 @@ export function fillWorkspaceForm(ctx) {
   const roots = state.settings?.workspaceRoots || [];
   ui.wsCwd.value = state.cwd || roots[0] || '';
   ui.wsNote.textContent = '';
+  ui.wsCwdNote.textContent = '';
+  ui.wsCwdNote.classList.remove('is-error');
   ui.wsCwd.removeAttribute('aria-invalid');
   renderSavedWorkspaceRoots(ctx);
-  syncWorkspaceValidity(ctx);
 }
 
 export function bindWorkspacePicker(ctx) {

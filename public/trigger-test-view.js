@@ -1,11 +1,10 @@
 /**
- * 触发器「测试」结果对话框的渲染。
+ * 触发器「测试」结果的抽屉内联面板渲染。
  *
  * 只做 DOM 拼装：把 /test 返回的 checks 与 plan 摊成两段列表。判定逻辑仍然
  * 在服务端，这里不重新解释「能不能跑」，只负责把结论说清楚。
  */
 import { t } from './i18n.js';
-import { openSheet } from './app/dom.js';
 import { triggerTestCheckText } from './triggers-format.js';
 
 function checkListView(checks) {
@@ -61,5 +60,9 @@ export function renderTestResult(dom, result) {
   if (result?.plan) frag.append(planFactsView(result.plan));
   dom.testBody.replaceChildren(frag);
   dom.testNote.textContent = '';
-  openSheet(dom.testDialog);
+  // R5：测试结果在抽屉内联展示，不再弹出模态对话框。
+  if (dom.testPanel) {
+    dom.testPanel.hidden = false;
+    dom.testPanel.scrollIntoView?.({ block: 'nearest' });
+  }
 }

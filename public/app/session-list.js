@@ -33,9 +33,9 @@ let getHarnessesController;
 let getSettingsController;
 let getRunStreamController;
 let getRunViewController;
+let getWorkbenchController;
 // 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
 let historySig = '';
-let activeRunsSig = '';
 // 协作类型筛选的选项指纹：运行列表每几秒刷新一次，选项没变就不动下拉 DOM，
 // 否则打开的下拉会被重建、键盘焦点也会丢。
 let modeFilterSig = '';
@@ -70,6 +70,7 @@ export function createSessionList(ctx) {
   getSettingsController = ctx.getSettingsController;
   getRunStreamController = ctx.getRunStreamController;
   getRunViewController = ctx.getRunViewController;
+  getWorkbenchController = ctx.getWorkbenchController;
   ui.modeFilter?.addEventListener('change', () => {
     state.modeFilter = ui.modeFilter.value || '';
     prefs.set(MODE_FILTER_KEY, state.modeFilter);
@@ -97,8 +98,11 @@ export function createSessionList(ctx) {
     loadMoreHistory();
   });
   const reloadSearchFilters = () => {
+    syncHistoryFilterDot();
     if (state.historySearch?.active && state.historySearch.query) {
       runHistorySearch(state.historySearch.query);
+    } else {
+      renderHistory();
     }
   };
   ui.historyProject?.addEventListener('change', reloadSearchFilters);
@@ -128,7 +132,7 @@ export function createSessionList(ctx) {
     adoptLiveRun,
     trackActiveRun,
     syncActiveRunsFromList,
-    renderActiveRuns,
+    refreshCwd,
   };
 }
 
@@ -194,7 +198,6 @@ function applyStateRuntime(data) {
   // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
   if (!state.run) {
     state.synthesize = state.settings.synthesizeByDefault !== false;
-    ui.synthToggle.checked = state.synthesize;
   }
 }
 
@@ -287,7 +290,19 @@ function normalizeModeId(id) {
   return LEGACY_MODE_IDS[id] || id;
 }
 
+// 统一交互（批次 1a）：运行界面不再向普通用户暴露“广播/接力/圆桌/主管”术语；
+// 历史筛选下拉仍用服务端原始模式名（旧测试与旧数据兼容）。
+const DISPLAY_MODE_NAMES = {
+  broadcast: '自动',
+  roundtable: '多轮',
+  relay: '顺序',
+  lead: '规划',
+  resume: '续跑',
+  discuss: '多轮',
+};
 function modeName(id) {
+  const key = normalizeModeId(id);
+  if (DISPLAY_MODE_NAMES[key]) return t(DISPLAY_MODE_NAMES[key]);
   const found = state.modes.find((mode) => mode.id === id);
   return found ? t(found.name) : t(LEGACY_MODE_NAMES[id] || id);
 }
@@ -332,7 +347,7 @@ function renderModeFilter() {
 function setMode(id) {
   if (!state.modes.some((mode) => mode.id === id)) return;
   state.mode = id;
-  const buttons = ui.modeList.querySelectorAll('.mode');
+  const buttons = ui.modeList ? ui.modeList.querySelectorAll('.mode') : [];
   for (const button of buttons) {
     const active = button.dataset.mode === id;
     button.setAttribute('aria-checked', String(active));
@@ -342,9 +357,10 @@ function setMode(id) {
 }
 
 function renderModes() {
+  if (!ui.modeList) return;
   const frag = document.createDocumentFragment();
   for (const mode of state.modes) {
-    const button = elem('button', 'mode', t(mode.name));
+    const button = elem('button', 'mode', modeName(mode.id));
     button.type = 'button';
     button.dataset.mode = mode.id;
     button.setAttribute('role', 'radio');
@@ -360,6 +376,7 @@ function renderModes() {
 }
 
 function onModeKeydown(event) {
+  if (!ui.modeList) return;
   const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
   if (!keys.includes(event.key)) return;
   event.preventDefault();
@@ -448,12 +465,24 @@ function visibleHarnesses() {
   return state.harnesses.filter((harness) => harness.detected || harness.custom || state.showMissing);
 }
 
-function appendCompatTag(name, harness) {
-  if (!harness.detected) return;
+/** Harness 行的悬停说明与兼容提示（列表本身只留名称 + 模型副行 + 状态点）。 */
+function harnessHoverInfo(harness) {
+  const version = trimVersion(harness.version);
   const compat = compatStatusOf(harness);
-  const tag = elem('span', `tag h-compat is-${compat.code}`, compatShortText(compat));
-  tag.title = compatTitleText(compat);
-  name.append(tag);
+  const compatText = harness.detected ? ` · ${compatShortText(compat)}` : '';
+  return {
+    title:
+      (version
+        ? t('{name} · {version} · 打开配置', { name: harness.name, version })
+        : t('{name} · 打开配置', { name: harness.name })) + compatText,
+    description: compatTitleText(compat),
+    compatChanged: compat.code === 'changed',
+  };
+}
+
+function harnessDotTone(harness, warnings, compatChanged) {
+  if (!harness.detected || harness.probeOk === false) return '';
+  return warnings || compatChanged ? 'warn' : 'ok';
 }
 
 function renderHarnesses() {
@@ -465,6 +494,7 @@ function renderHarnesses() {
     const needsAuth = available && harness.authStatus === 'missing';
     const needsFix = available && harness.authStatus === 'conflict';
     const needsLogin = available && harness.authMode === 'login' && harness.authStatus !== 'ready';
+    const hover = harnessHoverInfo(harness);
     const li = elem('li', 'harness');
     li.dataset.id = harness.id;
     if (!available) li.classList.add('is-unavailable');
@@ -495,6 +525,7 @@ function renderHarnesses() {
       } else {
         state.selected.delete(harness.id);
       }
+      state.selectionManual = true;
       getComposerController().refresh();
     });
     const box = elem('span', 'box');
@@ -503,34 +534,24 @@ function renderHarnesses() {
 
     const main = elem('button', 'harness-main');
     main.type = 'button';
-    // 小字让给了模型名，版本号退到悬停提示里。
-    const version = trimVersion(harness.version);
-    main.title = version
-      ? t('{name} · {version} · 打开配置', { name: harness.name, version })
-      : t('{name} · 打开配置', { name: harness.name });
-    const tile = elem('span', 'tile', harness.monogram || String(harness.name || '?').slice(0, 2));
+    main.setAttribute('aria-description', hover.description);
+    main.title = `${hover.title} · ${harnessMeta(harness)}`;
 
     const body = elem('span', 'harness-body');
     const name = elem('span', 'h-name', harness.name);
     if (harness.custom) name.append(elem('span', 'tag', t('自定义')));
     if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
-    appendCompatTag(name, harness);
-    const meta = elem('span', 'h-meta', harnessMeta(harness));
-    // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
-    if (Array.isArray(harness.authDetailKeys) && harness.authDetailKeys.length) {
-      meta.title = t('{keys} 在设置/环境变量与凭据库中的值不一致；这个版本优先用库里的值', {
-        keys: harness.authDetailKeys.join(getLocale() === 'en' ? ' and ' : ' 与 '),
-      });
-    } else if (harness.authDetail) {
-      meta.title = harness.authDetail;
-    }
-    body.append(name, meta);
+    body.append(name);
 
     const dot = elem('span', 'dot');
-    if (available)
-      dot.classList.add(harness.probeOk === false || needsAuth || needsLogin || needsFix ? 'warn' : 'ok');
+    const tone = harnessDotTone(
+      harness,
+      harness.probeOk === false || needsAuth || needsLogin || needsFix,
+      hover.compatChanged,
+    );
+    if (tone) dot.classList.add(tone);
 
-    main.append(tile, body, dot);
+    main.append(body, dot);
     main.addEventListener('click', () => getHarnessesController().open(harness.id));
 
     li.append(pick, main);
@@ -923,6 +944,7 @@ function startNewSession(workspace) {
   closeSidebarMenu();
   state.cwd = workspace || '';
   prefs.set(CWD_KEY, state.cwd);
+  getWorkbenchController?.()?.onNewSession?.();
   getRunStreamController?.()?.resetStage?.();
   getComposerController?.()?.refresh?.();
   historySig = '';
@@ -998,6 +1020,9 @@ function renderHistoryItem(entry, { archived = false } = {}) {
     ...allMatches,
   ].join('\n');
   button.addEventListener('click', () => {
+    // 编辑草稿时点会话列表：先回到该线程的运行视图（草稿仍持久化保留），
+    // 否则头部只剩「运行」，无法仅查看已有运行。
+    getWorkbenchController?.()?.enterRunMode?.();
     getRunStreamController()
       .loadRun(run.id)
       .catch((error) => toast(errText(error), 'error'));
@@ -1323,6 +1348,13 @@ async function loadMoreHistory() {
     toast(errText(error), 'error');
   }
 }
+function syncHistoryFilterDot() {
+  if (!ui.historyFilterDot) return;
+  const active = Boolean(
+    state.modeFilter || ui.historyProject?.value || ui.historyFrom?.value || ui.historyTo?.value,
+  );
+  ui.historyFilterDot.hidden = !active;
+}
 
 function updateHistoryControls(searchActive, search) {
   if (ui.historySearch && document.activeElement !== ui.historySearch) {
@@ -1352,14 +1384,15 @@ function updateHistoryControls(searchActive, search) {
     } else if (state.historyExpanded) {
       ui.historyNote.textContent = t('已展开加载的会话；磁盘保留上限 {retention} 条', { retention });
     } else {
-      ui.historyNote.textContent = t('每个工作空间显示最近 {limit} 条；磁盘保留上限 {retention} 条', {
-        limit: state.historyLimit || 12,
-        retention,
-      });
+      // 默认不挂说明性小字：保留上限属于按需信息，展开或搜索时才出现。
+      ui.historyNote.textContent = '';
+      ui.historyNote.hidden = true;
     }
   }
+  syncHistoryFilterDot();
 }
 
+// eslint-disable-next-line complexity -- 渲染侧栏历史分组与状态行，线性分支集中一处。
 function renderHistory() {
   renderModeFilter();
   renderHistoryProjectFilter();
@@ -1381,6 +1414,15 @@ function renderHistory() {
   const tree = bucketThreads(active, visibleLimit);
   const entries = [...tree.groups.flatMap((group) => group.entries), ...archived];
   updateHistoryControls(searchActive, search);
+  if (ui.sidebarStatus) {
+    const base = t('{p} 个工作区 · {s} 个会话', {
+      p: tree.groups.length,
+      s: tree.total + archived.length,
+    });
+    const currentName = state.cwd ? workspaceLabel(state.cwd) : '';
+    ui.sidebarStatus.textContent = currentName ? `${base} · ${currentName}` : base;
+    ui.sidebarStatus.title = state.cwd || '';
+  }
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
   const sig =
@@ -1440,12 +1482,6 @@ function isActiveRunState(run) {
   return Boolean(run?.id) && !TERMINAL.has(String(run.state || ''));
 }
 
-function activeRunsSorted() {
-  return [...(state.activeRuns || new Map()).values()].sort((a, b) =>
-    String(b.createdAt || b.startedAt || '').localeCompare(String(a.createdAt || a.startedAt || '')),
-  );
-}
-
 function ensureHistoryWatch() {
   const controller = getRunViewController?.();
   if (!controller) return;
@@ -1463,7 +1499,7 @@ function trackActiveRun(run) {
     state.activeRuns.delete(run.id);
   }
   ensureHistoryWatch();
-  renderActiveRuns();
+  renderHistory();
 }
 
 /** 从 /api/state 的运行列表同步活跃集合（刷新/重连后恢复观察多个活跃 run）。 */
@@ -1479,66 +1515,16 @@ function syncActiveRunsFromList(list) {
     }
   }
   ensureHistoryWatch();
-  renderActiveRuns();
 }
 
 function hasActiveRuns() {
   return (state.activeRuns?.size || 0) > 0;
 }
 
-function renderActiveRuns() {
-  const host = ui.activeRuns;
-  if (!host) return;
-  const list = activeRunsSorted();
-  host.hidden = list.length === 0;
-  if (!list.length) {
-    activeRunsSig = '';
-    host.replaceChildren();
-    return;
-  }
-  const sig = list
-    .map((run) =>
-      [
-        run.id,
-        run.state || '',
-        run.outcome || '',
-        run.prompt || '',
-        run.title || '',
-        state.run?.id === run.id ? '1' : '0',
-        state.cancelPendingRuns?.has(run.id) ? '1' : '0',
-      ].join('|'),
-    )
-    .join('§');
-  if (sig === activeRunsSig) return;
-  activeRunsSig = sig;
-  const frag = document.createDocumentFragment();
-  frag.append(elem('span', 'active-runs-label', t('正在运行的会话')));
-  for (const run of list) {
-    const row = elem('div', 'active-run');
-    if (state.run?.id === run.id) row.classList.add('is-viewing');
-    const open = elem('button', 'active-run-open');
-    open.type = 'button';
-    const rawTitle = firstLine(run.prompt || '') || run.title || run.id;
-    const label = rawTitle.length > 24 ? `${rawTitle.slice(0, 24)}…` : rawTitle;
-    open.textContent = `${label} · ${runText(run.state, run.outcome)}`;
-    open.title = t('切换查看这个正在运行的会话');
-    open.addEventListener('click', () => {
-      if (state.run?.id === run.id) return;
-      getRunStreamController?.()?.loadRun(run.id);
-    });
-    const pending = Boolean(state.cancelPendingRuns?.has(run.id));
-    const stop = elem('button', 'active-run-stop', pending ? t('停止中…') : t('停止'));
-    stop.type = 'button';
-    stop.disabled = pending;
-    stop.title = t('停止这个正在运行的会话');
-    stop.addEventListener('click', (event) => {
-      event.stopPropagation();
-      getRunStreamController?.()?.cancelRun(run.id);
-    });
-    row.append(open, stop);
-    frag.append(row);
-  }
-  host.replaceChildren(frag);
+/** 工作目录切换后刷新历史分组高亮与侧栏底部状态行。 */
+function refreshCwd() {
+  historySig = '';
+  renderHistory();
 }
 
 /**
@@ -1548,15 +1534,17 @@ function renderActiveRuns() {
 function isRunActive() {
   const run = state.run;
   if (!run) return false;
+  // 终态优先：即使 liveRunId 还没来得及清理，也不该继续显示「停止」。
+  if (TERMINAL.has(String(run.state || ''))) return false;
   if (state.liveRunId === run.id) return true;
-  return state.activeRuns?.has(run.id) === true && !TERMINAL.has(String(run.state || ''));
+  return state.activeRuns?.has(run.id) === true;
 }
 
 /**
  * 认领一条正在运行的会话（R2-01）。
  *
  * liveRunId 表示「当前舞台正在跟随的活跃 run」；同时认领的 run 全部放进
- * state.activeRuns，顶部运行列表可以切换查看或分别停止（P1-2）。
+ * state.activeRuns；可在侧栏历史切换查看或分别停止（P1-2）。
  */
 function adoptLiveRun(runId, run = null) {
   if (!runId) return;
@@ -1584,13 +1572,19 @@ function canSend() {
 }
 
 function syncRunControls() {
+  // 运行中只显示一个主按钮「停止」，替换发送；空闲时只显示「发送」。
   const viewedActive = Boolean(state.run) && isRunActive();
   ui.stopBtn.hidden = !viewedActive;
   ui.stopBtn.disabled = state.cancelPending;
+  ui.stopBtn.setAttribute('aria-busy', state.cancelPending ? 'true' : 'false');
   if (viewedActive && state.run?.id) {
     ui.stopBtn.title = t('停止当前查看的运行 {id}', { id: state.run.id });
   } else {
     ui.stopBtn.removeAttribute('title');
+  }
+  if (ui.sendBtn) {
+    ui.sendBtn.hidden = viewedActive;
+    ui.sendBtn.disabled = viewedActive || !canSend();
   }
   // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
   if (ui.newBtn) ui.newBtn.disabled = false;
@@ -1600,7 +1594,6 @@ function syncRunControls() {
   ui.boardBtn.hidden = participants === 0;
   if (participants) ui.boardCount.textContent = String(participants);
 
-  renderActiveRuns();
   document.title = hasActiveRuns() ? `● ${t('icolink · 协作台')}` : t('icolink · 协作台');
 }
 

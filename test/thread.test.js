@@ -672,3 +672,134 @@ test('HTTP：GET /runs/:id/thread 回放截至该轮的对话，POST /turns 追�
   assert.equal(olderBody.turns.length, 1, '打开旧轮次不应把后来的追问塞进去');
   assert.equal(olderBody.latestTurn, 2, '打开旧轮次也要知道话题已经到第 2 轮');
 });
+
+test('R5 多轮追问：显式 cwd 用新目录，旧轮次保留原 cwd；未传时沿用最新一轮', async (t) => {
+  const store = tempStore(t);
+  const dirA = tempDir(t, 'icolink-thread-a-');
+  const dirB = tempDir(t, 'icolink-thread-b-');
+  const harnesses = [makeHarness('a', '甲')];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, [dirA, dirB]),
+    board: null,
+    execute: async ({ harness }) => okStep(harness, '完成'),
+  });
+  const first = await orchestrator.start({
+    prompt: '第一轮',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: dirA,
+  });
+  await waitRun(store, first.id);
+  assert.equal(store.get(first.id).cwd, dirA);
+
+  const second = await orchestrator.continueThread(first.id, {
+    prompt: '第二轮换目录',
+    cwd: dirB,
+    workspace: dirB,
+    projectId: '',
+  });
+  await waitRun(store, second.id);
+  assert.equal(store.get(second.id).cwd, dirB, '追问按显式新 cwd 执行');
+  assert.equal(store.get(second.id).workspace, dirB, '工作空间归属同步新目录');
+  assert.equal(store.get(first.id).cwd, dirA, '旧轮次记录保留原 cwd');
+
+  const third = await orchestrator.continueThread(second.id, { prompt: '第三轮沿用' });
+  await waitRun(store, third.id);
+  assert.equal(store.get(third.id).cwd, dirB, '未传 cwd 时沿用话题最新一轮');
+});
+
+test('R5 HTTP：POST /turns 原样转发 cwd/workspace/projectId；编排层拒绝越界与非法项目', async (t) => {
+  const store = tempStore(t);
+  const dirA = tempDir(t, 'icolink-thread-a-');
+  const dirB = tempDir(t, 'icolink-thread-b-');
+  const first = store.createRun({ prompt: '第一轮问题', mode: 'broadcast', cwd: dirA, harnessIds: ['a'] });
+  const step = store.addStep(first.id, { harnessId: 'a', name: '甲' });
+  store.appendOutput(first.id, step.id, '第一轮回答');
+  store.finishRun(first.id, 'COMPLETED', '', 'ok');
+
+  const turnCalls = [];
+  const core = {
+    store,
+    orchestrator: {
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      continueThread: async (runId, input) => {
+        turnCalls.push({ runId, ...input });
+        const origin = store.get(runId);
+        const created = store.createRun({
+          prompt: input.prompt,
+          mode: origin.mode,
+          cwd: input.cwd || origin.cwd,
+          workspace: input.workspace !== undefined ? input.workspace : origin.cwd,
+          projectId: input.projectId || '',
+          harnessIds: origin.harnessIds,
+          threadId: origin.threadId || origin.id,
+          turn: (origin.turn || 1) + 1,
+        });
+        store.finishRun(created.id, 'COMPLETED', '', 'ok');
+        return store.get(created.id);
+      },
+    },
+    config: { settings: { workspaceRoots: [dirA, dirB] }, listHarnessesAsync: async () => [] },
+  };
+  const token = 'thread-token-0123456789';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(async () => server.close());
+  const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const post = (body) =>
+    fetch(`http://127.0.0.1:${server.port}/api/runs/${first.id}/turns`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ prompt: '追问', harnessIds: ['a'], mode: 'broadcast', ...body }),
+    });
+
+  const moved = await post({ cwd: dirB, workspace: dirB, projectId: '' });
+  assert.equal(moved.status, 201);
+  const movedBody = await moved.json();
+  assert.equal(turnCalls.at(-1).cwd, dirB);
+  assert.equal(turnCalls.at(-1).workspace, dirB);
+  assert.equal(turnCalls.at(-1).projectId, '');
+  assert.equal(movedBody.run.cwd, dirB);
+  assert.equal(movedBody.run.workspace, dirB);
+  assert.equal(store.get(first.id).cwd, dirA, '旧轮次保留原 cwd');
+
+  // 显式空串 workspace = 无归属会话；不能因为 cwd 非空就被路由改写成 dirB。
+  const unassigned = await post({ cwd: dirB, workspace: '', projectId: '' });
+  assert.equal(unassigned.status, 201);
+  await unassigned.json();
+  assert.equal(turnCalls.at(-1).workspace, '', '显式无归属 workspace 原样转发');
+
+  const project = await post({ cwd: dirB, workspace: dirB, projectId: 'prj_aaaaaaaa11111111' });
+  assert.equal(project.status, 201);
+  await project.json();
+  assert.equal(turnCalls.at(-1).projectId, 'prj_aaaaaaaa11111111', '显式 projectId 原样转发');
+
+  // 真实编排层校验：越界 cwd / 非法 projectId 仍由 start() 的 resolveScope 拒绝，不会被覆盖绕过。
+  const outside = tempDir(t, 'icolink-thread-out-');
+  const harnesses = [makeHarness('a', '甲')];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, [dirA, dirB]),
+    board: null,
+    execute: async ({ harness }) => okStep(harness, '完成'),
+  });
+  const base = await orchestrator.start({
+    prompt: '第一轮',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: dirA,
+  });
+  await waitRun(store, base.id);
+  await assert.rejects(
+    () => orchestrator.continueThread(base.id, { prompt: '越界', cwd: outside }),
+    (error) => error.status >= 400 && error.status < 500,
+    '越界 cwd 被 assertCwd 拒绝',
+  );
+  await assert.rejects(
+    () => orchestrator.continueThread(base.id, { prompt: '坏项目', cwd: dirB, projectId: 'bad project id' }),
+    (error) => error.status === 400 && error.code === 'project_id_invalid',
+    '非法 projectId 被 resolveProjectScope 拒绝',
+  );
+});

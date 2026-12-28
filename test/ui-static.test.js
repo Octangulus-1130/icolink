@@ -180,14 +180,36 @@ test('C07 UI 静态：有跳到主内容入口、视图标题为 h1、静态按�
   const stage = /<main\b[^>]*id="stage"[^>]*>/.exec(HTML);
   assert.ok(stage && stage[0].includes('tabindex="-1"'), '#stage 应可被程序化聚焦');
 
-  // A-04：跳过链接的目标跟着当前视图走；两个视图容器也要能接住焦点。
-  for (const id of ['view-workflows', 'view-triggers']) {
+  // R5：自动化总览与知识库改为覆在会话上方的低层级抽屉（非 <dialog>），不再有独立整页。
+  for (const id of ['view-workflows']) {
     const match = new RegExp('<section\\b[^>]*\\bid="' + id + '"[^>]*>').exec(HTML);
     assert.ok(match && match[0].includes('tabindex="-1"'), '#' + id + ' 应可接住跳过链接焦点');
   }
+  for (const id of ['automation-drawer', 'knowledge-drawer']) {
+    const match = new RegExp('<aside\\b[^>]*\\bid="' + id + '"[^>]*>').exec(HTML);
+    assert.ok(match && match[0].includes('role="dialog"'), '#' + id + ' 应是低层级抽屉（非独立页面）');
+  }
+  assert.equal(HTML.includes('id="view-triggers"'), false, '旧独立触发器整页已移除');
+  assert.equal(
+    /<dialog[^>]*id="(?:knowledge|workspace)-dialog"/.test(HTML),
+    false,
+    '旧知识库/工作目录模态已移除',
+  );
   assert.ok(read('public/app/ui.js').includes("skipLink: document.getElementById('skip-link')"));
   const shell = read('public/app/shell.js');
-  assert.ok(shell.includes("workflows: '#view-workflows'") && shell.includes("triggers: '#view-triggers'"));
+  assert.ok(
+    shell.includes("ui.skipLink?.setAttribute('href', '#stage')"),
+    '主视图只有会话，跳过链接始终指向 #stage',
+  );
+  assert.ok(
+    shell.includes("const legacyWorkflows = name === 'workflows'") &&
+      shell.includes('workbenchController?.openLibrary?.(true)'),
+    '旧 workflows 深链应重定向到右侧工作台模板抽屉',
+  );
+  assert.ok(
+    shell.includes("const legacyTriggers = name === 'triggers'") && shell.includes('triggersView?.open()'),
+    '旧 triggers 深链应打开自动化总览抽屉而不是独立页',
+  );
 
   for (const id of ['run-title', 'wf-title', 'trg-title']) {
     const match = new RegExp('<h1\\b[^>]*\\bid="' + id + '"').exec(HTML);

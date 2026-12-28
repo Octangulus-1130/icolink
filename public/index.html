@@ -8,12 +8,32 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles/workbench.css" />
+    <link rel="stylesheet" href="/styles/workbench-inspector.css" />
+    <link rel="stylesheet" href="/styles/redesign.css" />
+    <link rel="stylesheet" href="/styles/wb-workflow.css" />
+    <link rel="stylesheet" href="/styles/r3.css" />
+    <link rel="stylesheet" href="/styles/r4.css" />
+    <link rel="stylesheet" href="/styles/r5.css" />
+    <link rel="stylesheet" href="/styles/r5-drawers.css" />
+    <link rel="stylesheet" href="/styles/r5-knowledge.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
       <symbol id="i-sidebar" viewBox="0 0 16 16">
         <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2" />
         <path d="M6.25 2.75v10.5" />
+      </symbol>
+      <symbol id="i-sidebar-collapse" viewBox="0 0 16 16">
+        <path d="M8.4 4.2 4.6 8l3.8 3.8M12.4 4.2 8.6 8l3.8 3.8" />
+      </symbol>
+      <symbol id="i-sidebar-expand" viewBox="0 0 16 16">
+        <path d="M7.6 4.2 11.4 8l-3.8 3.8M3.6 4.2 7.4 8l-3.8 3.8" />
+      </symbol>
+      <symbol id="i-panel-right" viewBox="0 0 16 16">
+        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2" />
+        <path d="M9.6 2.75v10.5" />
+        <path d="M5.4 6.2 7.2 8l-1.8 1.8" />
       </symbol>
       <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></symbol>
       <symbol id="i-gear" viewBox="0 0 16 16">
@@ -60,6 +80,11 @@
       <symbol id="i-board" viewBox="0 0 16 16">
         <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2" />
         <path d="M4.6 5.9h6.8M4.6 8h6.8M4.6 10.1h4.2" />
+      </symbol>
+      <symbol id="i-message" viewBox="0 0 16 16">
+        <path
+          d="M2.4 2.6h11.2a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H7.4L4.2 13.8v-2.6H2.4a1.2 1.2 0 0 1-1.2-1.2V3.8a1.2 1.2 0 0 1 1.2-1.2Z"
+        />
       </symbol>
       <symbol id="i-key" viewBox="0 0 16 16">
         <circle cx="5.3" cy="10.7" r="2.5" />
@@ -148,55 +173,126 @@
       <symbol id="i-download" viewBox="0 0 16 16">
         <path d="M8 2.8v7.4M5.2 7.4 8 10.2l2.8-2.8M3.4 13h9.2" />
       </symbol>
+      <symbol id="i-search" viewBox="0 0 16 16">
+        <circle cx="7" cy="7" r="4.1" />
+        <path d="M10.1 10.1 13.6 13.6" />
+      </symbol>
+      <symbol id="i-filter" viewBox="0 0 16 16">
+        <path d="M2.4 3.4h11.2L9.4 8v4.4l-2.8-1.2V8Z" />
+      </symbol>
+      <symbol id="i-inbox" viewBox="0 0 16 16">
+        <path d="M2.4 9.2 3.8 3.4h8.4l1.4 5.8v3.4H2.4Z" />
+        <path d="M2.4 9.2h3.2l.8 1.6h3.2l.8-1.6h3.2" />
+      </symbol>
+      <symbol id="i-more" viewBox="0 0 16 16">
+        <circle cx="3.4" cy="8" r="1.1" fill="currentColor" stroke="none" />
+        <circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none" />
+        <circle cx="12.6" cy="8" r="1.1" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="i-sliders" viewBox="0 0 16 16">
+        <path d="M2.5 4.6h6.2M11.6 4.6h1.9M2.5 11.4h1.9M7.3 11.4h6.2" />
+        <circle cx="10.1" cy="4.6" r="1.5" />
+        <circle cx="5.8" cy="11.4" r="1.5" />
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 16 16">
+        <path d="M12.6 9.8A5.2 5.2 0 0 1 6.2 3.4a5.4 5.4 0 1 0 6.4 6.4Z" />
+      </symbol>
+      <symbol id="i-cost" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.6" />
+        <path
+          d="M8 4.6v6.8M10.1 6.2c-.4-.6-1.1-.9-2-.9-1.1 0-1.9.6-1.9 1.4 0 .9.7 1.2 1.9 1.5 1.2.3 2 .7 2 1.6 0 .9-.8 1.5-2 1.5-.9 0-1.7-.3-2.1-1"
+        />
+      </symbol>
+      <symbol id="i-flow" viewBox="0 0 16 16">
+        <rect x="2.2" y="2.4" width="4.4" height="4" rx="1.1" />
+        <rect x="9.4" y="9.6" width="4.4" height="4" rx="1.1" />
+        <path d="M6.6 4.4h2.6a2 2 0 0 1 2 2v3.2" />
+      </symbol>
     </svg>
 
     <div class="window" id="window" hidden>
       <a class="skip-link" href="#stage" id="skip-link" data-i18n="跳到主内容">跳到主内容</a>
-      <aside class="sidebar" id="sidebar" aria-label="侧边栏" data-i18n-aria="侧边栏">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-              <circle cx="10" cy="10" r="7.4" fill="none" stroke="currentColor" stroke-width="1.5" />
-              <path
-                d="M10 4.8v10.4M5.6 7.2h8.8M5.6 12.8h8.8"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linecap="round"
-              />
+      <nav class="rail" id="rail" aria-label="主导航" data-i18n-aria="主导航">
+        <div class="rail-top">
+          <span class="rail-brand" title="icolink" aria-hidden="true">
+            <svg class="rail-brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="19" height="19" rx="5" />
+              <circle cx="12" cy="12" r="6.2" />
+              <path d="M12 5.8v12.4M5.8 9.4h12.4M5.8 14.6h12.4" />
             </svg>
           </span>
-          <div class="brand-text">
-            <strong>icolink</strong>
-          </div>
-          <!-- 使用指南入口：品牌行的问号图标，任何页面都可见；背景虚化、分步讲解。 -->
+        </div>
+        <div class="rail-group rail-main">
           <button
-            class="icon-btn"
-            id="open-help"
             type="button"
-            aria-label="使用指南（F1 或 ?）"
-            aria-keyshortcuts="F1"
-            title="使用指南（F1 或 ?）"
-            data-i18n-aria="使用指南（F1 或 ?）"
-            data-i18n-title="使用指南（F1 或 ?）"
+            class="rail-btn"
+            id="nav-sessions"
+            aria-current="page"
+            aria-label="会话"
+            title="会话"
+            data-i18n-aria="会话"
+            data-i18n-title="会话"
           >
-            <svg class="ico" aria-hidden="true"><use href="#i-help" /></svg>
+            <svg class="ico" aria-hidden="true"><use href="#i-message" /></svg>
           </button>
-          <!-- 统计是全局的（所有 Harness 的用量），不属于「最近」列表；和设置一起放在品牌行。 -->
           <button
-            class="icon-btn"
-            id="stats-btn"
             type="button"
-            aria-label="统计"
-            title="统计"
-            data-i18n-aria="统计"
-            data-i18n-title="统计"
+            class="rail-btn"
+            id="rail-inbox"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="inbox-panel"
+            aria-label="收件箱"
+            title="收件箱"
+            data-i18n-aria="收件箱"
+            data-i18n-title="收件箱"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-inbox" /></svg>
+            <span class="nav-badge" id="inbox-badge" hidden></span>
+          </button>
+          <button
+            type="button"
+            class="rail-btn"
+            id="nav-triggers"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="automation-drawer"
+            aria-label="自动化总览"
+            title="自动化总览"
+            data-i18n-aria="自动化总览"
+            data-i18n-title="自动化总览"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-clock" /></svg>
+            <span class="nav-badge" id="nav-trigger-badge" hidden></span>
+          </button>
+          <button
+            type="button"
+            class="rail-btn"
+            id="knowledge-btn"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="knowledge-drawer"
+            aria-label="知识库"
+            title="知识库"
+            data-i18n-aria="知识库"
+            data-i18n-title="知识库"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-book" /></svg>
+          </button>
+          <button
+            type="button"
+            class="rail-btn"
+            id="stats-btn"
+            aria-label="统计与评分"
+            title="统计与评分"
+            data-i18n-aria="统计与评分"
+            data-i18n-title="统计与评分"
           >
             <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg>
           </button>
-          <!-- P2-1：环境体检面板入口（只读本地检查，不自动调用模型）。 -->
           <button
             type="button"
-            class="icon-btn"
+            class="rail-btn"
             id="open-doctor"
             aria-label="环境体检"
             title="环境体检"
@@ -205,11 +301,34 @@
           >
             <svg class="ico" aria-hidden="true"><use href="#i-check" /></svg>
           </button>
-          <!-- 设置从侧栏底边挪到这里：窗口往下拖或被任务栏挡住时，底边最先看不见，
-           而这是唯一的设置入口。放在品牌行就永远在视野里。 -->
+        </div>
+        <div class="rail-group rail-bottom">
           <button
             type="button"
-            class="icon-btn"
+            class="rail-btn"
+            id="open-help"
+            aria-keyshortcuts="F1"
+            aria-label="使用指南"
+            title="使用指南"
+            data-i18n-aria="使用指南"
+            data-i18n-title="使用指南"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-help" /></svg>
+          </button>
+          <button
+            type="button"
+            class="rail-btn"
+            id="rail-theme"
+            aria-label="切换主题"
+            title="切换主题"
+            data-i18n-aria="切换主题"
+            data-i18n-title="切换主题"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-moon" /></svg>
+          </button>
+          <button
+            type="button"
+            class="rail-btn"
             id="open-settings"
             aria-label="设置"
             title="设置"
@@ -219,140 +338,38 @@
             <svg class="ico" aria-hidden="true"><use href="#i-gear" /></svg>
             <span class="update-badge" id="update-badge" hidden></span>
           </button>
-          <button
-            type="button"
-            class="icon-btn"
-            id="hide-sidebar"
-            aria-label="折叠侧边栏"
-            title="折叠侧边栏"
-            aria-expanded="true"
-            data-i18n-aria="折叠侧边栏"
-            data-i18n-title="折叠侧边栏"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
-          </button>
         </div>
-
-        <!-- 应用级目的地（A-405 之后有三个：会话、工作流、触发器）。
-         它们不随某次运行出现或消失，所以放在侧栏而不是工具栏——
-         工具栏装的是「作用于当前视图」的动作。 -->
-        <nav class="nav" id="nav" aria-label="主要区域" data-i18n-aria="主要区域">
-          <button
-            class="nav-item"
-            id="nav-sessions"
-            type="button"
-            aria-current="page"
-            title="会话（⌘1）"
-            data-i18n-title="会话（⌘1）"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
-            <span data-i18n="会话">会话</span>
-            <span class="nav-badge" id="nav-recovery-badge" hidden></span>
-          </button>
-          <button
-            class="nav-item"
-            id="nav-workflows"
-            type="button"
-            title="工作流（⌘2）"
-            data-i18n-title="工作流（⌘2）"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-branch" /></svg>
-            <span data-i18n="工作流">工作流</span>
-          </button>
-          <button
-            class="nav-item"
-            id="nav-triggers"
-            type="button"
-            title="触发器（⌘3）"
-            data-i18n-title="触发器（⌘3）"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-clock" /></svg>
-            <span data-i18n="触发器">触发器</span>
-            <span class="nav-badge" id="nav-trigger-badge" hidden></span>
-          </button>
-        </nav>
-
-        <div class="sidebar-body" id="side-sessions">
-          <!-- 会话配置（模式 + Harness）可折叠；「新建会话」从属于这一栏，放在抬头正下方、
-               协作模式之前，收起配置时随整栏一起收起。标题只留标题文字。 -->
-          <details class="session-setup" id="session-setup" open>
-            <summary class="setup-summary">
-              <svg class="ico setup-caret" aria-hidden="true"><use href="#i-chevron" /></svg>
-              <span class="setup-title" data-i18n="会话配置">会话配置</span>
-            </summary>
-            <!-- 新建会话：样式上是侧栏的主按钮，不预设工作空间（置空）；在某个工作空间分组里点 + 才会预设目录。 -->
-            <button class="sidebar-new" id="new-btn" type="button">
-              <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-              <span data-i18n="新建会话">新建会话</span>
+        <div
+          class="inbox-panel"
+          id="inbox-panel"
+          role="dialog"
+          aria-label="收件箱"
+          data-i18n-aria="收件箱"
+          hidden
+        >
+          <div class="popover-head">
+            <strong data-i18n="收件箱">收件箱</strong>
+            <button
+              type="button"
+              class="icon-btn"
+              id="inbox-close"
+              aria-label="关闭收件箱"
+              title="关闭收件箱"
+              data-i18n-aria="关闭收件箱"
+              data-i18n-title="关闭收件箱"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
             </button>
-            <nav class="sidebar-section" aria-labelledby="modes-title">
-              <h2 class="section-title" id="modes-title" data-i18n="协作模式">协作模式</h2>
-              <div class="mode-list" id="mode-list" role="radiogroup" aria-labelledby="modes-title"></div>
-            </nav>
+          </div>
+          <div class="inbox-body" id="inbox-body"></div>
+        </div>
+      </nav>
 
-            <section class="sidebar-section section-grow" aria-labelledby="harness-title">
-              <div class="section-head">
-                <h2 class="section-title" id="harness-title">Harness</h2>
-                <div class="section-actions">
-                  <!-- 已选数量跟着 Harness 标题走，不跟工具栏走：
-               勾选是在下面这个列表里发生的，结果显示在它自己的抬头旁边，
-               眼睛不用横跨整个窗口去对账。 -->
-                  <span class="chip" id="selection-chip" data-i18n="未选择">未选择</span>
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    id="refresh-harness"
-                    aria-label="重新探测 Harness"
-                    title="重新探测 Harness"
-                    data-i18n-aria="重新探测 Harness"
-                    data-i18n-title="重新探测 Harness"
-                  >
-                    <svg class="ico" aria-hidden="true"><use href="#i-refresh" /></svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    id="add-harness"
-                    aria-label="添加自定义 Harness"
-                    title="添加自定义 Harness"
-                    data-i18n-aria="添加自定义 Harness"
-                    data-i18n-title="添加自定义 Harness"
-                  >
-                    <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                  </button>
-                </div>
-              </div>
-              <ul class="harness-list" id="harness-list"></ul>
-              <button
-                class="more-btn"
-                id="harness-more"
-                type="button"
-                aria-controls="harness-list"
-                hidden
-              ></button>
-              <p class="sidebar-note" id="harness-note"></p>
-            </section>
-          </details>
-
-          <!-- 最近：直接按工作空间（工作目录）分组，文件夹是比会话高一级的菜单；
-               无归属会话单独成组，已归档会话折叠在底部。只有列表自身滚动。 -->
-          <section class="sidebar-section section-history" aria-labelledby="history-title">
-            <div class="section-head">
-              <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
-              <div class="section-actions history-actions">
-                <div class="history-filter-group">
-                  <label class="history-filter-label" for="mode-filter" data-i18n="类型">类型</label>
-                  <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的会话列表。 -->
-                  <select
-                    class="history-filter"
-                    id="mode-filter"
-                    aria-label="协作类型"
-                    data-i18n-aria="协作类型"
-                  ></select>
-                </div>
-              </div>
-            </div>
-            <div class="history-search-wrap">
+      <aside class="sidebar" id="sidebar" aria-label="会话与模板" data-i18n-aria="会话与模板">
+        <div class="sidebar-body" id="side-sessions">
+          <header class="side-top">
+            <div class="side-search-box">
+              <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
               <input
                 class="history-search"
                 id="history-search"
@@ -360,22 +377,72 @@
                 maxlength="100"
                 autocomplete="off"
                 spellcheck="false"
+                placeholder="搜索"
+                data-i18n-placeholder="搜索"
                 aria-label="搜索历史"
                 title="搜索历史"
                 data-i18n-aria="搜索历史"
                 data-i18n-title="搜索历史"
-                placeholder="搜索标题、结论、知识或产物…"
-                data-i18n-placeholder="搜索标题、结论、知识或产物…"
               />
-              <div class="history-filters">
-                <select
-                  class="history-filter"
-                  id="history-project"
-                  aria-label="按项目筛选"
-                  data-i18n-aria="按项目筛选"
-                >
-                  <option value="" data-i18n="全部项目">全部项目</option>
-                </select>
+            </div>
+            <button
+              type="button"
+              class="icon-btn has-dot"
+              id="history-filter-toggle"
+              aria-label="筛选"
+              title="筛选"
+              aria-expanded="false"
+              aria-controls="history-filter-pop"
+              data-i18n-aria="筛选"
+              data-i18n-title="筛选"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-filter" /></svg>
+              <span class="filter-dot" id="history-filter-dot" hidden></span>
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              id="hide-sidebar"
+              aria-label="折叠侧边栏"
+              title="折叠侧边栏"
+              aria-expanded="true"
+              data-i18n-aria="折叠侧边栏"
+              data-i18n-title="折叠侧边栏"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-sidebar-collapse" /></svg>
+            </button>
+          </header>
+          <div
+            class="side-filter-pop"
+            id="history-filter-pop"
+            role="dialog"
+            aria-label="筛选会话"
+            data-i18n-aria="筛选会话"
+            hidden
+          >
+            <label class="filter-field">
+              <span data-i18n="类型">类型</span>
+              <select
+                class="history-filter"
+                id="mode-filter"
+                aria-label="协作类型"
+                data-i18n-aria="协作类型"
+              ></select>
+            </label>
+            <label class="filter-field">
+              <span data-i18n="项目">项目</span>
+              <select
+                class="history-filter"
+                id="history-project"
+                aria-label="按项目筛选"
+                data-i18n-aria="按项目筛选"
+              >
+                <option value="" data-i18n="全部项目">全部项目</option>
+              </select>
+            </label>
+            <div class="filter-dates">
+              <label class="filter-field">
+                <span data-i18n="起始日期">起始日期</span>
                 <input
                   class="history-filter history-date"
                   id="history-from"
@@ -385,6 +452,9 @@
                   data-i18n-aria="起始日期"
                   data-i18n-title="起始日期"
                 />
+              </label>
+              <label class="filter-field">
+                <span data-i18n="结束日期">结束日期</span>
                 <input
                   class="history-filter history-date"
                   id="history-to"
@@ -394,9 +464,14 @@
                   data-i18n-aria="结束日期"
                   data-i18n-title="结束日期"
                 />
-              </div>
+              </label>
             </div>
-            <!-- 工作空间分组（类似 WorkBuddy）：文件夹分组 → 会话；只有列表自身滚动。 -->
+            <button type="button" class="btn btn-quiet btn-sm" id="history-filter-clear" data-i18n="清除筛选">
+              清除筛选
+            </button>
+          </div>
+          <section class="sidebar-section section-history" aria-labelledby="history-title">
+            <h2 class="visually-hidden" id="history-title" data-i18n="最近会话">最近会话</h2>
             <div class="history-scroll" id="history-scroll">
               <ul class="history-list" id="history-list"></ul>
               <button class="more-btn" id="history-more" type="button" hidden data-i18n="加载更多">
@@ -405,84 +480,9 @@
               <p class="sidebar-note" id="history-note" aria-live="polite" hidden></p>
             </div>
           </section>
+          <footer class="sidebar-status" id="sidebar-status" aria-live="off"></footer>
         </div>
-
-        <!-- 工作流：列表跟着目的地走。编辑器只留画布与配置，不再有第二份列表。 -->
-        <div class="sidebar-body" id="side-workflows" hidden>
-          <section class="sidebar-section section-grow" aria-labelledby="wf-list-title">
-            <div class="section-head">
-              <h2 class="section-title" id="wf-list-title" data-i18n="模板">模板</h2>
-              <div class="section-actions">
-                <span class="chip" id="wf-count"></span>
-                <button
-                  class="icon-btn"
-                  id="wf-examples"
-                  type="button"
-                  aria-label="从示例开始"
-                  title="从示例开始"
-                  data-i18n-aria="从示例开始"
-                  data-i18n-title="从示例开始"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-book" /></svg>
-                </button>
-                <button
-                  class="icon-btn"
-                  id="wf-new"
-                  type="button"
-                  aria-label="新建模板"
-                  title="新建模板"
-                  data-i18n-aria="新建模板"
-                  data-i18n-title="新建模板"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                </button>
-              </div>
-            </div>
-            <div class="wf-template-filters">
-              <input
-                type="search"
-                id="wf-template-search"
-                maxlength="100"
-                placeholder="搜索模板"
-                aria-label="搜索模板"
-                data-i18n-placeholder="搜索模板"
-                data-i18n-aria="搜索模板"
-              />
-              <div class="wf-filter-row">
-                <select id="wf-template-domain" aria-label="全部领域" data-i18n-aria="全部领域"></select>
-                <select id="wf-template-risk" aria-label="全部风险" data-i18n-aria="全部风险"></select>
-                <select id="wf-template-tag" aria-label="全部标签" data-i18n-aria="全部标签"></select>
-              </div>
-            </div>
-            <ul class="wf-templates" id="wf-templates"></ul>
-            <p class="wf-side-empty" id="wf-side-empty" hidden></p>
-          </section>
-        </div>
-
-        <!-- 触发器：列表 + 状态。失败数挂在导航徽标上，侧栏不必再挤一行。 -->
-        <div class="sidebar-body" id="side-triggers" hidden>
-          <section class="sidebar-section section-grow" aria-labelledby="trg-list-title">
-            <div class="section-head">
-              <h2 class="section-title" id="trg-list-title" data-i18n="触发器">触发器</h2>
-              <div class="section-actions">
-                <button
-                  class="icon-btn"
-                  id="trg-new"
-                  type="button"
-                  aria-label="新建触发器"
-                  title="新建触发器"
-                  data-i18n-aria="新建触发器"
-                  data-i18n-title="新建触发器"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                </button>
-              </div>
-            </div>
-            <ul class="trg-list" id="trg-list"></ul>
-            <p class="sidebar-note" id="trg-note" hidden></p>
-          </section>
-        </div>
-
+        <span class="visually-hidden" id="nav-recovery-badge" hidden></span>
         <!-- 底部不再承载操作。这一条只在后端真的断开时冒出来，正常情况整块不占位：
          连接正常是默认状态，不值得长期挂在最容易被遮住的位置上。 -->
         <div class="sidebar-foot" id="conn-bar" hidden>
@@ -506,7 +506,7 @@
             data-i18n-title="展开侧边栏"
             hidden
           >
-            <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
+            <svg class="ico" aria-hidden="true"><use href="#i-sidebar-expand" /></svg>
           </button>
           <div class="titles">
             <h1 id="run-title" data-i18n="新会话">新会话</h1>
@@ -518,6 +518,81 @@
              「未限制」，等于把配置项当成状态展示。 -->
             <div id="budget-strip" class="budget-strip" hidden></div>
           </div>
+          <div class="popover-anchor toolbar-new">
+            <button
+              type="button"
+              class="btn btn-quiet btn-compact toolbar-new-btn"
+              id="new-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="new-menu"
+              aria-label="新建"
+              title="新建"
+              data-i18n-aria="新建"
+              data-i18n-title="新建"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+              <span data-i18n="新建">新建</span>
+            </button>
+            <div class="side-menu side-new-menu" id="new-menu" role="menu" aria-labelledby="new-btn" hidden>
+              <button
+                type="button"
+                role="menuitem"
+                class="side-menu-item"
+                id="new-session-item"
+                data-i18n="新建会话"
+              >
+                新建会话
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="side-menu-item"
+                id="new-blank-item"
+                data-i18n="空白流程"
+              >
+                空白流程
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="side-menu-item"
+                id="new-template-item"
+                data-i18n="从模板开始"
+              >
+                从模板开始
+              </button>
+            </div>
+          </div>
+          <div
+            class="wb-narrow-tabs"
+            id="wb-narrow-tabs"
+            role="tablist"
+            aria-label="对话与画布"
+            data-i18n-aria="对话与画布"
+          >
+            <button
+              type="button"
+              class="wb-tab"
+              id="wb-tab-chat"
+              role="tab"
+              aria-selected="true"
+              aria-controls="stage"
+              data-i18n="对话"
+            >
+              对话
+            </button>
+            <button
+              type="button"
+              class="wb-tab"
+              id="wb-tab-graph"
+              role="tab"
+              aria-selected="false"
+              aria-controls="graph-pane"
+            >
+              <span data-i18n="画布">画布</span><span class="wb-tab-dot" id="wb-tab-graph-dot" hidden></span>
+            </button>
+          </div>
           <div class="toolbar-actions">
             <!-- 结果族：这一轮留下了什么。和生命周期动作分开，不再 10 个等重按钮平铺。 -->
             <div
@@ -527,35 +602,94 @@
               aria-label="运行结果"
               data-i18n-aria="运行结果"
             >
-              <button type="button" class="btn btn-quiet" id="quality-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="quality-btn"
+                aria-label="质量"
+                title="质量"
+                data-i18n-aria="质量"
+                data-i18n-title="质量"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-alert" /></svg
                 ><span data-i18n="质量">质量</span>
               </button>
-              <button type="button" class="btn btn-quiet" id="decision-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="decision-btn"
+                aria-label="确认结论"
+                title="确认结论"
+                data-i18n-aria="确认结论"
+                data-i18n-title="确认结论"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
                 ><span data-i18n="确认结论">确认结论</span><span class="count" id="decision-count"></span>
               </button>
-              <button type="button" class="btn btn-quiet" id="materials-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="materials-btn"
+                aria-label="材料"
+                title="材料"
+                data-i18n-aria="材料"
+                data-i18n-title="材料"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-file" /></svg
                 ><span data-i18n="材料">材料</span><span class="count" id="materials-count"></span>
               </button>
-              <button type="button" class="btn btn-quiet" id="evidence-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="evidence-btn"
+                aria-label="证据"
+                title="证据"
+                data-i18n-aria="证据"
+                data-i18n-title="证据"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-kind-verify" /></svg
                 ><span data-i18n="证据">证据</span><span class="count" id="evidence-count"></span>
               </button>
-              <button type="button" class="btn btn-quiet" id="artifacts-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="artifacts-btn"
+                aria-label="产出"
+                title="产出"
+                data-i18n-aria="产出"
+                data-i18n-title="产出"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg
                 ><span data-i18n="产出">产出</span><span class="count" id="artifacts-count"></span>
               </button>
-              <button type="button" class="btn btn-quiet" id="workspace-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="workspace-btn"
+                aria-label="运行工作空间"
+                title="运行工作空间"
+                data-i18n-aria="运行工作空间"
+                data-i18n-title="运行工作空间"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-layers" /></svg
                 ><span data-i18n="运行工作空间">运行工作空间</span>
               </button>
-              <button type="button" class="btn btn-quiet" id="knowledge-btn">
-                <svg class="ico" aria-hidden="true"><use href="#i-book" /></svg
-                ><span data-i18n="知识库">知识库</span>
-              </button>
-              <button type="button" class="btn btn-quiet" id="board-btn" hidden>
+              <button
+                type="button"
+                class="btn btn-quiet"
+                id="board-btn"
+                aria-label="黑板"
+                title="黑板"
+                data-i18n-aria="黑板"
+                data-i18n-title="黑板"
+                hidden
+              >
                 <svg class="ico" aria-hidden="true"><use href="#i-board" /></svg
                 ><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
               </button>
@@ -605,9 +739,20 @@
                 </button>
               </div>
             </div>
-            <button type="button" class="btn btn-quiet btn-stop" id="stop-btn" hidden>
-              <svg class="ico" aria-hidden="true"><use href="#i-stop" /></svg
-              ><span data-i18n="停止">停止</span>
+            <button
+              type="button"
+              class="icon-btn wb-toggle"
+              id="wb-toggle-canvas"
+              aria-controls="graph-pane"
+              aria-expanded="false"
+              aria-pressed="false"
+              aria-label="展开画布"
+              title="展开画布"
+              data-i18n-aria="展开画布"
+              data-i18n-title="展开画布"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-panel-right" /></svg>
+              <span class="graph-rail-dot" id="graph-rail-dot" hidden aria-hidden="true"></span>
             </button>
           </div>
         </header>
@@ -650,15 +795,6 @@
         </div>
 
         <main class="stage" id="stage" tabindex="-1">
-          <!-- P1-2：同时运行的会话集合。切换查看或分别停止，互不串台。 -->
-          <div
-            class="active-runs"
-            id="active-runs"
-            role="region"
-            aria-label="正在运行的会话"
-            data-i18n-aria="正在运行的会话"
-            hidden
-          ></div>
           <!-- 崩溃恢复（A-406）：只在这里提示，不自动开跑。一个只读的巡检
            请求不该在后台悄悄启动一队 CLI —— 恢复要用户点一下。 -->
           <div class="recovery-bar" id="recovery-bar" hidden>
@@ -726,6 +862,7 @@
 
           <!-- 空状态不再放引导长文或首次使用卡片：说明与配置统一收进使用指南。 -->
           <section class="empty" id="empty-state"></section>
+          <section class="thread-system" id="thread-system" aria-live="polite" hidden></section>
           <!-- 同一话题此前各轮对话：只有多轮话题（第 2 轮起）才出现；最新一轮的
            参与者卡片与汇总仍由下面的 #channels / #synthesis 展示。 -->
           <section
@@ -772,699 +909,6 @@
             <div class="synth-evidence" id="synth-evidence" hidden></div>
           </details>
         </main>
-
-        <!-- 工作流是一个目的地，不是弹窗：它承载的是长期工作区（模板 + 画布），
-     用模态关掉就丢上下文。列表在侧栏，这里只剩画布与节点配置。 -->
-        <section
-          class="view view-workflows"
-          id="view-workflows"
-          hidden
-          aria-labelledby="wf-title"
-          tabindex="-1"
-        >
-          <div class="wf-shell">
-            <header class="sheet-head wf-head">
-              <button
-                class="icon-btn nav-drawer-btn"
-                id="wf-sidebar"
-                type="button"
-                data-open-sidebar
-                aria-label="展开侧边栏"
-                title="展开侧边栏"
-                data-i18n-aria="展开侧边栏"
-                data-i18n-title="展开侧边栏"
-              >
-                <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
-              </button>
-              <div class="sheet-head-text">
-                <h1 id="wf-title" data-i18n="工作流">工作流</h1>
-                <p class="sheet-sub" id="wf-sub"></p>
-              </div>
-              <div class="wf-head-actions">
-                <button class="btn btn-quiet" id="wf-import" type="button" data-i18n="导入模板">
-                  导入模板
-                </button>
-                <button class="btn btn-quiet" id="wf-export" type="button" data-i18n="导出模板">
-                  导出模板
-                </button>
-                <button class="btn btn-quiet" id="wf-copy" type="button" data-i18n="复制模板">
-                  复制模板
-                </button>
-                <input id="wf-import-file" type="file" accept="application/json,.json" hidden />
-                <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
-                <button class="btn btn-quiet btn-danger-quiet" id="wf-delete" type="button" data-i18n="删除">
-                  删除
-                </button>
-                <button class="btn btn-quiet" id="wf-preview" type="button" data-i18n="预演">预演</button>
-                <button class="btn btn-quiet" id="wf-test" type="button" data-i18n="测试">测试</button>
-                <button class="btn btn-quiet" id="wf-trial" type="button" data-i18n="试运行">试运行</button>
-                <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
-                <button
-                  class="icon-btn"
-                  id="wf-close"
-                  type="button"
-                  aria-label="返回会话"
-                  title="返回会话"
-                  data-i18n-aria="返回会话"
-                  data-i18n-title="返回会话"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-chevron" /></svg>
-                </button>
-              </div>
-            </header>
-            <div class="wf-body">
-              <section class="wf-main">
-                <div class="wf-toolbar">
-                  <div class="wf-add" id="wf-add"></div>
-                  <div class="wf-view-actions">
-                    <label class="wf-search">
-                      <input
-                        id="wf-search"
-                        type="search"
-                        maxlength="60"
-                        autocomplete="off"
-                        spellcheck="false"
-                        aria-label="搜索节点（Enter 定位第一个匹配）"
-                        title="搜索节点（Enter 定位第一个匹配）"
-                        data-i18n-placeholder="搜索节点…"
-                        data-i18n-aria="搜索节点（Enter 定位第一个匹配）"
-                        data-i18n-title="搜索节点（Enter 定位第一个匹配）"
-                      />
-                      <span class="wf-search-count" id="wf-search-count" aria-live="polite"></span>
-                    </label>
-                    <label
-                      class="wf-grid"
-                      title="网格步长（吸附与背景点阵）"
-                      data-i18n-title="网格步长（吸附与背景点阵）"
-                    >
-                      <span data-i18n="网格">网格</span>
-                      <select id="wf-grid" aria-label="网格步长" data-i18n-aria="网格步长">
-                        <option value="10">10</option>
-                        <option value="20" selected>20</option>
-                        <option value="40">40</option>
-                      </select>
-                    </label>
-                    <button
-                      class="btn btn-quiet btn-compact"
-                      id="wf-layout"
-                      type="button"
-                      data-i18n="自动布局"
-                    >
-                      自动布局
-                    </button>
-                    <button
-                      class="icon-btn"
-                      id="wf-zoom-out"
-                      type="button"
-                      aria-label="缩小"
-                      title="缩小"
-                      data-i18n-aria="缩小"
-                      data-i18n-title="缩小"
-                    >
-                      <svg class="ico" aria-hidden="true"><use href="#i-win-min" /></svg>
-                    </button>
-                    <span class="wf-zoom" id="wf-zoom">100%</span>
-                    <button
-                      class="icon-btn"
-                      id="wf-zoom-in"
-                      type="button"
-                      aria-label="放大"
-                      title="放大"
-                      data-i18n-aria="放大"
-                      data-i18n-title="放大"
-                    >
-                      <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                    </button>
-                    <button
-                      class="btn btn-quiet btn-compact"
-                      id="wf-fit"
-                      type="button"
-                      data-i18n="适配全图"
-                      title="适配全图（保持可读下限）"
-                      data-i18n-title="适配全图（保持可读下限）"
-                    >
-                      适配全图
-                    </button>
-                    <button
-                      class="btn btn-quiet btn-compact"
-                      id="wf-fit-selection"
-                      type="button"
-                      disabled
-                      data-i18n="适配选中"
-                    >
-                      适配选中
-                    </button>
-                    <button
-                      class="icon-btn"
-                      id="wf-inspector-toggle"
-                      type="button"
-                      aria-controls="wf-inspector"
-                      aria-expanded="true"
-                      aria-label="收起配置面板"
-                      title="收起配置面板"
-                      data-i18n-aria="收起配置面板"
-                      data-i18n-title="收起配置面板"
-                    >
-                      <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
-                    </button>
-                  </div>
-                  <p class="wf-zoom-note" id="wf-zoom-note" role="status" aria-live="polite" hidden></p>
-                </div>
-                <div
-                  class="wf-canvas"
-                  id="wf-canvas"
-                  tabindex="0"
-                  aria-label="工作流画布"
-                  data-i18n-aria="工作流画布"
-                >
-                  <div class="wf-empty" id="wf-canvas-empty" hidden></div>
-                  <div class="wf-world" id="wf-world">
-                    <svg class="wf-edges" id="wf-edges" width="4000" height="3000" aria-hidden="true"></svg>
-                    <div class="wf-nodes" id="wf-nodes"></div>
-                  </div>
-                  <div
-                    class="wf-minimap"
-                    id="wf-minimap"
-                    aria-hidden="true"
-                    title="小地图：点击定位"
-                    data-i18n-title="小地图：点击定位"
-                  >
-                    <svg
-                      id="wf-minimap-svg"
-                      viewBox="0 0 160 110"
-                      preserveAspectRatio="xMidYMid meet"
-                      aria-hidden="true"
-                    ></svg>
-                  </div>
-                </div>
-                <div class="wf-problems" id="wf-problems" hidden></div>
-              </section>
-              <aside
-                class="wf-inspector"
-                id="wf-inspector"
-                aria-label="节点配置"
-                data-i18n-aria="节点配置"
-              ></aside>
-            </div>
-            <footer class="wf-foot">
-              <span class="wf-run-state" id="wf-run-state"></span>
-              <div class="wf-foot-actions">
-                <button
-                  class="btn btn-quiet btn-compact"
-                  id="wf-locate"
-                  type="button"
-                  hidden
-                  data-i18n="定位失败节点"
-                >
-                  定位失败节点
-                </button>
-                <button
-                  class="btn btn-quiet btn-compact"
-                  id="wf-rerun"
-                  type="button"
-                  hidden
-                  data-i18n="重跑选中节点"
-                >
-                  重跑选中节点
-                </button>
-              </div>
-            </footer>
-          </div>
-        </section>
-
-        <!-- 触发器（A-405）：左表单、右状态。列表在侧栏，这里回答
-         「它什么时候跑、上次跑成没成、为什么没成」。 -->
-        <section
-          class="view view-triggers"
-          id="view-triggers"
-          hidden
-          aria-labelledby="trg-title"
-          tabindex="-1"
-        >
-          <div class="trg-pane">
-            <header class="trg-head">
-              <button
-                class="icon-btn nav-drawer-btn"
-                id="trg-sidebar"
-                type="button"
-                data-open-sidebar
-                aria-label="展开侧边栏"
-                title="展开侧边栏"
-                data-i18n-aria="展开侧边栏"
-                data-i18n-title="展开侧边栏"
-              >
-                <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
-              </button>
-              <div class="trg-head-text">
-                <h1 id="trg-title" data-i18n="触发器">触发器</h1>
-                <p class="trg-sub" id="trg-sub"></p>
-              </div>
-              <div class="trg-head-actions">
-                <button
-                  class="btn btn-primary"
-                  id="trg-fire"
-                  type="button"
-                  disabled
-                  title="按当前配置立刻创建一次运行（会记入「最近」）"
-                  data-i18n-title="按当前配置立刻创建一次运行（会记入「最近」）"
-                  data-i18n="立即触发"
-                >
-                  立即触发
-                </button>
-                <button
-                  class="btn btn-quiet"
-                  id="trg-cancel"
-                  type="button"
-                  disabled
-                  title="只停止正在进行的那一次触发运行"
-                  data-i18n-title="只停止正在进行的那一次触发运行"
-                  data-i18n="停止最近一次"
-                >
-                  停止最近一次
-                </button>
-                <button
-                  class="btn btn-quiet"
-                  id="trg-test"
-                  type="button"
-                  disabled
-                  title="只校验模板、执行者、目录与口令，不创建运行"
-                  data-i18n-title="只校验模板、执行者、目录与口令，不创建运行"
-                  data-i18n="测试（不启动）"
-                >
-                  测试（不启动）
-                </button>
-                <button
-                  class="btn btn-quiet btn-danger-quiet"
-                  id="trg-delete"
-                  type="button"
-                  disabled
-                  data-i18n="删除"
-                >
-                  删除
-                </button>
-              </div>
-            </header>
-
-            <div class="trg-body">
-              <form class="trg-form" id="trg-form" novalidate>
-                <section class="trg-section">
-                  <h3 class="trg-section-title" data-i18n="基本信息">基本信息</h3>
-                  <div class="trg-grid">
-                    <label class="field">
-                      <span data-i18n="名称">名称</span>
-                      <input
-                        type="text"
-                        id="trg-name"
-                        maxlength="60"
-                        autocomplete="off"
-                        data-i18n-placeholder="例如：每半小时巡检"
-                        placeholder="例如：每半小时巡检"
-                      />
-                    </label>
-                    <label class="field">
-                      <span data-i18n="模板">模板</span>
-                      <select id="trg-workflow"></select>
-                    </label>
-                    <label class="field">
-                      <span data-i18n="触发方式">触发方式</span>
-                      <select id="trg-type">
-                        <option value="schedule" data-i18n="定时">定时</option>
-                        <option value="file" data-i18n="文件变化">文件变化</option>
-                        <option value="webhook" data-i18n="外部事件">外部事件</option>
-                        <option value="manual" data-i18n="仅手动">仅手动</option>
-                      </select>
-                    </label>
-                  </div>
-                </section>
-                <section class="trg-section trg-condition">
-                  <h3 class="trg-section-title" data-i18n="触发条件">触发条件</h3>
-                  <div class="trg-grid">
-                    <label class="field" id="trg-every-field">
-                      <span data-i18n="每多少秒">每多少秒</span>
-                      <input
-                        type="number"
-                        id="trg-every"
-                        min="60"
-                        max="604800"
-                        step="60"
-                        value="900"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <div class="field field-wide" id="trg-paths-field" hidden>
-                      <span id="trg-paths-label" data-i18n="监听路径">监听路径</span>
-                      <textarea
-                        id="trg-paths"
-                        aria-labelledby="trg-paths-label"
-                        rows="2"
-                        data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）"
-                        placeholder="一行一个：src/、package.json（相对工作目录）"
-                      ></textarea>
-                      <label class="trg-check-inline">
-                        <input type="checkbox" id="trg-recursive" checked />
-                        <span data-i18n="递归监听子目录">递归监听子目录</span>
-                      </label>
-                    </div>
-                    <label class="field" id="trg-debounce-field" hidden>
-                      <span data-i18n="去抖（秒）">去抖（秒）</span>
-                      <input
-                        type="number"
-                        id="trg-debounce"
-                        min="5"
-                        max="3600"
-                        step="5"
-                        value="30"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <div class="field field-wide" id="trg-secret-field" hidden>
-                      <span id="trg-secret-label" data-i18n="口令（可选）">口令（可选）</span>
-                      <input
-                        type="text"
-                        id="trg-secret"
-                        aria-labelledby="trg-secret-label"
-                        maxlength="64"
-                        autocomplete="off"
-                        data-i18n-placeholder="留空表示保持不变"
-                        placeholder="留空表示保持不变"
-                      />
-                      <small class="field-note" id="trg-secret-state"></small>
-                      <button
-                        class="btn btn-quiet btn-sm"
-                        id="trg-secret-clear"
-                        type="button"
-                        hidden
-                        data-i18n="清除已设置的口令"
-                      >
-                        清除已设置的口令
-                      </button>
-                    </div>
-                  </div>
-                </section>
-                <section class="trg-section">
-                  <h3 class="trg-section-title" data-i18n="执行参数">执行参数</h3>
-                  <div class="trg-grid">
-                    <label class="field field-wide">
-                      <span data-i18n="参数">参数</span>
-                      <textarea
-                        id="trg-params"
-                        rows="3"
-                        data-i18n-placeholder="一行一个：target=登录模块"
-                        placeholder="一行一个：target=登录模块"
-                      ></textarea>
-                    </label>
-                  </div>
-                </section>
-                <details class="trg-section trg-advanced">
-                  <summary>
-                    <span class="trg-section-title" data-i18n="执行限制">执行限制</span>
-                  </summary>
-                  <div class="trg-grid">
-                    <label class="field">
-                      <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
-                      <input
-                        type="number"
-                        id="trg-min-interval"
-                        min="0"
-                        max="3600"
-                        step="10"
-                        value="60"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <label class="field">
-                      <span data-i18n="每小时上限">每小时上限</span>
-                      <input
-                        type="number"
-                        id="trg-max-runs"
-                        min="1"
-                        max="240"
-                        step="1"
-                        value="6"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <label class="field">
-                      <span data-i18n="预算用尽时">预算用尽时</span>
-                      <select id="trg-policy">
-                        <option value="stop" data-i18n="停止">停止</option>
-                        <option value="ask" data-i18n="等授权">等授权</option>
-                        <option value="degrade" data-i18n="降级继续">降级继续</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
-                      <input
-                        type="number"
-                        id="trg-budget-minutes"
-                        min="0"
-                        max="1440"
-                        step="5"
-                        value="0"
-                        inputmode="numeric"
-                      />
-                    </label>
-                  </div>
-                </details>
-                <div class="trg-form-actions">
-                  <label class="check trg-enabled">
-                    <input type="checkbox" id="trg-enabled" checked />
-                    <span data-i18n="启用">启用</span>
-                  </label>
-                  <button class="btn btn-primary" id="trg-save" type="submit" data-i18n="保存">保存</button>
-                  <button class="btn btn-quiet" id="trg-revert" type="button" data-i18n="放弃改动">
-                    放弃改动
-                  </button>
-                  <span class="trg-form-hint" id="trg-form-hint" hidden></span>
-                </div>
-              </form>
-
-              <aside class="trg-status" id="trg-status" aria-live="polite"></aside>
-            </div>
-          </div>
-        </section>
-
-        <!-- 新建自动化向导（UI-03）：四步回答「跑什么、什么时候跑、失败怎么办、确认」。
-     藏在对话框里，主表单仍是编辑已有触发器的地方；不想用向导可以直接关掉。 -->
-        <dialog class="sheet sheet-narrow" id="trg-wizard" aria-labelledby="trg-wizard-title">
-          <div class="sheet-inner">
-            <header class="sheet-head">
-              <div class="sheet-head-text">
-                <h2 id="trg-wizard-title" data-i18n="新建自动化">新建自动化</h2>
-                <p class="sheet-sub" id="trg-wizard-progress"></p>
-              </div>
-              <button
-                class="icon-btn"
-                id="trg-wizard-close"
-                data-close
-                type="button"
-                aria-label="关闭向导"
-                title="关闭向导"
-                data-i18n-aria="关闭向导"
-                data-i18n-title="关闭向导"
-              >
-                <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-              </button>
-            </header>
-            <div class="sheet-body wiz-body">
-              <ol
-                class="wiz-steps"
-                id="trg-wizard-steps"
-                aria-label="新建自动化步骤"
-                data-i18n-aria="新建自动化步骤"
-              >
-                <li data-step="1"><span>1</span><em data-i18n="触发方式">触发方式</em></li>
-                <li data-step="2"><span>2</span><em data-i18n="执行什么">执行什么</em></li>
-                <li data-step="3"><span>3</span><em data-i18n="执行策略">执行策略</em></li>
-                <li data-step="4"><span>4</span><em data-i18n="确认">确认</em></li>
-              </ol>
-
-              <section class="wiz-step" data-wiz-step="1">
-                <p class="wiz-question" data-i18n="什么时候执行？">什么时候执行？</p>
-                <div class="wiz-cards" role="radiogroup" aria-label="触发方式" data-i18n-aria="触发方式">
-                  <label class="wiz-card">
-                    <input type="radio" name="trg-wiz-type" value="schedule" checked />
-                    <strong data-i18n="定时执行">定时执行</strong>
-                    <small data-i18n="每隔一段时间自动跑一次。">每隔一段时间自动跑一次。</small>
-                  </label>
-                  <label class="wiz-card">
-                    <input type="radio" name="trg-wiz-type" value="file" />
-                    <strong data-i18n="文件变化">文件变化</strong>
-                    <small data-i18n="指定文件或目录发生变化后跑。">指定文件或目录发生变化后跑。</small>
-                  </label>
-                  <label class="wiz-card">
-                    <input type="radio" name="trg-wiz-type" value="webhook" />
-                    <strong data-i18n="外部事件">外部事件</strong>
-                    <small data-i18n="收到外部 HTTP 请求时跑一次。">收到外部 HTTP 请求时跑一次。</small>
-                  </label>
-                  <label class="wiz-card">
-                    <input type="radio" name="trg-wiz-type" value="manual" />
-                    <strong data-i18n="手动执行">手动执行</strong>
-                    <small data-i18n="只有你点「立即触发」时才跑。">只有你点「立即触发」时才跑。</small>
-                  </label>
-                </div>
-              </section>
-
-              <section class="wiz-step" data-wiz-step="2" hidden>
-                <p class="wiz-question" data-i18n="执行哪个工作流？">执行哪个工作流？</p>
-                <label class="field">
-                  <span data-i18n="名称">名称</span>
-                  <input
-                    type="text"
-                    id="trg-wiz-name"
-                    maxlength="60"
-                    autocomplete="off"
-                    data-i18n-placeholder="例如：每半小时巡检"
-                    placeholder="例如：每半小时巡检"
-                  />
-                </label>
-                <label class="field">
-                  <span data-i18n="模板">模板</span>
-                  <select id="trg-wiz-workflow"></select>
-                </label>
-                <label class="field">
-                  <span data-i18n="参数">参数</span>
-                  <textarea
-                    id="trg-wiz-params"
-                    rows="3"
-                    data-i18n-placeholder="一行一个：target=登录模块"
-                    placeholder="一行一个：target=登录模块"
-                  ></textarea>
-                </label>
-              </section>
-
-              <section class="wiz-step" data-wiz-step="3" hidden>
-                <p class="wiz-question" data-i18n="按什么策略执行？">按什么策略执行？</p>
-                <label class="field" data-wiz-for="schedule">
-                  <span data-i18n="每隔多少秒">每隔多少秒</span>
-                  <input
-                    type="number"
-                    id="trg-wiz-every"
-                    min="60"
-                    max="604800"
-                    step="60"
-                    value="900"
-                    inputmode="numeric"
-                  />
-                </label>
-                <div class="field" data-wiz-for="file" hidden>
-                  <span id="trg-wiz-paths-label" data-i18n="监听路径">监听路径</span>
-                  <textarea
-                    id="trg-wiz-paths"
-                    aria-labelledby="trg-wiz-paths-label"
-                    rows="2"
-                    data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）"
-                    placeholder="一行一个：src/、package.json（相对工作目录）"
-                  ></textarea>
-                  <label class="trg-check-inline">
-                    <input type="checkbox" id="trg-wiz-recursive" checked />
-                    <span data-i18n="递归监听子目录">递归监听子目录</span>
-                  </label>
-                  <label class="field">
-                    <span data-i18n="去抖（秒）">去抖（秒）</span>
-                    <input
-                      type="number"
-                      id="trg-wiz-debounce"
-                      min="5"
-                      max="3600"
-                      step="5"
-                      value="30"
-                      inputmode="numeric"
-                    />
-                  </label>
-                </div>
-                <div class="field" data-wiz-for="webhook" hidden>
-                  <span id="trg-wiz-secret-label" data-i18n="口令（可选）">口令（可选）</span>
-                  <input
-                    type="text"
-                    id="trg-wiz-secret"
-                    aria-labelledby="trg-wiz-secret-label"
-                    maxlength="64"
-                    autocomplete="off"
-                    data-i18n-placeholder="留空表示不设口令"
-                    placeholder="留空表示不设口令"
-                  />
-                </div>
-                <details class="wiz-advanced" id="trg-wiz-advanced">
-                  <summary data-i18n="高级设置（限频、预算）">高级设置（限频、预算）</summary>
-                  <div class="wiz-advanced-grid">
-                    <label class="field">
-                      <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
-                      <input
-                        type="number"
-                        id="trg-wiz-min-interval"
-                        min="0"
-                        max="3600"
-                        step="10"
-                        value="60"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <label class="field">
-                      <span data-i18n="每小时上限">每小时上限</span>
-                      <input
-                        type="number"
-                        id="trg-wiz-max-runs"
-                        min="1"
-                        max="240"
-                        step="1"
-                        value="6"
-                        inputmode="numeric"
-                      />
-                    </label>
-                    <label class="field">
-                      <span data-i18n="预算用尽时">预算用尽时</span>
-                      <select id="trg-wiz-policy">
-                        <option value="stop" data-i18n="停止">停止</option>
-                        <option value="ask" data-i18n="等授权">等授权</option>
-                        <option value="degrade" data-i18n="降级继续">降级继续</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
-                      <input
-                        type="number"
-                        id="trg-wiz-budget-minutes"
-                        min="0"
-                        max="1440"
-                        step="5"
-                        value="0"
-                        inputmode="numeric"
-                      />
-                    </label>
-                  </div>
-                </details>
-              </section>
-
-              <section class="wiz-step" data-wiz-step="4" hidden>
-                <p class="wiz-question" data-i18n="确认后保存">确认后保存</p>
-                <dl class="wiz-summary" id="trg-wiz-summary"></dl>
-              </section>
-            </div>
-            <footer class="sheet-foot">
-              <button class="wiz-skip" id="trg-wizard-skip" type="button" data-i18n="不用向导，直接填表">
-                不用向导，直接填表
-              </button>
-              <div class="foot-actions">
-                <button class="btn btn-quiet" id="trg-wizard-prev" type="button" data-i18n="上一步">
-                  上一步
-                </button>
-                <button class="btn btn-primary" id="trg-wizard-next" type="button" data-i18n="下一步">
-                  下一步
-                </button>
-                <button
-                  class="btn btn-primary"
-                  id="trg-wizard-finish"
-                  type="button"
-                  hidden
-                  data-i18n="保存并测试"
-                >
-                  保存并测试
-                </button>
-              </div>
-            </footer>
-          </div>
-        </dialog>
 
         <!-- 权限范围选择器（UI-05）：MCP 的 Harness / 项目 / 模式不必手打 ID。
          结果仍写回原来的逗号分隔输入框，服务端协议不变。 -->
@@ -1605,16 +1049,23 @@
                   组织成一次协作：你写一条指令，它负责拆解、调度、权限和记录。
                 </p>
                 <ul class="tour-list">
-                  <li data-i18n="左侧是导航：会话、工作流、触发器、项目与 Harness 列表。">
-                    左侧是导航：会话、工作流、触发器、项目与 Harness 列表。
+                  <li
+                    data-i18n="最左侧是极窄图标栏：顶部品牌标识，中上是会话、收件箱、自动化总览、知识库、统计与评分、环境体检，底部是使用指南、主题与设置。"
+                  >
+                    最左侧是极窄图标栏：顶部品牌标识，中上是会话、收件箱、自动化总览、知识库、统计与评分、环境体检，底部是使用指南、主题与设置。
                   </li>
                   <li
-                    data-i18n="中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。"
+                    data-i18n="旁边是会话侧栏：顶部常驻搜索框，下方是项目分组与会话列表，底部一行显示工作区与会话数量；不再有「更多」菜单。"
                   >
-                    中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。
+                    旁边是会话侧栏：顶部常驻搜索框，下方是项目分组与会话列表，底部一行显示工作区与会话数量；不再有「更多」菜单。
                   </li>
-                  <li data-i18n="左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。">
-                    左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。
+                  <li
+                    data-i18n="主区顶部只留当前会话标题、新建入口与画布开关；输入面板停在主区底部，输入框下方左侧贴着当前工作目录。"
+                  >
+                    主区顶部只留当前会话标题、新建入口与画布开关；输入面板停在主区底部，输入框下方左侧贴着当前工作目录。
+                  </li>
+                  <li data-i18n="使用指南可点左侧图标栏底部的问号图标，或按 F1 / ? 打开；Esc 关闭。">
+                    使用指南可点左侧图标栏底部的问号图标，或按 F1 / ? 打开；Esc 关闭。
                   </li>
                 </ul>
               </section>
@@ -1632,19 +1083,34 @@
                   >
                     这一次 Agent 真正读写的位置，也是它被允许工作的范围；白名单不是操作系统隔离。
                   </dd>
-                  <dt data-i18n="协作模式">协作模式</dt>
-                  <dd data-i18n="广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。">
-                    广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。
+                  <dt data-i18n="模板">模板</dt>
+                  <dd
+                    data-i18n="可复用的任务图：在右侧 Workbench 编排，或从主区顶部「新建」→「从模板开始」打开。"
+                  >
+                    可复用的任务图：在右侧 Workbench 编排，或从主区顶部「新建」→「从模板开始」打开。
                   </dd>
                 </dl>
                 <ul class="tour-list">
                   <li
-                    data-i18n="广播并行分发；接力按列表顺序传递，后一位看到前一位的产出并继续推进；圆桌多轮互评；主管先拆解任务、再汇总复核。"
+                    data-i18n="主区顶部「新建」是唯一新建入口：新建会话、空白流程或从模板开始；空会话不显示右栏，右侧只在编排流程或查看运行图时展开。"
                   >
-                    广播并行分发；接力按列表顺序传递，后一位看到前一位的产出并继续推进；圆桌多轮互评；主管先拆解任务、再汇总复核。
+                    主区顶部「新建」是唯一新建入口：新建会话、空白流程或从模板开始；空会话不显示右栏，右侧只在编排流程或查看运行图时展开。
                   </li>
-                  <li data-i18n="切换协作模式、轮数、结束后汇总、汇总者或预算，都只对下一次发送生效。">
-                    切换协作模式、轮数、结束后汇总、汇总者或预算，都只对下一次发送生效。
+                  <li
+                    data-i18n="输入区右侧的模型选择器默认显示「模型 · 自动」；点开可手动勾选参与模型，列表只显示名称与状态点。"
+                  >
+                    输入区右侧的模型选择器默认显示「模型 ·
+                    自动」；点开可手动勾选参与模型，列表只显示名称与状态点。
+                  </li>
+                  <li
+                    data-i18n="当前工作目录贴在输入框下沿左侧，点击即可切换；旧协作模式等执行选项只在后端兼容保留，不在主界面暴露。"
+                  >
+                    当前工作目录贴在输入框下沿左侧，点击即可切换；旧协作模式等执行选项只在后端兼容保留，不在主界面暴露。
+                  </li>
+                  <li
+                    data-i18n="自动规划、计划卡与确认门仍在后续 Phase 实现；现在点「发送」仍按现有行为直接运行。"
+                  >
+                    自动规划、计划卡与确认门仍在后续 Phase 实现；现在点「发送」仍按现有行为直接运行。
                   </li>
                 </ul>
               </section>
@@ -1652,35 +1118,32 @@
                 <p class="tour-kicker" data-i18n="会话">会话</p>
                 <h3 data-i18n="发起协作">发起协作</h3>
                 <ul class="tour-list">
-                  <li data-i18n="跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。">
-                    跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。
-                  </li>
                   <li
-                    data-i18n="在左侧确认或调整参与协作的 Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。"
+                    data-i18n="跑第一条任务：确认模型（默认自动）→ 写指令 → 发送；附件用输入区左下角的 + 选择文件或文件夹，也可以直接拖进来。"
                   >
-                    在左侧确认或调整参与协作的
-                    Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。
+                    跑第一条任务：确认模型（默认自动）→ 写指令 → 发送；附件用输入区左下角的 +
+                    选择文件或文件夹，也可以直接拖进来。
                   </li>
                   <li
-                    data-i18n="在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次工作目录。"
+                    data-i18n="点开模型选择器可以调整参与模型（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。"
                   >
-                    在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次工作目录。
+                    点开模型选择器可以调整参与模型（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。
                   </li>
                   <li
-                    data-i18n="点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。"
+                    data-i18n="点「发送」或按回车；运行后会在右侧展开只读运行画布，左侧保留每轮对话，顶部保留质量、材料、产出、运行工作空间与黑板；运行菜单里是续跑、存为模板、分支与导出。"
                   >
-                    点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。
+                    点「发送」或按回车；运行后会在右侧展开只读运行画布，左侧保留每轮对话，顶部保留质量、材料、产出、运行工作空间与黑板；运行菜单里是续跑、存为模板、分支与导出。
                   </li>
                   <li
-                    data-i18n="运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。"
+                    data-i18n="运行中只显示一个主按钮「停止」替换发送；输入框上方不再显示运行中胶囊，可在侧栏切换查看正在运行的会话。"
                   >
-                    运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。
+                    运行中只显示一个主按钮「停止」替换发送；输入框上方不再显示运行中胶囊，可在侧栏切换查看正在运行的会话。
                   </li>
                   <li
-                    data-i18n="Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。"
+                    data-i18n="Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K 打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。"
                   >
                     Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K
-                    聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
+                    打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
                   </li>
                 </ul>
               </section>
@@ -1697,9 +1160,10 @@
                     共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。
                   </li>
                   <li
-                    data-i18n="统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。"
+                    data-i18n="统计与审计在左侧图标栏的「统计与评分」里；审计可按时间范围、类型与关键词筛选，并导出 jsonl。"
                   >
-                    统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。
+                    统计与审计在左侧图标栏的「统计与评分」里；审计可按时间范围、类型与关键词筛选，并导出
+                    jsonl。
                   </li>
                   <li
                     data-i18n="审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作目录做了掩码。"
@@ -1707,9 +1171,9 @@
                     审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作目录做了掩码。
                   </li>
                   <li
-                    data-i18n="使用指南（左上角问号或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。"
+                    data-i18n="使用指南（左侧图标栏底部的小图标，或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。"
                   >
-                    使用指南（左上角问号或
+                    使用指南（左侧图标栏底部的小图标，或
                     F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。
                   </li>
                 </ul>
@@ -1718,41 +1182,34 @@
                 <p class="tour-kicker" data-i18n="工作流">工作流</p>
                 <h3 data-i18n="画布与模板">画布与模板</h3>
                 <ul class="tour-list">
-                  <li data-i18n="工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。">
-                    工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。
+                  <li
+                    data-i18n="右侧 Workbench 是简化工作流：从主区顶部「新建」→ 空白流程 / 从模板开始打开；编辑态头部只有「添加」「运行」「⋯」，运行态只有「编辑草稿」「⋯」，模板库、版本历史、保存、导入导出、复制删除都收在「⋯」里。"
+                  >
+                    右侧 Workbench 是简化工作流：从主区顶部「新建」→ 空白流程 /
+                    从模板开始打开；编辑态头部只有「添加」「运行」「⋯」，运行态只有「编辑草稿」「⋯」，模板库、版本历史、保存、导入导出、复制删除都收在「⋯」里。
                   </li>
                   <li
-                    data-i18n="画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。"
+                    data-i18n="「添加」菜单提供常用高阶块（任务、复核、条件、汇合等）；选中节点后在检查器里按需调整，更多字段收在「⋯」→ 高级编辑。"
                   >
-                    画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。
+                    「添加」菜单提供常用高阶块（任务、复核、条件、汇合等）；选中节点后在检查器里按需调整，更多字段收在「⋯」→
+                    高级编辑。
                   </li>
-                  <li data-i18n="修改会立即反映在画布上；保存前不会影响已有运行。">
-                    修改会立即反映在画布上；保存前不会影响已有运行。
+                  <li
+                    data-i18n="画布工具栏：搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线；打开编辑态或切换模板会自动适配画布，避免节点被裁切。"
+                  >
+                    画布工具栏：搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线；打开编辑态或切换模板会自动适配画布，避免节点被裁切。
                   </li>
-                  <li data-i18n="这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。">
-                    这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。
+                  <li
+                    data-i18n="核心交互：画布节点与左侧消息/步骤联选；编辑草稿时可直接在输入框用最小改图指令（如「删除 分析 节点」「把 分析 改成 复核」）让对话改图；运行态是只读运行图，不会改写旧运行快照。"
+                  >
+                    核心交互：画布节点与左侧消息/步骤联选；编辑草稿时可直接在输入框用最小改图指令（如「删除
+                    分析 节点」「把 分析 改成 复核」）让对话改图；运行态是只读运行图，不会改写旧运行快照。
                   </li>
-                  <li data-i18n="会写进任务说明；文件节点的清单也会自动并进来。">
-                    会写进任务说明；文件节点的清单也会自动并进来。
-                  </li>
-                  <li data-i18n="只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。">
-                    只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。
-                  </li>
-                  <li data-i18n="删除这条连线不会删除节点。">删除这条连线不会删除节点。</li>
-                  <li data-i18n="这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。">
-                    这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。
-                  </li>
-                  <li data-i18n="保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。">
-                    保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。
-                  </li>
-                  <li data-i18n="任务说明之外的整体背景，会交给每个执行者对齐方向。">
-                    任务说明之外的整体背景，会交给每个执行者对齐方向。
-                  </li>
-                  <li data-i18n="模板启动时默认用这些；运行时可以临时改。">
-                    模板启动时默认用这些；运行时可以临时改。
-                  </li>
-                  <li data-i18n="示例会建成新模板，不会改动现有模板。">
-                    示例会建成新模板，不会改动现有模板。
+                  <li
+                    data-i18n="自动规划、计划卡与确认门仍在后续 Phase 实现；当前请先手动编排或从模板开始，现在发送仍按现有行为运行。"
+                  >
+                    自动规划、计划卡与确认门仍在后续 Phase
+                    实现；当前请先手动编排或从模板开始，现在发送仍按现有行为运行。
                   </li>
                 </ul>
               </section>
@@ -1760,8 +1217,11 @@
                 <p class="tour-kicker" data-i18n="触发器">触发器</p>
                 <h3 data-i18n="自动运行模板">自动运行模板</h3>
                 <ul class="tour-list">
-                  <li data-i18n="触发器：定时、文件变化或外部 HTTP 请求自动跑模板。">
-                    触发器：定时、文件变化或外部 HTTP 请求自动跑模板。
+                  <li
+                    data-i18n="自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；触发器可定时、文件变化或外部 HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。"
+                  >
+                    自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；触发器可定时、文件变化或外部
+                    HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。
                   </li>
                   <li data-i18n="最小 60 秒。桌面端在跑的时候才生效。">
                     最小 60 秒。桌面端在跑的时候才生效。
@@ -1779,9 +1239,10 @@
                     执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。
                   </li>
                   <li
-                    data-i18n="顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。"
+                    data-i18n="抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除触发器并保留历史运行。也可在下方表单使用「立即运行 / 停止最近一次 / 测试（不启动）/ 删除」。"
                   >
-                    顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。
+                    抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除触发器并保留历史运行。也可在下方表单使用「立即运行
+                    / 停止最近一次 / 测试（不启动）/ 删除」。
                   </li>
                   <li data-i18n="测试只校验，不会创建运行，也不占去重与限频窗口。">
                     测试只校验，不会创建运行，也不占去重与限频窗口。
@@ -1792,21 +1253,9 @@
                     定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。
                   </li>
                   <li
-                    data-i18n="右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook 接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。"
+                    data-i18n="新建自动化在抽屉内以紧凑表单完成：选模板、触发方式（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。"
                   >
-                    右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook
-                    接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。
-                  </li>
-                  <li
-                    data-i18n="把请求模板里的服务令牌、Webhook 口令与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。"
-                  >
-                    把请求模板里的服务令牌、Webhook
-                    口令与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。
-                  </li>
-                  <li
-                    data-i18n="新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。"
-                  >
-                    新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。
+                    新建自动化在抽屉内以紧凑表单完成：选模板、触发方式（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。
                   </li>
                 </ul>
               </section>
@@ -1815,11 +1264,10 @@
                 <h3 data-i18n="常规、运行与数据">常规、运行与数据</h3>
                 <ul class="tour-list">
                   <li
-                    data-i18n="设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。"
+                    data-i18n="设置从左侧图标栏底部的齿轮进入（主题也可在图标栏一键切换）；左侧分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；顶部搜索可直达设置项，默认隐藏高级设置。"
                   >
-                    设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与
-                    Harness、网络与
-                    MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。
+                    设置从左侧图标栏底部的齿轮进入（主题也可在图标栏一键切换）；左侧分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与
+                    Harness、网络与 MCP、关于与更新；顶部搜索可直达设置项，默认隐藏高级设置。
                   </li>
                   <li
                     data-i18n="「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。"
@@ -1865,9 +1313,9 @@
                     工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。
                   </li>
                   <li
-                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。"
+                    data-i18n="后端仍保留「完全访问」单次授权能力：全局允许开关在设置的权限分类中（默认关闭），输入区不再暴露本次完全访问勾选或选项入口。"
                   >
-                    打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。
+                    后端仍保留「完全访问」单次授权能力：全局允许开关在设置的权限分类中（默认关闭），输入区不再暴露本次完全访问勾选或选项入口。
                   </li>
                   <li
                     data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
@@ -1901,10 +1349,10 @@
                 <h3 data-i18n="Harness、MCP 与网络">Harness、MCP 与网络</h3>
                 <ul class="tour-list">
                   <li
-                    data-i18n="每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。"
+                    data-i18n="每个 Harness 的模型、启动命令与密钥在输入区模型弹层里点名称打开详情配置（弹层行只显示名称与状态点）；设置页不再重复第二套入口。"
                   >
-                    每个 Harness 的模型、启动命令与密钥在左侧 Harness
-                    列表的详情里配置；设置页不再重复第二套入口。
+                    每个 Harness
+                    的模型、启动命令与密钥在输入区模型弹层里点名称打开详情配置（弹层行只显示名称与状态点）；设置页不再重复第二套入口。
                   </li>
                   <li
                     data-i18n="默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。"
@@ -1968,8 +1416,8 @@
                   <li data-i18n="Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。">
                     Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。
                   </li>
-                  <li data-i18n="Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。">
-                    Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
+                  <li data-i18n="Cmd/Ctrl + K 打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。">
+                    Cmd/Ctrl + K 打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
                   </li>
                   <li data-i18n="F1 或 ? 打开指南；Esc 关闭对话框。">F1 或 ? 打开指南；Esc 关闭对话框。</li>
                   <li data-i18n="画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。">
@@ -2110,105 +1558,485 @@
           </div>
         </dialog>
 
+        <div
+          class="workbench-splitter"
+          id="workbench-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整对话与画布宽度"
+          data-i18n-aria="调整对话与画布宽度"
+          aria-valuemin="25"
+          aria-valuemax="75"
+          aria-valuenow="60"
+          tabindex="0"
+        ></div>
+        <section
+          class="graph-pane"
+          id="graph-pane"
+          data-mode="run"
+          data-advanced="false"
+          aria-label="工作流与实时执行图"
+          data-i18n-aria="工作流与实时执行图"
+        >
+          <header class="graph-pane-head">
+            <div class="graph-pane-title-wrap">
+              <h1 class="wb-flow-title" id="wf-title" data-i18n="未命名流程">未命名流程</h1>
+              <span class="wb-cwd-chip" id="wb-cwd" hidden title=""
+                ><svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg
+                ><span id="wb-cwd-label"></span
+              ></span>
+              <span class="badge graph-legacy-badge" id="graph-legacy-badge" hidden data-i18n="旧模式推导视图"
+                >旧模式推导视图</span
+              >
+              <span class="badge graph-turn-badge" id="graph-turn-badge" hidden data-i18n="只读查看"
+                >只读查看</span
+              >
+            </div>
+            <div class="graph-pane-actions">
+              <label class="graph-turn-picker" id="graph-turn-picker" hidden>
+                <span class="visually-hidden" data-i18n="选择历史回合">选择历史回合</span>
+                <select
+                  id="graph-turn-select"
+                  aria-label="选择历史回合"
+                  data-i18n-aria="选择历史回合"
+                ></select>
+              </label>
+              <div class="popover-anchor">
+                <button
+                  type="button"
+                  class="btn btn-quiet btn-compact wb-primary-add wb-edit-only"
+                  id="wb-add-btn"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="wb-add-menu"
+                  title="添加节点或常用模块"
+                  data-i18n-title="添加节点或常用模块"
+                >
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+                  <span data-i18n="添加">添加</span>
+                </button>
+                <div class="wb-menu wb-add-menu" id="wb-add-menu" role="menu" hidden></div>
+              </div>
+              <button
+                type="button"
+                class="btn btn-primary btn-compact wb-edit-only"
+                id="wf-run"
+                data-i18n="运行"
+              >
+                运行
+              </button>
+              <button type="button" class="wb-mode-link wb-run-only" id="wb-mode-edit" data-i18n="编辑草稿">
+                编辑草稿
+              </button>
+              <div class="popover-anchor">
+                <button
+                  type="button"
+                  class="icon-btn"
+                  id="wb-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="wb-more-menu"
+                  aria-label="更多操作"
+                  title="更多操作"
+                  data-i18n-aria="更多操作"
+                  data-i18n-title="更多操作"
+                >
+                  <svg class="ico" aria-hidden="true"><use href="#i-more" /></svg>
+                </button>
+                <div class="wb-menu wb-more-menu" id="wb-more-menu" role="menu" hidden>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item"
+                    id="wb-library-item"
+                    data-i18n="模板库"
+                  >
+                    模板库
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item"
+                    id="wb-fullscreen-item"
+                    data-i18n="全屏画布"
+                  >
+                    全屏画布
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-save"
+                    data-i18n="保存"
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wb-history-btn"
+                    data-i18n="版本历史"
+                  >
+                    版本历史
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-preview"
+                    data-i18n="预演"
+                  >
+                    预演
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-test"
+                    data-i18n="测试"
+                  >
+                    测试
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-trial"
+                    data-i18n="试运行"
+                  >
+                    试运行
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-import"
+                    data-i18n="导入模板"
+                  >
+                    导入模板
+                  </button>
+                  <input id="wf-import-file" type="file" accept="application/json,.json" hidden />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-export"
+                    data-i18n="导出模板"
+                  >
+                    导出模板
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wf-copy"
+                    data-i18n="复制模板"
+                  >
+                    复制模板
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="wb-menu-item wb-edit-only-item btn-danger-quiet"
+                    id="wf-delete"
+                    data-i18n="删除"
+                  >
+                    删除
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    class="wb-menu-item wb-edit-only-item"
+                    id="wb-advanced-toggle"
+                    aria-checked="false"
+                  >
+                    <span data-i18n="高级编辑">高级编辑</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+          <div class="graph-body">
+            <div class="graph-canvas-host" id="graph-canvas-host"></div>
+            <!-- 工作流：列表跟着目的地走。编辑器只留画布与配置，不再有第二份列表。 -->
+            <div
+              class="wb-library"
+              id="side-workflows"
+              role="dialog"
+              aria-label="模板库"
+              data-i18n-aria="模板库"
+              hidden
+            >
+              <section class="sidebar-section section-grow" aria-labelledby="wf-list-title">
+                <div class="section-head">
+                  <h2 class="section-title" id="wf-list-title" data-i18n="模板">模板</h2>
+                  <div class="section-actions">
+                    <span class="chip" id="wf-count"></span>
+                    <button
+                      class="icon-btn"
+                      id="wf-examples"
+                      type="button"
+                      aria-label="从示例开始"
+                      title="从示例开始"
+                      data-i18n-aria="从示例开始"
+                      data-i18n-title="从示例开始"
+                    >
+                      <svg class="ico" aria-hidden="true"><use href="#i-book" /></svg>
+                    </button>
+                    <button
+                      class="icon-btn"
+                      id="wb-library-close"
+                      type="button"
+                      aria-label="关闭模板库"
+                      title="关闭模板库"
+                      data-i18n-aria="关闭模板库"
+                      data-i18n-title="关闭模板库"
+                    >
+                      <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="wf-template-filters">
+                  <input
+                    type="search"
+                    id="wf-template-search"
+                    maxlength="100"
+                    placeholder="搜索模板"
+                    aria-label="搜索模板"
+                    data-i18n-placeholder="搜索模板"
+                    data-i18n-aria="搜索模板"
+                  />
+                  <div class="wf-filter-row">
+                    <select id="wf-template-domain" aria-label="全部领域" data-i18n-aria="全部领域"></select>
+                    <select id="wf-template-risk" aria-label="全部风险" data-i18n-aria="全部风险"></select>
+                    <select id="wf-template-tag" aria-label="全部标签" data-i18n-aria="全部标签"></select>
+                  </div>
+                </div>
+                <ul class="wf-templates" id="wf-templates"></ul>
+                <p class="wf-side-empty" id="wf-side-empty" hidden></p>
+              </section>
+            </div>
+            <!-- 工作流是一个目的地，不是弹窗：它承载的是长期工作区（模板 + 画布），
+                 用模态关掉就丢上下文。列表在侧栏，这里只剩画布与节点配置。 -->
+            <section
+              class="view view-workflows"
+              id="view-workflows"
+              hidden
+              aria-labelledby="wf-title"
+              tabindex="-1"
+            >
+              <div class="wf-shell">
+                <div class="wf-body">
+                  <section class="wf-main">
+                    <div class="wf-toolbar">
+                      <div class="wf-view-actions wf-view-primary">
+                        <label class="wf-search">
+                          <input
+                            id="wf-search"
+                            type="search"
+                            maxlength="60"
+                            autocomplete="off"
+                            spellcheck="false"
+                            aria-label="搜索节点（Enter 定位第一个匹配）"
+                            title="搜索节点（Enter 定位第一个匹配）"
+                            data-i18n-placeholder="搜索节点…"
+                            data-i18n-aria="搜索节点（Enter 定位第一个匹配）"
+                            data-i18n-title="搜索节点（Enter 定位第一个匹配）"
+                          />
+                          <span class="wf-search-count" id="wf-search-count" aria-live="polite"></span>
+                        </label>
+                        <span class="wf-zoom-group">
+                          <button
+                            class="icon-btn"
+                            id="wf-zoom-out"
+                            type="button"
+                            aria-label="缩小"
+                            title="缩小"
+                            data-i18n-aria="缩小"
+                            data-i18n-title="缩小"
+                          >
+                            <svg class="ico" aria-hidden="true"><use href="#i-win-min" /></svg>
+                          </button>
+                          <span class="wf-zoom" id="wf-zoom">100%</span>
+                          <button
+                            class="icon-btn"
+                            id="wf-zoom-in"
+                            type="button"
+                            aria-label="放大"
+                            title="放大"
+                            data-i18n-aria="放大"
+                            data-i18n-title="放大"
+                          >
+                            <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+                          </button>
+                        </span>
+                        <button
+                          class="btn btn-quiet btn-compact"
+                          id="wf-fit"
+                          type="button"
+                          data-i18n="适配全图"
+                          title="适配全图（保持可读下限）"
+                          data-i18n-title="适配全图（保持可读下限）"
+                        >
+                          适配全图
+                        </button>
+                        <button
+                          class="icon-btn"
+                          id="wf-inspector-toggle"
+                          type="button"
+                          aria-controls="wf-inspector"
+                          aria-expanded="false"
+                          aria-label="展开配置面板"
+                          title="展开配置面板"
+                          data-i18n-aria="展开配置面板"
+                          data-i18n-title="展开配置面板"
+                        >
+                          <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
+                        </button>
+                      </div>
+                      <div class="wf-advanced-bar wf-advanced-only" id="wf-advanced-bar">
+                        <div class="wf-add" id="wf-add"></div>
+                        <label
+                          class="wf-grid"
+                          title="网格步长（吸附与背景点阵）"
+                          data-i18n-title="网格步长（吸附与背景点阵）"
+                        >
+                          <span data-i18n="网格">网格</span>
+                          <select id="wf-grid" aria-label="网格步长" data-i18n-aria="网格步长">
+                            <option value="10">10</option>
+                            <option value="20" selected>20</option>
+                            <option value="40">40</option>
+                          </select>
+                        </label>
+                        <button
+                          class="btn btn-quiet btn-compact"
+                          id="wf-layout"
+                          type="button"
+                          data-i18n="自动布局"
+                        >
+                          自动布局
+                        </button>
+                        <button
+                          class="btn btn-quiet btn-compact"
+                          id="wf-fit-selection"
+                          type="button"
+                          disabled
+                          data-i18n="适配选中"
+                        >
+                          适配选中
+                        </button>
+                        <button type="button" class="btn btn-quiet btn-compact" id="wb-undo" data-i18n="撤销">
+                          撤销
+                        </button>
+                        <button type="button" class="btn btn-quiet btn-compact" id="wb-redo" data-i18n="重做">
+                          重做
+                        </button>
+                      </div>
+                      <p class="wf-zoom-note" id="wf-zoom-note" role="status" aria-live="polite" hidden></p>
+                    </div>
+                    <div class="wf-stage" id="wf-stage">
+                      <div
+                        class="wf-canvas"
+                        id="wf-canvas"
+                        tabindex="0"
+                        aria-label="工作流画布"
+                        data-i18n-aria="工作流画布"
+                      >
+                        <div class="wf-empty" id="wf-canvas-empty" hidden></div>
+                        <div class="wf-world" id="wf-world">
+                          <svg
+                            class="wf-edges"
+                            id="wf-edges"
+                            width="4000"
+                            height="3000"
+                            aria-hidden="true"
+                          ></svg>
+                          <div class="wf-nodes" id="wf-nodes"></div>
+                        </div>
+                        <div
+                          class="wf-minimap"
+                          id="wf-minimap"
+                          aria-hidden="true"
+                          title="小地图：点击定位"
+                          data-i18n-title="小地图：点击定位"
+                        >
+                          <svg
+                            id="wf-minimap-svg"
+                            viewBox="0 0 160 110"
+                            preserveAspectRatio="xMidYMid meet"
+                            aria-hidden="true"
+                          ></svg>
+                        </div>
+                      </div>
+                      <aside
+                        class="wf-inspector"
+                        id="wf-inspector"
+                        aria-label="节点配置"
+                        data-i18n-aria="节点配置"
+                        hidden
+                      ></aside>
+                    </div>
+                    <div class="wf-problems" id="wf-problems" hidden></div>
+                  </section>
+                </div>
+                <footer class="wf-foot">
+                  <span class="wf-run-state" id="wf-run-state"></span>
+                  <div class="wf-foot-actions">
+                    <button
+                      class="btn btn-quiet btn-compact"
+                      id="wf-locate"
+                      type="button"
+                      hidden
+                      data-i18n="定位失败节点"
+                    >
+                      定位失败节点
+                    </button>
+                    <button
+                      class="btn btn-quiet btn-compact"
+                      id="wf-rerun"
+                      type="button"
+                      hidden
+                      data-i18n="重跑选中节点"
+                    >
+                      重跑选中节点
+                    </button>
+                  </div>
+                </footer>
+              </div>
+            </section>
+          </div>
+        </section>
         <footer class="composer" id="composer">
-          <p class="mode-hint" id="mode-hint"></p>
-          <!-- P1-3 阶段 A1：运行前成本预检（上限 / 不可控项 / 项目累计 / 历史参考）。只读展示。 -->
-          <div id="preflight-strip" class="budget-strip preflight-strip" role="status" hidden></div>
           <div class="composer-box">
             <div class="attach-list" id="attach-list" hidden></div>
             <label class="visually-hidden" for="prompt" data-i18n="指令">指令</label>
             <textarea
               id="prompt"
               rows="3"
-              placeholder="描述任务。"
+              placeholder="描述任务…"
               spellcheck="false"
-              aria-keyshortcuts="Control+K"
-              data-i18n-placeholder="描述任务。"
+              aria-keyshortcuts="Control+L Meta+L"
+              data-i18n-placeholder="描述任务…"
             ></textarea>
-            <!-- 执行选项：与「上下文行」（目录、附件、发送）分开，常用项平铺可见；
-             高风险项保持警示样式，不因分组被折叠藏起来。 -->
-            <div
-              class="composer-options"
-              id="composer-options"
-              role="group"
-              aria-labelledby="composer-options-label"
-            >
-              <span class="options-label" id="composer-options-label" data-i18n="执行选项">执行选项</span>
-              <label class="check" id="synth-field">
-                <input type="checkbox" id="synth-toggle" checked />
-                <span data-i18n="结束后汇总">结束后汇总</span>
-              </label>
-              <label class="picker" id="synth-by-field" hidden>
-                <span data-i18n="汇总者">汇总者</span>
-                <select id="synth-by"></select>
-              </label>
-              <label class="rounds" id="rounds-field" hidden>
-                <span data-i18n="轮数">轮数</span>
-                <input
-                  type="number"
-                  id="rounds-input"
-                  min="1"
-                  max="12"
-                  step="1"
-                  value="4"
-                  inputmode="numeric"
-                  aria-describedby="rounds-hint"
-                />
-                <span class="rounds-hint" id="rounds-hint" data-i18n="1–12 的整数">1–12 的整数</span>
-              </label>
-              <!-- 完全访问只对「这一次」生效：勾选后发送前还会再确认一次，
-               跑完就作废，不会写进设置、也不会留给下一条任务。 -->
-              <label
-                class="check check-warn"
-                id="full-access-field"
-                hidden
-                title="只对本次任务生效：允许 Harness 在工作目录之外读写；发送前会再确认一次"
-                data-i18n-title="只对本次任务生效：允许 Harness 在工作目录之外读写；发送前会再确认一次"
-              >
-                <input type="checkbox" id="full-access-toggle" />
-                <span data-i18n="本次完全访问">本次完全访问</span>
-              </label>
-            </div>
             <div class="composer-bar">
               <div class="composer-left">
-                <button class="pill" id="cwd-btn" type="button" title="工作目录" data-i18n-title="工作目录">
-                  <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
-                  <span id="cwd-label">…</span>
-                </button>
-                <!-- 附件：主按钮直接开文件选择；旁边的箭头才开菜单选文件夹
-                 （浏览器一次只能开一种选择器，webkitdirectory 与多选互斥）。 -->
                 <span class="attach-picker" id="attach-picker">
                   <button
-                    class="pill"
+                    class="icon-btn attach-btn"
                     id="attach-btn"
-                    type="button"
-                    title="添加文件"
-                    data-i18n-title="添加文件"
-                  >
-                    <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                    <span data-i18n="附件">附件</span>
-                  </button>
-                  <button
-                    class="pill attach-toggle"
-                    id="attach-toggle"
                     type="button"
                     aria-haspopup="menu"
                     aria-expanded="false"
                     aria-controls="attach-menu"
-                    aria-label="更多附件方式"
-                    title="更多附件方式"
-                    data-i18n-aria="更多附件方式"
-                    data-i18n-title="更多附件方式"
+                    aria-label="添加附件"
+                    title="添加附件"
+                    data-i18n-aria="添加附件"
+                    data-i18n-title="添加附件"
                   >
-                    <svg class="ico caret" aria-hidden="true"><use href="#i-chevron" /></svg>
+                    <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
                   </button>
-                  <div
-                    class="attach-menu"
-                    id="attach-menu"
-                    role="menu"
-                    aria-labelledby="attach-toggle"
-                    hidden
-                  >
+                  <div class="attach-menu" id="attach-menu" role="menu" aria-labelledby="attach-btn" hidden>
                     <button class="attach-menu-item" type="button" role="menuitem" data-act="files">
                       <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
                       <span data-i18n="选择文件">选择文件</span>
@@ -2221,23 +2049,646 @@
                 </span>
               </div>
               <div class="composer-right">
-                <!-- 正在看一条已结束的对话时：下一次发送会追加为同一话题的下一轮，
-                  不会新开话题；要换话题点左侧「新建会话」。 -->
                 <span class="continue-note" id="continue-note" hidden></span>
-                <!-- 多执行者时在发送按钮旁写明范围（R2-33）：一次发送会同时/依次调用 N 个 Harness。 -->
-                <span class="send-scope" id="send-scope" hidden></span>
-                <button class="btn btn-primary" id="send-btn" type="button" disabled>
+                <div class="popover-anchor" id="harness-anchor">
+                  <button
+                    class="harness-trigger"
+                    id="harness-picker-btn"
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded="false"
+                    aria-controls="harness-popover"
+                    aria-label="模型 · 自动"
+                    title="模型 · 自动"
+                    data-i18n-aria="模型 · 自动"
+                    data-i18n-title="模型 · 自动"
+                  >
+                    <span id="harness-picker-label" data-i18n="模型 · 自动">模型 · 自动</span>
+                    <svg class="ico caret" aria-hidden="true"><use href="#i-chevron" /></svg>
+                  </button>
+                  <div
+                    class="popover harness-popover"
+                    id="harness-popover"
+                    role="dialog"
+                    aria-label="选择模型"
+                    data-i18n-aria="选择模型"
+                    hidden
+                  >
+                    <div class="popover-head">
+                      <strong data-i18n="选择模型">选择模型</strong>
+                      <span class="popover-head-actions">
+                        <button
+                          type="button"
+                          class="icon-btn"
+                          id="refresh-harness"
+                          aria-label="重新探测 Harness"
+                          title="重新探测 Harness"
+                          data-i18n-aria="重新探测 Harness"
+                          data-i18n-title="重新探测 Harness"
+                        >
+                          <svg class="ico" aria-hidden="true"><use href="#i-refresh" /></svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="icon-btn"
+                          id="add-harness"
+                          aria-label="添加自定义 Harness"
+                          title="添加自定义 Harness"
+                          data-i18n-aria="添加自定义 Harness"
+                          data-i18n-title="添加自定义 Harness"
+                        >
+                          <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+                        </button>
+                      </span>
+                    </div>
+                    <ul class="harness-list" id="harness-list"></ul>
+                    <button
+                      class="more-btn"
+                      id="harness-more"
+                      type="button"
+                      aria-controls="harness-list"
+                      hidden
+                    ></button>
+                    <p class="sidebar-note" id="harness-note"></p>
+                  </div>
+                </div>
+                <button class="btn btn-primary btn-stop btn-compact" id="stop-btn" type="button" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-stop" /></svg
+                  ><span id="stop-label" data-i18n="停止">停止</span>
+                </button>
+                <button class="btn btn-primary send-btn" id="send-btn" type="button" disabled>
                   <span id="send-label" data-i18n="发送">发送</span>
                 </button>
               </div>
             </div>
           </div>
-          <!-- 两个隐藏 input 是「选文件 / 选文件夹」的唯一入口：拖拽走 drop 事件，点菜单走这里。 -->
+          <div class="composer-cwd">
+            <div class="ws-anchor" id="workspace-anchor">
+              <button
+                type="button"
+                class="side-cwd-btn composer-cwd-btn"
+                id="cwd-btn"
+                title="工作目录"
+                data-i18n-title="工作目录"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="workspace-pop"
+              >
+                <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
+                <span id="cwd-label" data-i18n="选择工作目录">选择工作目录</span>
+                <svg class="ico caret" aria-hidden="true"><use href="#i-chevron" /></svg>
+              </button>
+              <div
+                class="ws-pop"
+                id="workspace-pop"
+                role="dialog"
+                aria-label="工作目录"
+                data-i18n-aria="工作目录"
+                hidden
+              >
+                <form class="ws-pop-inner" id="workspace-form" novalidate>
+                  <header class="ws-pop-head">
+                    <h2 id="workspace-title" data-i18n="工作目录">工作目录</h2>
+                    <button
+                      class="icon-btn"
+                      id="ws-close"
+                      type="button"
+                      aria-label="关闭工作目录"
+                      title="关闭工作目录"
+                      data-i18n-aria="关闭工作目录"
+                      data-i18n-title="关闭工作目录"
+                    >
+                      <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+                    </button>
+                  </header>
+                  <label class="field ws-path-field">
+                    <span data-i18n="当前目录">当前目录</span>
+                    <span class="field-with-pick">
+                      <input
+                        type="text"
+                        id="ws-cwd"
+                        aria-describedby="ws-cwd-note ws-note"
+                        spellcheck="false"
+                        autocomplete="off"
+                        placeholder="例如 D:/Projects/MyProject"
+                        data-i18n-placeholder="例如 D:/Projects/MyProject"
+                      />
+                      <button
+                        class="btn btn-quiet btn-sm"
+                        id="ws-cwd-pick"
+                        type="button"
+                        hidden
+                        data-i18n="选择目录…"
+                      >
+                        选择目录…
+                      </button>
+                    </span>
+                  </label>
+                  <p class="ws-cwd-note" id="ws-cwd-note" aria-live="polite"></p>
+                  <div class="ws-saved" id="ws-saved" hidden>
+                    <span class="ws-saved-label" data-i18n="已保存的工作目录">已保存的工作目录</span>
+                    <ul class="ws-saved-list" id="ws-saved-list"></ul>
+                  </div>
+                  <footer class="ws-pop-foot">
+                    <p class="ws-note" id="ws-note" aria-live="polite" aria-atomic="true"></p>
+                    <button
+                      class="btn btn-primary btn-sm"
+                      id="ws-save"
+                      type="button"
+                      aria-describedby="ws-note"
+                      data-i18n="保存"
+                    >
+                      保存
+                    </button>
+                  </footer>
+                </form>
+              </div>
+            </div>
+          </div>
+          <div class="composer-notice-row">
+            <div id="preflight-strip" class="budget-strip preflight-strip" role="status" hidden></div>
+          </div>
+          <p class="mode-hint" id="mode-hint" hidden></p>
           <input type="file" id="attach-input" multiple hidden />
           <input type="file" id="attach-dir-input" webkitdirectory directory multiple hidden />
         </footer>
       </div>
     </div>
+
+    <!-- R5 自动化总览：低层级右侧抽屉（非 <dialog>，覆在当前会话上方，不换页） -->
+    <div class="r5-overlay" id="automation-overlay" hidden></div>
+    <aside
+      class="r5-drawer r5-drawer-right automation-drawer"
+      id="automation-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="trg-title"
+      tabindex="-1"
+      hidden
+    >
+      <header class="r5-drawer-head">
+        <div class="r5-drawer-title">
+          <h1 id="trg-title" data-i18n="自动化总览">自动化总览</h1>
+          <span class="r5-count" id="trg-count" aria-live="polite"></span>
+        </div>
+        <button
+          class="icon-btn r5-drawer-close"
+          id="automation-close"
+          type="button"
+          aria-label="关闭自动化总览"
+          title="关闭自动化总览"
+          data-i18n-aria="关闭自动化总览"
+          data-i18n-title="关闭自动化总览"
+        >
+          <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="r5-drawer-body automation-body" id="side-triggers">
+        <div class="automation-toolbar">
+          <button class="btn btn-primary btn-sm" id="trg-new" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+            <span data-i18n="新建自动化">新建自动化</span>
+          </button>
+        </div>
+        <ul class="trg-list" id="trg-list"></ul>
+        <p class="sidebar-note trg-empty" id="trg-note" hidden></p>
+        <section class="trg-body automation-editor" id="automation-editor" aria-labelledby="trg-form-title">
+          <h2 class="trg-section-title" id="trg-form-title" data-i18n="新建自动化">新建自动化</h2>
+          <form class="trg-form" id="trg-form" novalidate>
+            <section class="trg-section">
+              <h3 class="trg-section-title" data-i18n="基本信息">基本信息</h3>
+              <div class="trg-grid">
+                <label class="field">
+                  <span data-i18n="名称">名称</span>
+                  <input
+                    type="text"
+                    id="trg-name"
+                    maxlength="60"
+                    autocomplete="off"
+                    data-i18n-placeholder="例如：每半小时巡检"
+                    placeholder="例如：每半小时巡检"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="模板">模板</span>
+                  <select id="trg-workflow"></select>
+                </label>
+                <label class="field">
+                  <span data-i18n="触发方式">触发方式</span>
+                  <select id="trg-type">
+                    <option value="schedule" data-i18n="定时">定时</option>
+                    <option value="file" data-i18n="文件变化">文件变化</option>
+                    <option value="webhook" data-i18n="外部事件">外部事件</option>
+                    <option value="manual" data-i18n="仅手动">仅手动</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+            <section class="trg-section trg-condition">
+              <h3 class="trg-section-title" data-i18n="触发条件">触发条件</h3>
+              <div class="trg-grid">
+                <label class="field" id="trg-every-field">
+                  <span data-i18n="每多少秒">每多少秒</span>
+                  <input
+                    type="number"
+                    id="trg-every"
+                    min="60"
+                    max="604800"
+                    step="60"
+                    value="900"
+                    inputmode="numeric"
+                  />
+                </label>
+                <div class="field field-wide" id="trg-paths-field" hidden>
+                  <span id="trg-paths-label" data-i18n="监听路径">监听路径</span>
+                  <textarea
+                    id="trg-paths"
+                    aria-labelledby="trg-paths-label"
+                    rows="2"
+                    data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）"
+                    placeholder="一行一个：src/、package.json（相对工作目录）"
+                  ></textarea>
+                  <label class="trg-check-inline">
+                    <input type="checkbox" id="trg-recursive" checked />
+                    <span data-i18n="递归监听子目录">递归监听子目录</span>
+                  </label>
+                </div>
+                <label class="field" id="trg-debounce-field" hidden>
+                  <span data-i18n="去抖（秒）">去抖（秒）</span>
+                  <input
+                    type="number"
+                    id="trg-debounce"
+                    min="5"
+                    max="3600"
+                    step="5"
+                    value="30"
+                    inputmode="numeric"
+                  />
+                </label>
+                <div class="field field-wide" id="trg-secret-field" hidden>
+                  <span id="trg-secret-label" data-i18n="口令（可选）">口令（可选）</span>
+                  <input
+                    type="text"
+                    id="trg-secret"
+                    aria-labelledby="trg-secret-label"
+                    maxlength="64"
+                    autocomplete="off"
+                    data-i18n-placeholder="留空表示保持不变"
+                    placeholder="留空表示保持不变"
+                  />
+                  <small class="field-note" id="trg-secret-state"></small>
+                  <button
+                    class="btn btn-quiet btn-sm"
+                    id="trg-secret-clear"
+                    type="button"
+                    hidden
+                    data-i18n="清除已设置的口令"
+                  >
+                    清除已设置的口令
+                  </button>
+                </div>
+              </div>
+            </section>
+            <section class="trg-section">
+              <h3 class="trg-section-title" data-i18n="执行参数">执行参数</h3>
+              <div class="trg-grid">
+                <label class="field field-wide">
+                  <span data-i18n="参数">参数</span>
+                  <textarea
+                    id="trg-params"
+                    rows="3"
+                    data-i18n-placeholder="一行一个：target=登录模块"
+                    placeholder="一行一个：target=登录模块"
+                  ></textarea>
+                </label>
+              </div>
+            </section>
+            <details class="trg-section trg-advanced">
+              <summary>
+                <span class="trg-section-title" data-i18n="执行限制">执行限制</span>
+              </summary>
+              <div class="trg-grid">
+                <label class="field">
+                  <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
+                  <input
+                    type="number"
+                    id="trg-min-interval"
+                    min="0"
+                    max="3600"
+                    step="10"
+                    value="60"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="每小时上限">每小时上限</span>
+                  <input
+                    type="number"
+                    id="trg-max-runs"
+                    min="1"
+                    max="240"
+                    step="1"
+                    value="6"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="预算用尽时">预算用尽时</span>
+                  <select id="trg-policy">
+                    <option value="stop" data-i18n="停止">停止</option>
+                    <option value="ask" data-i18n="等授权">等授权</option>
+                    <option value="degrade" data-i18n="降级继续">降级继续</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
+                  <input
+                    type="number"
+                    id="trg-budget-minutes"
+                    min="0"
+                    max="1440"
+                    step="5"
+                    value="0"
+                    inputmode="numeric"
+                  />
+                </label>
+              </div>
+            </details>
+
+            <div class="trg-form-actions">
+              <label class="check trg-enabled">
+                <input type="checkbox" id="trg-enabled" checked />
+                <span data-i18n="启用">启用</span>
+              </label>
+              <span class="trg-form-buttons">
+                <button class="btn btn-primary btn-sm" id="trg-save" type="submit" data-i18n="保存">
+                  保存
+                </button>
+                <button class="btn btn-quiet btn-sm" id="trg-revert" type="button" data-i18n="放弃改动">
+                  放弃改动
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="trg-fire"
+                  type="button"
+                  disabled
+                  title="按当前配置立刻创建一次运行（会记入「最近」）"
+                  data-i18n-title="按当前配置立刻创建一次运行（会记入「最近」）"
+                  data-i18n="立即运行"
+                >
+                  立即运行
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="trg-cancel"
+                  type="button"
+                  disabled
+                  title="只停止正在进行的那一次触发运行"
+                  data-i18n-title="只停止正在进行的那一次触发运行"
+                  data-i18n="停止最近一次"
+                >
+                  停止最近一次
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="trg-test"
+                  type="button"
+                  disabled
+                  title="只校验模板、执行者、目录与口令，不创建运行"
+                  data-i18n-title="只校验模板、执行者、目录与口令，不创建运行"
+                  data-i18n="测试（不启动）"
+                >
+                  测试（不启动）
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm btn-danger-quiet"
+                  id="trg-delete"
+                  type="button"
+                  disabled
+                  data-i18n="删除"
+                >
+                  删除
+                </button>
+              </span>
+              <span class="trg-form-hint" id="trg-form-hint" hidden></span>
+            </div>
+          </form>
+          <div class="trg-test-panel" id="trg-test-panel" hidden>
+            <div class="trg-test-head">
+              <strong data-i18n="测试结果">测试结果</strong>
+              <span class="trg-test-sub" id="trg-test-sub"></span>
+              <button
+                class="icon-btn"
+                id="trg-test-close"
+                type="button"
+                aria-label="关闭测试结果"
+                title="关闭测试结果"
+                data-i18n-aria="关闭测试结果"
+                data-i18n-title="关闭测试结果"
+              >
+                <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+              </button>
+            </div>
+            <div id="trg-test-body"></div>
+            <p class="trg-test-note" id="trg-test-note" aria-live="polite"></p>
+          </div>
+          <aside class="trg-status" id="trg-status" aria-live="polite"></aside>
+        </section>
+      </div>
+    </aside>
+
+    <div class="r5-overlay" id="knowledge-overlay" hidden></div>
+    <aside
+      class="r5-drawer r5-drawer-right knowledge-drawer"
+      id="knowledge-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="knowledge-title"
+      tabindex="-1"
+      hidden
+    >
+      <header class="r5-drawer-head">
+        <div class="r5-drawer-title">
+          <h2 id="knowledge-title" data-i18n="知识库">知识库</h2>
+          <span class="r5-count" id="knowledge-summary" aria-live="polite"></span>
+        </div>
+        <button
+          class="icon-btn r5-drawer-close"
+          id="close-knowledge"
+          type="button"
+          aria-label="关闭知识库"
+          title="关闭知识库"
+          data-i18n-aria="关闭知识库"
+          data-i18n-title="关闭知识库"
+        >
+          <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="r5-drawer-body knowledge-body">
+        <p class="visually-hidden" id="knowledge-sub"></p>
+        <div class="knowledge-search-row">
+          <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
+          <input
+            id="knowledge-search"
+            type="search"
+            maxlength="100"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="搜索知识内容…"
+            data-i18n-placeholder="搜索知识内容…"
+            aria-label="搜索知识内容"
+            title="搜索知识内容"
+            data-i18n-aria="搜索知识内容"
+            data-i18n-title="搜索知识内容"
+          />
+        </div>
+        <div class="knowledge-filter-row">
+          <select
+            id="knowledge-scope"
+            aria-label="范围"
+            title="范围"
+            data-i18n-aria="范围"
+            data-i18n-title="范围"
+          ></select>
+          <select
+            id="knowledge-type"
+            aria-label="类型"
+            title="类型"
+            data-i18n-aria="类型"
+            data-i18n-title="类型"
+          >
+            <option value="" data-i18n="全部类型">全部类型</option>
+            <option value="fact" data-i18n="事实">事实</option>
+            <option value="conclusion" data-i18n="结论">结论</option>
+            <option value="question" data-i18n="待验证">待验证</option>
+            <option value="failure" data-i18n="失败">失败</option>
+            <option value="suggestion" data-i18n="建议">建议</option>
+            <option value="claim" data-i18n="主张">主张</option>
+            <option value="decision" data-i18n="决定">决定</option>
+            <option value="evidence" data-i18n="证据">证据</option>
+            <option value="todo" data-i18n="待办">待办</option>
+            <option value="review_finding" data-i18n="复核问题">复核问题</option>
+            <option value="open_question" data-i18n="未决问题">未决问题</option>
+          </select>
+          <div class="popover-anchor knowledge-advanced-anchor">
+            <button
+              class="btn btn-quiet btn-sm knowledge-filter-btn"
+              id="knowledge-advanced-toggle"
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="knowledge-advanced-pop"
+              aria-label="更多筛选"
+              title="更多筛选"
+              data-i18n-aria="更多筛选"
+              data-i18n-title="更多筛选"
+            >
+              <svg class="ico" aria-hidden="true"><use href="#i-filter" /></svg>
+              <span data-i18n="筛选">筛选</span>
+              <span class="filter-dot" id="knowledge-advanced-dot" hidden></span>
+            </button>
+            <div
+              class="popover knowledge-advanced-pop"
+              id="knowledge-advanced-pop"
+              role="dialog"
+              aria-label="更多筛选"
+              data-i18n-aria="更多筛选"
+              hidden
+            >
+              <div class="knowledge-adv-grid">
+                <label class="field">
+                  <span data-i18n="交接类型">交接类型</span>
+                  <select id="knowledge-kind">
+                    <option value="" data-i18n="全部交接类型">全部交接类型</option>
+                    <option value="claim" data-i18n="主张">主张</option>
+                    <option value="decision" data-i18n="决定">决定</option>
+                    <option value="evidence" data-i18n="证据">证据</option>
+                    <option value="todo" data-i18n="待办">待办</option>
+                    <option value="review_finding" data-i18n="复核问题">复核问题</option>
+                    <option value="open_question" data-i18n="未决问题">未决问题</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="条目状态">条目状态</span>
+                  <select id="knowledge-status">
+                    <option value="" data-i18n="全部状态">全部状态</option>
+                    <option value="open" data-i18n="待处理">待处理</option>
+                    <option value="claimed" data-i18n="已认领">已认领</option>
+                    <option value="supported" data-i18n="已支持">已支持</option>
+                    <option value="refuted" data-i18n="已反驳">已反驳</option>
+                    <option value="resolved" data-i18n="已解决">已解决</option>
+                    <option value="superseded" data-i18n="已作废">已作废</option>
+                    <option value="blocked" data-i18n="受阻">受阻</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="冲突状态">冲突状态</span>
+                  <select id="knowledge-conflict">
+                    <option value="" data-i18n="全部冲突">全部冲突</option>
+                    <option value="none" data-i18n="无冲突">无冲突</option>
+                    <option value="open" data-i18n="未决冲突">未决冲突</option>
+                    <option value="resolved" data-i18n="冲突已裁决">冲突已裁决</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="阶段">阶段</span>
+                  <select id="knowledge-stage">
+                    <option value="" data-i18n="全部阶段">全部阶段</option>
+                    <option value="draft" data-i18n="草稿">草稿</option>
+                    <option value="confirmed" data-i18n="已确认阶段">已确认阶段</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="核验状态">核验状态</span>
+                  <select id="knowledge-verification">
+                    <option value="" data-i18n="全部状态">全部状态</option>
+                    <option value="pending" data-i18n="待验证">待验证</option>
+                    <option value="verified" data-i18n="已验证">已验证</option>
+                    <option value="disputed" data-i18n="有争议">有争议</option>
+                  </select>
+                </label>
+                <div class="knowledge-adv-dates">
+                  <label class="field">
+                    <span data-i18n="起始时间">起始时间</span>
+                    <input id="knowledge-from" type="date" />
+                  </label>
+                  <label class="field">
+                    <span data-i18n="结束时间">结束时间</span>
+                    <input id="knowledge-to" type="date" />
+                  </label>
+                </div>
+              </div>
+              <div class="knowledge-adv-foot">
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="knowledge-advanced-clear"
+                  type="button"
+                  data-i18n="清除筛选"
+                >
+                  清除筛选
+                </button>
+                <button
+                  class="btn btn-primary btn-sm"
+                  id="knowledge-advanced-done"
+                  type="button"
+                  data-i18n="完成"
+                >
+                  完成
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="knowledge-conflicts" id="knowledge-conflicts" role="status" hidden></p>
+        <ul class="knowledge-list" id="knowledge-list"></ul>
+        <div class="knowledge-foot-bar">
+          <button class="btn btn-quiet btn-sm" id="knowledge-more" type="button" hidden data-i18n="加载更多">
+            加载更多
+          </button>
+          <span class="knowledge-note" id="knowledge-note" aria-live="polite"></span>
+        </div>
+      </div>
+    </aside>
 
     <div class="boot" id="boot">
       <div class="boot-card">
@@ -2666,35 +3117,6 @@
         <footer class="sheet-foot">
           <p class="field-note" id="wf-test-note" aria-live="polite" aria-atomic="true"></p>
           <button class="btn btn-quiet" id="wf-test-close" type="button" data-i18n="关闭">关闭</button>
-        </footer>
-      </div>
-    </dialog>
-
-    <!-- 触发器测试（U03）：只校验模板/执行者/目录/口令，不启动运行。 -->
-    <dialog class="sheet sheet-narrow" id="trg-test-dialog" aria-labelledby="trg-test-title">
-      <div class="sheet-inner">
-        <header class="sheet-head">
-          <div class="sheet-head-text">
-            <h2 id="trg-test-title" data-i18n="测试触发器">测试触发器</h2>
-            <p class="sheet-sub" id="trg-test-sub"></p>
-          </div>
-          <button
-            class="icon-btn"
-            id="close-trg-test"
-            data-close
-            type="button"
-            aria-label="关闭"
-            title="关闭"
-            data-i18n-aria="关闭"
-            data-i18n-title="关闭"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-          </button>
-        </header>
-        <div class="sheet-body" id="trg-test-body"></div>
-        <footer class="sheet-foot">
-          <p class="field-note" id="trg-test-note"></p>
-          <button class="btn btn-quiet" id="trg-test-close" type="button" data-i18n="关闭">关闭</button>
         </footer>
       </div>
     </dialog>
@@ -3499,143 +3921,6 @@
         </div>
         <footer class="sheet-foot">
           <button class="btn btn-primary" id="compare-done" type="button" data-i18n="完成">完成</button>
-        </footer>
-      </div>
-    </dialog>
-
-    <dialog class="sheet sheet-wide" id="knowledge-dialog" aria-labelledby="knowledge-title">
-      <div class="sheet-inner">
-        <header class="sheet-head">
-          <div class="sheet-head-text">
-            <h2 id="knowledge-title" data-i18n="知识库">知识库</h2>
-            <p class="sheet-sub" id="knowledge-sub"></p>
-          </div>
-          <button
-            class="icon-btn"
-            id="close-knowledge"
-            data-close
-            type="button"
-            aria-label="关闭"
-            title="关闭"
-            data-i18n-aria="关闭"
-            data-i18n-title="关闭"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-          </button>
-        </header>
-        <div class="sheet-body">
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="范围">范围</span>
-              <select id="knowledge-scope"></select>
-            </label>
-            <label class="field">
-              <span data-i18n="类型">类型</span>
-              <select id="knowledge-type">
-                <option value="" data-i18n="全部类型">全部类型</option>
-                <option value="fact" data-i18n="事实">事实</option>
-                <option value="conclusion" data-i18n="结论">结论</option>
-                <option value="question" data-i18n="待验证">待验证</option>
-                <option value="failure" data-i18n="失败">失败</option>
-                <option value="suggestion" data-i18n="建议">建议</option>
-                <option value="claim" data-i18n="主张">主张</option>
-                <option value="decision" data-i18n="决定">决定</option>
-                <option value="evidence" data-i18n="证据">证据</option>
-                <option value="todo" data-i18n="待办">待办</option>
-                <option value="review_finding" data-i18n="复核问题">复核问题</option>
-                <option value="open_question" data-i18n="未决问题">未决问题</option>
-              </select>
-            </label>
-            <label class="field">
-              <span data-i18n="交接类型">交接类型</span>
-              <select id="knowledge-kind">
-                <option value="" data-i18n="全部交接类型">全部交接类型</option>
-                <option value="claim" data-i18n="主张">主张</option>
-                <option value="decision" data-i18n="决定">决定</option>
-                <option value="evidence" data-i18n="证据">证据</option>
-                <option value="todo" data-i18n="待办">待办</option>
-                <option value="review_finding" data-i18n="复核问题">复核问题</option>
-                <option value="open_question" data-i18n="未决问题">未决问题</option>
-              </select>
-            </label>
-            <label class="field">
-              <span data-i18n="条目状态">条目状态</span>
-              <select id="knowledge-status">
-                <option value="" data-i18n="全部状态">全部状态</option>
-                <option value="open" data-i18n="待处理">待处理</option>
-                <option value="claimed" data-i18n="已认领">已认领</option>
-                <option value="supported" data-i18n="已支持">已支持</option>
-                <option value="refuted" data-i18n="已反驳">已反驳</option>
-                <option value="resolved" data-i18n="已解决">已解决</option>
-                <option value="superseded" data-i18n="已作废">已作废</option>
-                <option value="blocked" data-i18n="受阻">受阻</option>
-              </select>
-            </label>
-            <label class="field">
-              <span data-i18n="冲突状态">冲突状态</span>
-              <select id="knowledge-conflict">
-                <option value="" data-i18n="全部冲突">全部冲突</option>
-                <option value="none" data-i18n="无冲突">无冲突</option>
-                <option value="open" data-i18n="未决冲突">未决冲突</option>
-                <option value="resolved" data-i18n="冲突已裁决">冲突已裁决</option>
-              </select>
-            </label>
-            <label class="field field-inline">
-              <span data-i18n="关键词">关键词</span>
-              <input
-                id="knowledge-search"
-                type="search"
-                maxlength="100"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="搜索知识内容…"
-                data-i18n-placeholder="搜索知识内容…"
-              />
-            </label>
-            <label class="field">
-              <span data-i18n="阶段">阶段</span>
-              <select id="knowledge-stage">
-                <option value="" data-i18n="全部阶段">全部阶段</option>
-                <option value="draft" data-i18n="草稿">草稿</option>
-                <option value="confirmed" data-i18n="已确认阶段">已确认阶段</option>
-              </select>
-            </label>
-            <label class="field">
-              <span data-i18n="核验状态">核验状态</span>
-              <select id="knowledge-verification">
-                <option value="" data-i18n="全部状态">全部状态</option>
-                <option value="pending" data-i18n="待验证">待验证</option>
-                <option value="verified" data-i18n="已验证">已验证</option>
-                <option value="disputed" data-i18n="有争议">有争议</option>
-              </select>
-            </label>
-            <label class="field">
-              <span data-i18n="起始时间">起始时间</span>
-              <input id="knowledge-from" type="date" />
-            </label>
-            <label class="field">
-              <span data-i18n="结束时间">结束时间</span>
-              <input id="knowledge-to" type="date" />
-            </label>
-          </div>
-          <p class="field-note" id="knowledge-summary" aria-live="polite"></p>
-          <p class="knowledge-conflicts" id="knowledge-conflicts" role="status" hidden></p>
-          <ul class="knowledge-list" id="knowledge-list"></ul>
-          <div class="audit-foot">
-            <button
-              class="btn btn-quiet btn-sm"
-              id="knowledge-more"
-              type="button"
-              hidden
-              data-i18n="加载更多"
-            >
-              加载更多
-            </button>
-            <span class="field-note" id="knowledge-note" aria-live="polite"></span>
-          </div>
-        </div>
-        <footer class="sheet-foot">
-          <button class="btn btn-primary" id="knowledge-done" type="button" data-i18n="完成">完成</button>
         </footer>
       </div>
     </dialog>
@@ -4899,68 +5184,6 @@
               添加
             </button>
           </div>
-        </footer>
-      </form>
-    </dialog>
-
-    <dialog class="sheet sheet-narrow" id="workspace-dialog" aria-labelledby="workspace-title">
-      <form method="dialog" class="sheet-inner" id="workspace-form">
-        <header class="sheet-head">
-          <div class="sheet-head-text">
-            <h2 id="workspace-title" data-i18n="工作目录">工作目录</h2>
-          </div>
-          <button
-            class="icon-btn"
-            type="button"
-            data-close
-            aria-label="关闭"
-            title="关闭"
-            data-i18n-aria="关闭"
-            data-i18n-title="关闭"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-          </button>
-        </header>
-        <div class="sheet-body">
-          <label class="field">
-            <span data-i18n="工作目录">工作目录</span>
-            <span class="field-with-pick">
-              <input
-                type="text"
-                id="ws-cwd"
-                aria-describedby="ws-cwd-note ws-note"
-                spellcheck="false"
-                placeholder="例如 D:/Projects/MyProject"
-                data-i18n-placeholder="例如 D:/Projects/MyProject"
-              />
-              <button
-                class="btn btn-quiet btn-sm"
-                id="ws-cwd-pick"
-                type="button"
-                hidden
-                data-i18n="选择目录…"
-              >
-                选择目录…
-              </button>
-            </span>
-            <small class="field-note" id="ws-cwd-note"></small>
-          </label>
-          <div class="ws-saved" id="ws-saved" hidden>
-            <span class="field-note" data-i18n="已保存的工作目录">已保存的工作目录</span>
-            <ul class="ws-saved-list" id="ws-saved-list"></ul>
-          </div>
-        </div>
-        <footer class="sheet-foot">
-          <p class="field-note" id="ws-note" aria-live="polite" aria-atomic="true"></p>
-          <button
-            class="btn btn-primary"
-            id="ws-save"
-            type="button"
-            aria-describedby="ws-note"
-            data-i18n="保存"
-          >
-            保存
-          </button>
         </footer>
       </form>
     </dialog>

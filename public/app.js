@@ -91,6 +91,8 @@ function stateTone(state, reason = '') {
 
 import { ui } from './app/ui.js';
 import { handleApiResponse } from './error-i18n.js';
+import { createStore } from './app/store/store.js';
+import { initialState, reduce } from './app/store/entities.js';
 
 const state = {
   token: '',
@@ -110,6 +112,8 @@ const state = {
   // 可恢复的运行（A-406）：启动时扫一次，恢复/忽略之后重扫。
   recoveryEntries: [],
   selected: new Set(),
+  // 是否手动改过参与模型；false 时输入区显示「模型 · 自动」。
+  selectionManual: false,
   // 未安装的 Harness 默认不出现在侧栏，点列表下方那行才展开。
   showMissing: false,
   mode: 'broadcast',
@@ -219,6 +223,24 @@ const state = {
   // 详情面板正在编辑哪个 Harness；null 表示面板是关的。
   detailId: null,
 };
+
+// 单一 store（批次 1a）：旧 state.run 通过 getter/setter 门面与 store 保持同一份数据。
+const store = createStore({ reducer: reduce, initialState });
+let legacyRun = null;
+Object.defineProperty(state, 'run', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    const s = store.getState();
+    const id = s.activeRunId;
+    return (id && s.runs[id]) || legacyRun;
+  },
+  set(value) {
+    legacyRun = value || null;
+    if (value && value.id) store.dispatch({ type: 'compat/run', run: value });
+    else store.dispatch({ type: 'compat/clear' });
+  },
+});
 
 /* ── 小工具 ─────────────────────────────────────────────── */
 
@@ -672,6 +694,7 @@ function autosizePrompt() {
 createShell({
   ui,
   state,
+  store,
   prefs,
   PROJECT_KEY,
   CWD_KEY,

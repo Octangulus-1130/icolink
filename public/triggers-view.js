@@ -38,15 +38,17 @@ function updateBadge(ctx) {
 function listSignature(state) {
   return JSON.stringify([
     state.current?.id || '',
+    state.togglingId || '',
     state.triggers.map((trigger) => [
       trigger.id,
       trigger.name || '',
       trigger.enabled !== false,
       trigger.lastState || '',
+      trigger.lastRunAt || '',
+      trigger.lastError || '',
+      trigger.lastSkipCode || '',
       trigger.type || '',
-      TYPE_LABEL[trigger.type] || '',
       subtitleOf(trigger),
-      trigger.lastState ? t('上次 · {state}', { state: stateLabel(trigger.lastState) }) : '',
     ]),
   ]);
 }
@@ -57,9 +59,38 @@ function restoreTriggerFocus(dom, focusId) {
   if (target) target.focus({ preventScroll: true });
 }
 
+function actionIcon(name) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'ico');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(NS, 'use');
+  use.setAttribute('href', `#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function nextText(trigger, health) {
+  if (!health.next) return '';
+  if (health.next.overdue) return t('下次：即将触发');
+  const unit = remainingUnit(health.next.remainingMs);
+  const span =
+    unit.unit === 'hour'
+      ? t('{n} 小时', { n: unit.n })
+      : unit.unit === 'minute'
+        ? t('{n} 分钟', { n: unit.n })
+        : t('{n} 秒', { n: unit.n });
+  return t('下次 · 约 {span}后', { span });
+}
+
+// eslint-disable-next-line complexity -- 列表行摘要与紧凑操作逐项组装，线性分支集中一处。
 function renderList(ctx) {
   const { dom, state } = ctx;
   if (!dom.list) return;
+  if (dom.count) dom.count.textContent = String(state.triggers.length);
+  if (dom.formTitle) {
+    dom.formTitle.textContent = state.current ? t('编辑触发器') : t('新建自动化');
+  }
   const signature = listSignature(state);
   if (signature === listSig) return;
   const focusId =
@@ -71,26 +102,28 @@ function renderList(ctx) {
   if (!state.triggers.length) {
     if (dom.note) {
       dom.note.hidden = false;
-      dom.note.textContent = t('还没有触发器。点右上角的加号建一条：选一个模板，定下什么时候跑。');
+      dom.note.textContent = t('还没有自动化，点「新建自动化」创建第一条。');
     }
     return;
   }
   if (dom.note) dom.note.hidden = true;
   for (const trigger of state.triggers) {
     const li = document.createElement('li');
+    li.className = 'trg-row';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'trg-item';
     button.dataset.id = trigger.id;
     const failed = trigger.lastState === 'FAILED' || trigger.lastState === 'TIMED_OUT';
-    // 开关状态与「上次结果」是两条信息：圆点只表达开关，失败另用徽标与左侧细条。
-    if (trigger.enabled) button.classList.add('is-on');
-    else button.classList.add('is-off');
+    const skipped = trigger.lastState === 'SKIPPED';
+    const enabled = trigger.enabled !== false;
+    button.classList.add(enabled ? 'is-on' : 'is-off');
     if (failed) button.classList.add('is-failed');
     if (state.current?.id === trigger.id) button.classList.add('is-current');
 
     const dot = document.createElement('span');
     dot.className = 'trg-dot';
+    dot.setAttribute('aria-hidden', 'true');
     const text = document.createElement('span');
     text.className = 'trg-item-text';
     const head = document.createElement('span');
@@ -98,7 +131,6 @@ function renderList(ctx) {
     const strong = document.createElement('strong');
     strong.textContent = trigger.name || trigger.id;
     head.append(strong);
-    // 上次结果写成文字，不再只靠一颗圆点；失败与「已启用」是两件事。
     if (trigger.lastState) {
       const stateEl = document.createElement('span');
       stateEl.className = 'trg-item-state';
@@ -106,16 +138,54 @@ function renderList(ctx) {
       stateEl.textContent = t('上次 · {state}', { state: stateLabel(trigger.lastState) });
       head.append(stateEl);
     }
-    const small = document.createElement('small');
-    const sub = subtitleOf(trigger);
+    const health = triggerHealth(trigger, { now: Date.now() });
+    const meta = document.createElement('span');
+    meta.className = 'trg-item-meta';
     const type = TYPE_LABEL[trigger.type] || '';
-    small.textContent = type && sub !== t(type) ? `${t(type)} · ${sub}` : sub;
-    text.append(head, small);
+    const sub = subtitleOf(trigger);
+    const parts = [type ? t(type) : '', type && sub !== t(type) ? sub : ''].filter(Boolean);
+    if (enabled && health.next) parts.push(nextText(trigger, health));
+    if (trigger.lastRunAt) parts.push(formatTime(trigger.lastRunAt));
+    meta.textContent = parts.join(' · ');
+    text.append(head, meta);
+    const reasonText = failed || skipped ? skipDetailText(trigger) || String(trigger.lastError || '') : '';
+    if (reasonText) {
+      const reason = document.createElement('span');
+      reason.className = 'trg-item-reason';
+      reason.textContent = reasonText;
+      reason.title = reasonText;
+      text.append(reason);
+    }
     button.append(dot, text);
-    button.addEventListener('click', () => {
-      ctx.actions.select(trigger.id).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
-    });
     li.append(button);
+
+    const actions = document.createElement('span');
+    actions.className = 'trg-row-actions';
+    const busy = state.togglingId === trigger.id;
+    const makeAction = (action, icon, label, extraClass = '') => {
+      const act = document.createElement('button');
+      act.type = 'button';
+      act.className = `trg-act ${extraClass}`.trim();
+      act.dataset.action = action;
+      act.dataset.id = trigger.id;
+      const full = t(label, { name: trigger.name || trigger.id });
+      act.setAttribute('aria-label', full);
+      act.title = full;
+      if (icon) act.append(actionIcon(icon));
+      if (action === 'toggle') act.classList.toggle('is-on', enabled);
+      if (busy && action === 'toggle') {
+        act.disabled = true;
+        act.setAttribute('aria-busy', 'true');
+      }
+      return act;
+    };
+    actions.append(
+      makeAction('fire', 'i-play', '立即运行：{name}'),
+      makeAction('toggle', '', enabled ? '暂停：{name}' : '启用：{name}', 'trg-switch'),
+      makeAction('test', 'i-check', '测试：{name}'),
+      makeAction('delete', 'i-trash', '删除：{name}', 'is-danger'),
+    );
+    li.append(actions);
     dom.list.append(li);
   }
   restoreTriggerFocus(dom, focusId);
@@ -182,6 +252,7 @@ function syncTypeFields(ctx) {
 /** 把一条触发器摘要填进主表单：select 与「放弃改动」共用同一条路径。 */
 function fillForm(ctx, trigger) {
   const { dom } = ctx;
+  if (dom.testPanel) dom.testPanel.hidden = true;
   dom.name.value = trigger.name || '';
   if (dom.workflow) dom.workflow.value = trigger.workflowId || '';
   dom.type.value = trigger.type || 'manual';
@@ -210,6 +281,7 @@ function fillForm(ctx, trigger) {
 
 function newDraft(ctx) {
   const { dom, state } = ctx;
+  if (dom.testPanel) dom.testPanel.hidden = true;
   state.current = null;
   state.dirty = false;
   state.clearSecret = false;
@@ -231,6 +303,7 @@ function newDraft(ctx) {
   syncTypeFields(ctx);
   renderStatus(ctx);
   updateActions(ctx);
+  renderList(ctx);
   dom.hint.hidden = true;
 }
 
@@ -544,6 +617,14 @@ function renderStatus(ctx) {
  * @param {Function} ctx.notify
  */
 export function createTriggersView(ctx) {
+  ctx.dom.list?.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('[data-action]')) return;
+    const item = event.target instanceof Element ? event.target.closest('.trg-item') : null;
+    if (!item) return;
+    const id = item.dataset.id || '';
+    if (!id) return;
+    Promise.resolve(ctx.actions.select(id)).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
+  });
   return {
     updateBadge: () => updateBadge(ctx),
     renderList: () => renderList(ctx),

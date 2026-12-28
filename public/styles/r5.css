@@ -1,0 +1,290 @@
+/* icolink · R5 外壳收口：工作目录 popover / 输入区运行态 / Workbench 当前目录
+   沿用 r3 冷峻低饱和令牌；细发丝边框、克制圆角、少小字、无新模态。 */
+
+/* ── 4. 工作目录 popover（锚定输入区 cwd 选择器上方） ─────── */
+.composer-cwd {
+  position: relative;
+}
+.ws-anchor {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+.ws-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 95;
+  width: min(360px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding: 12px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--content);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  font-family: var(--font-ui);
+}
+.ws-pop[hidden] {
+  display: none !important;
+}
+.ws-pop-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+}
+.ws-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ws-pop-head h2 {
+  margin: 0;
+  font: 600 14px/1.25 var(--font-ui);
+  color: var(--content);
+}
+.ws-pop-head .icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
+}
+.ws-pop-head .icon-btn:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.ws-pop-head .icon-btn .ico {
+  width: 13px;
+  height: 13px;
+}
+.ws-pop .ws-path-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+.ws-pop .ws-path-field > span {
+  font: 500 12px/1.2 var(--font-ui);
+  color: var(--content-3);
+}
+.ws-pop .field-with-pick {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ws-pop .field-with-pick input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--content);
+  font: 400 13px/1.2 var(--font-ui);
+}
+.ws-pop .field-with-pick input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-weak);
+  outline: none;
+}
+.ws-pop .field-with-pick input[aria-invalid='true'] {
+  border-color: var(--err);
+}
+.ws-pop #ws-cwd-pick {
+  flex: none;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ws-pop #ws-cwd-pick[hidden] {
+  display: none;
+}
+.ws-cwd-note,
+.ws-note {
+  margin: 0;
+  color: var(--err);
+  font: 400 12px/1.4 var(--font-ui);
+}
+.ws-cwd-note:empty,
+.ws-note:empty {
+  display: none;
+}
+.ws-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ws-saved[hidden] {
+  display: none;
+}
+.ws-saved-label {
+  color: var(--content-3);
+  font: 500 12px/1.2 var(--font-ui);
+}
+.ws-pop .ws-saved-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.ws-pop .ws-saved-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.ws-pop .ws-saved-item.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--separator));
+  background: var(--accent-weak);
+}
+.ws-pop .ws-saved-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.ws-pop .ws-saved-pick:hover {
+  background: var(--hover);
+}
+.ws-pop .ws-saved-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--content-2);
+  font: 400 12px/1.3 var(--font-ui);
+}
+.ws-pop .ws-saved-remove {
+  flex: none;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--content-3);
+  font: 500 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+.ws-pop .ws-saved-remove:hover {
+  background: var(--hover);
+  color: var(--err);
+}
+.ws-pop .ws-saved-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ws-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+}
+.ws-pop-foot .ws-note:not(:empty) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ws-pop-foot #ws-save {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+@media (max-width: 480px) {
+  .ws-pop {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 64px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* ── 5. 输入区运行态：单一主按钮（空闲发送 / 运行中停止） ─── */
+.composer-right .send-btn,
+.composer-right .btn-stop {
+  height: 30px;
+  min-width: 56px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 13px;
+}
+.composer-right .send-btn[hidden],
+.composer-right .btn-stop[hidden] {
+  display: none !important;
+}
+.composer-right .btn-stop .ico {
+  width: 12px;
+  height: 12px;
+}
+.composer-right .btn-stop:disabled {
+  opacity: 0.6;
+}
+
+/* ── 6. 右侧 Workbench 当前目录指示 ───────────────────────── */
+.wb-cwd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 160px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--separator);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--content-3);
+  font: 500 12px/1 var(--font-ui);
+}
+.wb-cwd-chip[hidden] {
+  display: none !important;
+}
+.wb-cwd-chip .ico {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.wb-cwd-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .wb-cwd-chip {
+    max-width: 96px;
+  }
+}

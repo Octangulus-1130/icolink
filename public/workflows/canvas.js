@@ -49,14 +49,27 @@ function boundsOf(nodes, heightOf) {
  * @param {()=>void} ctx.renderProblems
  * @param {()=>void} ctx.render
  */
+// eslint-disable-next-line max-lines-per-function -- 画布视图（变换/渲染/吸附/聚焦路径/迷你地图）集中一个闭包，便于共享缩放与状态。
 export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, renderProblems, render }) {
   let fitNotice = '';
 
   function setFitNotice(text) {
     fitNotice = String(text || '');
     if (!dom.zoomNote) return;
-    dom.zoomNote.textContent = fitNotice;
+    // 用轻量提示图标 + tooltip 代替长句说明，避免画布工具栏多出一行小字。
+    dom.zoomNote.title = fitNotice;
+    dom.zoomNote.setAttribute('aria-label', fitNotice);
     dom.zoomNote.hidden = !fitNotice;
+    dom.zoomNote.replaceChildren();
+    if (fitNotice) {
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('class', 'ico');
+      icon.setAttribute('aria-hidden', 'true');
+      const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#i-alert');
+      icon.append(use);
+      dom.zoomNote.append(icon);
+    }
   }
 
   function clearFitNotice() {
@@ -97,6 +110,13 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
    * 它是纯辅助视图（aria-hidden），键盘与读屏仍以画布节点为准。
    */
   function renderMinimap() {
+    // 按需隐藏：节点太少或画布太窄时小地图没有信息量，不占画布角落。
+    const width = dom.canvas.getBoundingClientRect().width;
+    dom.minimap.hidden = state.nodes.length <= 2 || width < 360;
+    if (dom.minimap.hidden) {
+      state.minimap = null;
+      return;
+    }
     state.minimap = renderMinimapView({
       container: dom.minimap,
       svg: dom.minimapSvg,
@@ -141,9 +161,50 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     });
   }
 
+  /** 聚焦路径：选中节点时保留它及上下游，淡化无关节点与连线（任意图通用）。 */
+  function applyFocusPath() {
+    const focusId = state.selectedId || '';
+    const cards = [...dom.nodes.querySelectorAll('.wf-node')];
+    const edges = [...dom.edges.querySelectorAll('.wf-edge')];
+    if (!focusId) {
+      for (const card of cards) card.classList.remove('is-dimmed');
+      for (const edge of edges) edge.classList.remove('is-dimmed');
+      return;
+    }
+    const byId = new Map(state.nodes.map((node) => [node.id, node]));
+    const related = new Set([focusId]);
+    const down = [focusId];
+    while (down.length) {
+      const id = down.pop();
+      for (const node of state.nodes) {
+        if ((node.dependencies || []).includes(id) && !related.has(node.id)) {
+          related.add(node.id);
+          down.push(node.id);
+        }
+      }
+    }
+    const up = [focusId];
+    while (up.length) {
+      const node = byId.get(up.pop());
+      for (const dep of node?.dependencies || []) {
+        if (related.has(dep)) continue;
+        related.add(dep);
+        up.push(dep);
+      }
+    }
+    for (const card of cards) {
+      card.classList.toggle('is-dimmed', card.dataset.id !== focusId && !related.has(card.dataset.id));
+    }
+    for (const edge of edges) {
+      const connected = related.has(edge.dataset.from) && related.has(edge.dataset.to);
+      edge.classList.toggle('is-dimmed', !connected);
+    }
+  }
+
   function renderCanvas() {
     renderNodes();
     drawEdges();
+    applyFocusPath();
     renderProblems();
     dom.canvasEmpty.hidden = state.nodes.length > 0;
     // 有节点在跑/在等时进入 live：连线按「已走到 / 未走到」分层。
@@ -160,11 +221,14 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     // 折叠会改变节点高度：跨档时必须重画连线，否则端口还对在旧的中线。
     const far = state.zoom < 0.6;
     const mid = state.zoom >= 0.6 && state.zoom < 0.85;
+    const close = state.zoom >= 0.99;
     const bucketChanged =
       dom.canvas.classList.contains('is-zoom-far') !== far ||
       dom.canvas.classList.contains('is-zoom-mid') !== mid;
     dom.canvas.classList.toggle('is-zoom-far', far);
     dom.canvas.classList.toggle('is-zoom-mid', mid);
+    // 边标签默认隐藏；放大到接近 100% 或选中某条边时才显示，避免连线旁满屏小字。
+    dom.canvas.classList.toggle('is-zoom-close', close);
     if (bucketChanged) drawEdges();
     renderMinimap();
     if (dom.fitSelection) {
@@ -207,6 +271,7 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     if (!state.nodes.length) return { ok: false, reason: 'empty' };
     const opts = options && typeof options === 'object' && !('isTrusted' in options) ? options : {};
     const target = opts.target === 'selection' ? 'selection' : 'all';
+    const contain = opts.contain === true;
     const nodes = target === 'selection' ? selectedNodes(state) : state.nodes;
     if (!nodes.length) {
       setFitNotice(t('先在画布上选择一个节点，再点「适配选中」。'));
@@ -214,13 +279,14 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     }
     const rect = dom.canvas.getBoundingClientRect();
     const { minX, minY, width, height } = boundsOf(nodes, nodeHeight);
-    const padding = 80;
+    const padding = contain ? 32 : 80;
     const ideal = Math.min(
       FIT_MAX_ZOOM,
       Math.min((rect.width - padding) / width, (rect.height - padding) / height),
     );
-    const zoom = Math.max(FIT_MIN_ZOOM, ideal);
-    const limited = ideal < FIT_MIN_ZOOM - 0.001;
+    // contain：打开编辑态/切换模板/窄屏展开时自动适配，允许缩到可读下限以下也不裁切节点。
+    const zoom = contain ? Math.max(0.05, ideal) : Math.max(FIT_MIN_ZOOM, ideal);
+    const limited = !contain && ideal < FIT_MIN_ZOOM - 0.001;
     state.zoom = zoom;
     state.pan = {
       x: rect.width / 2 - (minX + width / 2) * zoom,

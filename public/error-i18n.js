@@ -35,6 +35,11 @@ const EN = {
     'The aggregate ledger is global and cannot be filtered by project; use source=derived or auto.',
 
   run_missing: 'This run no longer exists.',
+  thread_missing: 'This conversation no longer exists.',
+  turn_invalid: 'Turn must be an integer between 1 and 9999.',
+  turn_missing: 'That turn does not exist in this conversation.',
+  project_scope_denied: 'This item does not belong to the selected project.',
+  graph_view_failed: 'The graph view for this run could not be built.',
   run_active: 'This run is still active.',
   run_finished: 'This run has already finished.',
   run_not_terminal: 'The run has not finished yet.',

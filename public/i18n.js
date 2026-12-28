@@ -1068,7 +1068,7 @@ const EN = {
   /* ── 工作流编辑器（A-404） ─────────────────────────── */
   工作流: 'Workflows',
   主要区域: 'Main areas',
-  会话: 'Sessions',
+  会话: 'Chat',
   触发器: 'Triggers',
   '按间隔自动跑。桌面端在跑的时候才生效。': 'Runs on an interval. Only while the desktop app is running.',
   '监听路径变化，去抖后跑一次。': 'Runs once after watched paths change, debounced.',
@@ -2314,14 +2314,10 @@ const EN = {
   自动运行模板: 'Run templates automatically',
   '执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。':
     'Limits: 0 uses the global setting, and limits can only be stricter than global. Enabled state takes effect when you save.',
-  '顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。':
-    'Top actions: fire creates a run from the current configuration right away (recorded in Recent); stop halts only the in-flight trigger run; test validates template, harnesses, directory, and secret without creating a run.',
   '定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。':
     'Schedules and file watches run only while the desktop service is up, and stop when the app closes. The next time is only an estimate based on the last run plus the interval, not a guaranteed start time.',
-  '右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook 接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。':
-    'The right status panel is grouped into Definition, Schedule, and Run history; Webhook details list the method, path, auth, secret, and event deduplication, plus a copyable request template.',
-  '新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。':
-    'The new-automation wizard has four steps: trigger type, what to run, execution policy, and confirm; you can also skip the wizard and fill the form directly.',
+  '新建自动化在抽屉内以紧凑表单完成：选模板、触发方式（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。':
+    'New automation is a compact form inside the drawer: pick a template, trigger type (schedule/file change/external event/manual), name, params, limits and enabled; test results render inline in the drawer with no wizard or modal.',
   '常规、运行与数据': 'General, execution, and data',
   '设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。':
     'Settings has a category index on the left: General, Run & execute, Data & history, Folders & permissions, Models & harnesses, Network & MCP, and About & updates; scrolling highlights the current group and clicking jumps to it. Search finds settings directly, and advanced options are hidden by default.',
@@ -2780,13 +2776,8 @@ const EN = {
   版本兼容: 'Version compatibility',
 
   /* ── P1-2：多会话并行与跨进程取消 ─────────────────────────── */
-  正在运行的会话: 'Running sessions',
   '停止中…': 'Stopping…',
   '停止当前查看的运行 {id}': 'Stop the run being viewed: {id}',
-  停止这个正在运行的会话: 'Stop this running session',
-  切换查看这个正在运行的会话: 'Switch to view this running session',
-  '另有 {n} 个会话正在运行；可在顶部运行列表切换查看或停止，继续发送会新开一条会话。':
-    '{n} other session(s) are running; switch to or stop them from the running list at the top. Sending now starts a new session.',
   '已向持有这次运行的 icolink 进程发送停止请求，等待它确认…':
     'Sent a stop request to the icolink process that owns this run; waiting for confirmation…',
   已停止这次运行: 'This run was stopped',
@@ -3269,6 +3260,346 @@ const EN = {
   '已由 {by} 裁决': 'Resolved by {by}',
   '发现 {n} 条未决冲突，需要人工裁决。': '{n} unresolved conflict(s) found; human resolution required.',
   知识裁决: 'Knowledge decision',
+  '{done}/{total} 完成': '{done}/{total} done',
+  '{n} 失败': '{n} failed',
+  '{n} 条发现': '{n} findings',
+  '{n} 毫秒': '{n} ms',
+  交接条目: 'Handoff entries',
+  全屏画布: 'Fullscreen canvas',
+  '共 {n} 个产物，仅显示前 {shown} 个。': '{n} artifacts in total; showing the first {shown}.',
+  关闭检查器: 'Close inspector',
+  加载失败: 'Failed to load',
+  历史回合图: 'Earlier turn graph',
+  '原始输出是脱敏后、展示过滤前的本地文本；按需在查看器中打开，不随检查器缓存传输。':
+    'Raw output is local text after redaction and before display filtering; it opens on demand in the viewer and is not transferred with the inspector cache.',
+  发现: 'Findings',
+  '发送任务后，右侧会实时显示每个节点的状态。': 'Send a task and each node’s status will appear here live.',
+  只读查看: 'Read-only view',
+  可用命令: 'Available commands',
+  命令面板: 'Command palette',
+  '复核 {status}': 'Review {status}',
+  '复核 {status} · {n} 个问题': 'Review {status} · {n} issues',
+  '复核历史结论：{list}': 'Review history: {list}',
+  失败节点: 'Failed node',
+  失败诊断与下一步: 'Failure diagnosis and next step',
+  定位到对话: 'Locate in conversation',
+  实时执行图: 'Live execution graph',
+  审批: 'Approval',
+  对话与画布: 'Conversation and canvas',
+  '对话区占 {n}%': 'Conversation pane {n}%',
+  展开画布: 'Expand canvas',
+  并行: 'Parallel',
+  当前没有可操作的预算授权按钮: 'No budget action button is available right now',
+  当前没有可查看的节点: 'No node to inspect right now',
+  思考过程: 'Thinking',
+  '打开原始输出与 stderr': 'Open raw output and stderr',
+  打开预算授权: 'Open budget approval',
+  执行图: 'Execution graph',
+  执行图会出现在这里: 'The execution graph will appear here',
+  折叠画布: 'Collapse canvas',
+  '搜索命令或动作…': 'Search commands or actions…',
+  '无法加载执行图：{reason}': 'Could not load the execution graph: {reason}',
+  '无法加载节点明细：{reason}': 'Could not load node details: {reason}',
+  旧模式推导视图: 'Derived view of a legacy mode',
+  暂无失败节点: 'No failed node',
+  暂无运行中节点: 'No running node',
+  检查器页签: 'Inspector tabs',
+  '正在加载执行图…': 'Loading execution graph…',
+  '正在加载节点明细…': 'Loading node details…',
+  没有匹配的命令: 'No matching command',
+  画布: 'Canvas',
+  画布工具: 'Canvas tools',
+  '第 {n} 轮 · {state}': 'Turn {n} · {state}',
+  等待批准: 'Waiting for approval',
+  节点检查器: 'Node inspector',
+  '该节点有审批闸门：等待批准后才能继续（节点操作将在后续批次提供）。':
+    'This node has an approval gate and must be approved before continuing (node actions arrive in a later batch).',
+  '该节点还没有可查看的原始输出。': 'This node has no raw output to view yet.',
+  '该节点还没有对应的执行步骤（可能尚未开始）。':
+    'This node has no execution step yet (it may not have started).',
+  调整对话与画布宽度: 'Resize conversation and canvas',
+  '运行图（只读）': 'Execution graph (read-only)',
+  '运行预算已暂停：请在左侧预算条授权继续或停止。':
+    'The run budget is paused: approve or stop it from the budget bar on the left.',
+  '这一步没有上下文压缩记录。': 'This step has no context compression record.',
+  '这一步的上下文压缩记录（截断显示）。': 'Context compression record for this step (truncated).',
+  '这一步还没有可显示的输出。': 'This step has no output to show yet.',
+  '这个节点还没有复核记录或发现。': 'This node has no review record or findings yet.',
+  '这个节点还没有登记产物。': 'This node has no recorded artifacts yet.',
+  '这个节点需要人工处理：复核到修改上限仍未通过，或等待人工确认。':
+    'This node needs a person: review hit the revision limit, or it is waiting for human confirmation.',
+  退出全屏画布: 'Exit fullscreen canvas',
+  适配: 'Fit',
+  选择历史回合: 'Choose an earlier turn',
+  隐藏画布: 'Hide canvas',
+  顺序: 'Sequential',
+  多轮: 'Multi-round',
+  规划: 'Planned',
+  上下文记录: 'Context record',
+  '发送任务后，这里会实时显示进度。': 'Progress appears here once you send a task.',
+  展开分组: 'Expand group',
+  '并行组 {n} · {done}/{total} 完成': 'Parallel group {n} · {done}/{total} done',
+  技术信息: 'Technical details',
+  收起分组: 'Collapse group',
+  '暂无产物。': 'No artifacts yet.',
+  '暂无复核记录。': 'No review record yet.',
+  '没有上下文记录。': 'No context record.',
+  '第 {n} 轮 · {done}/{total} 完成': 'Round {n} · {done}/{total} done',
+  '节点尚未开始。': 'This node has not started yet.',
+  '还没有输出。': 'No output yet.',
+  预算已暂停: 'Budget paused',
+  排队中: 'Queued',
+  阻塞: 'Blocked',
+  输入: 'Input',
+  子流程: 'Subflow',
+  通过: 'Pass',
+  /* ── R1 极简外壳：图标栏 / 收件箱 / 输入区弹出层 ── */
+  主导航: 'Main navigation',
+  '命令面板（Ctrl+K）': 'Command palette (Ctrl+K)',
+  '会话（Ctrl+1）': 'Sessions (Ctrl+1)',
+  '模板与流程（Ctrl+2）': 'Templates & flows (Ctrl+2)',
+  流程: 'Flow',
+  收件箱: 'Inbox',
+  自动化总览: 'Automations',
+  统计与评分卡: 'Stats & scorecards',
+  切换主题: 'Toggle theme',
+  筛选: 'Filter',
+  筛选会话: 'Filter sessions',
+  清除筛选: 'Clear filters',
+  最近会话: 'Recent sessions',
+  会话与模板: 'Sessions & templates',
+  关闭收件箱: 'Close inbox',
+  暂无待处理事项: 'Nothing needs attention',
+  '有 {n} 个会话可以恢复继续执行。': '{n} sessions can be resumed.',
+  未命名会话: 'Untitled session',
+  '先打开一个会话再导出。': 'Open a session before exporting.',
+  '开始做什么？': 'What should we work on?',
+  '描述任务…': 'Describe the task…',
+  '选择 Harness': 'Choose harnesses',
+  '参与协作的 Harness': 'Harnesses in this run',
+  成本与预算: 'Cost & budget',
+  关闭成本与预算: 'Close cost & budget',
+  暂无成本信息: 'No cost data yet',
+  选项: 'Options',
+  关闭选项: 'Close options',
+  协作方式: 'Collaboration style',
+  '请先选择参与协作的 Harness。': 'Choose at least one harness first.',
+  '正在更新成本信息…': 'Updating cost data…',
+  '正在读取成本信息…': 'Loading cost data…',
+  '预算上限：{summary}': 'Budget cap: {summary}',
+  '在输入区选择参与协作的 Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。':
+    'In the composer, choose the harnesses (available ones are checked by default); unavailable or missing-credential harnesses show their status.',
+  '在下方描述任务；需要时附带材料、在「选项」里调整汇总/轮数/完全访问等执行选项。输入区左侧的目录按钮可以切换本次工作目录。':
+    'Describe the task below; attach materials or open “Options” for summary, rounds and full access. The folder button switches the working directory.',
+  '统计与审计在左下「更多 ⋯」菜单的「统计与评分卡」里；审计可按时间范围、类型与关键词筛选，并导出 jsonl。':
+    'Stats and audit live in “More ⋯” → “Stats & scorecards”; audit filters by time, type and keyword and exports JSONL.',
+  '使用指南（「更多 ⋯」→ 使用指南，或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。':
+    'The guide (“More ⋯” → “Guide”, or F1) highlights the relevant area step by step; the last step configures the working directory, harnesses, sandbox and a sample task.',
+  '每个 Harness 的模型、启动命令与密钥在输入区 Harness 弹层里点名称打开详情配置；设置页不再重复第二套入口。':
+    'Each harness’s model, command and keys are configured from its dialog opened from the composer harness picker; Settings does not duplicate those entries.',
+  工作流与实时执行图: 'Workflow and live run graph',
+  画布模式: 'Canvas mode',
+  添加节点或常用模块: 'Add node or common block',
+  更多操作: 'More actions',
+  高级编辑: 'Advanced editing',
+  模板库: 'Template library',
+  关闭模板库: 'Close template library',
+  模板操作: 'Template actions',
+  导入: 'Import',
+  重做: 'Redo',
+  即将支持: 'Coming soon',
+  '更多节点…': 'More node types…',
+  已打开空白流程图: 'Opened a blank flow chart',
+  '已打开模板「{name}」': 'Opened template "{name}"',
+  '已保存模板「{name}」': 'Saved template "{name}"',
+  '校验未通过：{message}': 'Validation failed: {message}',
+  '已删除模板「{name}」': 'Deleted template "{name}"',
+  '已添加：{label}': 'Added: {label}',
+  '已进入高级编辑：可逐节点调整全部字段与连线':
+    'Advanced editing on: adjust every field and connection node by node',
+  运行草稿: 'Run draft',
+  新流程: 'New flow',
+  这条改图指令没有生效: 'That graph edit command did not apply',
+  '已按对话更新草稿：{summary}': 'Draft updated from chat: {summary}',
+  查看节点属性: 'View node properties',
+  '画布选中：{title}': 'Canvas selection: {title}',
+  已从工作流启动运行: 'Started a run from the workflow',
+  空白画布: 'Blank canvas',
+  从模板开始: 'Start from a template',
+  '描述流程，例如：写方案 → 复核 → 汇总': 'Describe a flow, e.g. draft -> review -> summary',
+  用一句话描述流程: 'Describe a flow in one sentence',
+  生成: 'Generate',
+  '找不到节点：{id}': 'Node not found: {id}',
+  连接失败: 'Connection failed',
+  '不支持的图改动：{op}': 'Unsupported graph change: {op}',
+  '完成这一步任务并说明结果。': 'Complete this step and report the result.',
+  需要至少两个不同的执行者来做独立复核: 'Independent review needs at least two different executors',
+  加了一步独立复核: 'Added an independent review step',
+  '没有找到执行者「{name}」': 'Executor "{name}" not found',
+  '还没有复核节点，请先加一步复核': 'No review node yet; add a review step first',
+  '没有找到节点「{name}」': 'Node "{name}" not found',
+  '右侧还没有节点，请先添加一个节点': 'No node on the right yet; add a node first',
+  '已把复核执行者改为 {name}': 'Changed the reviewer to {name}',
+  '已把「{title}」的执行者改为 {name}': 'Changed the executor of "{title}" to {name}',
+  加了一步任务: 'Added a task step',
+  先描述想要的流程: 'Describe the flow you want first',
+  没有可用的执行者: 'No available executor',
+  '汇总上游结果，给出结论与下一步建议。': 'Summarize upstream results with a conclusion and next steps.',
+  '已根据描述生成 {n} 个节点': 'Generated {n} nodes from the description',
+  更多设置: 'More settings',
+  '节点数量已达到上限（{n}）': 'Node limit reached ({n})',
+  '触发器节点将在后续批次接入；当前可在自动化总览创建定时触发器。':
+    'Trigger nodes arrive in a later batch; use Automation overview to schedule a trigger for now.',
+  '并行任务 A': 'Parallel task A',
+  '从同一上游并行完成其中一份工作。': 'Do one share of the work in parallel from the same upstream.',
+  '并行任务 B': 'Parallel task B',
+  '从同一上游并行完成另一份工作。': 'Do the other share of the work in parallel from the same upstream.',
+  请先添加一个任务节点: 'Add a task node first',
+  '独立复核上游结果；不通过时返工。': 'Independently review the upstream result and rework on rejection.',
+  迭代任务: 'Iteration task',
+  '按上游结果迭代改进，直到复核通过或达到轮次上限。':
+    'Iterate on the upstream result until review passes or the revision limit is reached.',
+  迭代复核: 'Iteration review',
+  条件判断: 'Condition',
+  成立分支: 'Pass branch',
+  '上游输出满足条件时执行这一步。': 'Run this step when the upstream output matches the condition.',
+  不成立分支: 'Fail branch',
+  '上游输出不满足条件时执行这一步。': 'Run this step when the upstream output does not match the condition.',
+  '不支持的操作：{op}': 'Unsupported operation: {op}',
+  添加附件: 'Add attachment',
+  收起画布: 'Collapse canvas',
+  空白流程: 'Blank flow',
+  'Harness {n}': 'Harness {n}',
+  查看运行图: 'View run graph',
+  编辑草稿: 'Edit draft',
+  '可复用的任务图：在右侧画布编排，或从侧栏顶部「+」→「从模板开始」打开。':
+    'A reusable task graph: edit it on the right canvas, or open it from + at the top of the sidebar → Start from a template.',
+  '从侧栏顶部「+」选择新建会话、空白流程或从模板开始；空会话不显示右栏，右侧只在编排流程或运行工作流时展开。':
+    'Use + at the top of the sidebar to start a new session, a blank flow, or a template. Empty sessions hide the right pane; it opens only when editing or running a flow.',
+  '工作目录在侧栏底部切换；已选 Harness 的多选弹层会显示名称与状态点，旧协作模式等执行选项只在后端兼容保留，不在主界面暴露。':
+    'Switch the working directory in the sidebar footer. The Harness picker lists names with status dots; legacy modes and execution options remain backend-compatible only and are not shown in the UI.',
+  '在下方描述任务；需要时用 + 号附加文件或文件夹。工作目录在侧栏底部切换。':
+    'Describe the task below; use + to attach files or folders when needed. Switch the working directory in the sidebar footer.',
+  '点「发送」或按回车；运行后会在右侧展开只读运行画布，左侧保留每轮对话，顶部出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。':
+    'Click Send or press Enter. Running opens a read-only run graph on the right, keeps each turn in the left conversation, and reveals quality, materials, artifacts, workspace, and board actions in the toolbar; More holds resume, save as template, branch, and export.',
+  '工作流：从侧栏顶部「+」→「空白流程 / 从模板开始」打开右侧 Workbench；在画布上编排多步任务，模板可以保存、预演、从示例开始。':
+    'Workflows: open the right Workbench from + at the top of the sidebar → Blank flow / Start from a template; arrange multi-step tasks on the canvas, save or preview templates, or start from examples.',
+  '后端仍保留「完全访问」单次授权能力，但主界面不再暴露对应开关或选项入口，默认保持关闭。':
+    'The backend still supports one-time Full access authorization, but the UI no longer exposes a toggle or options entry; it stays off by default.',
+  '每个 Harness 的模型、启动命令与密钥在输入区 Harness 弹层里点名称打开详情配置（弹层行只显示名称与状态点）；设置页不再重复第二套入口。':
+    'Each Harness model, launch command, and key is configured by clicking its name in the composer Harness picker (rows show only name and status dot); Settings no longer duplicates this entry.',
+  '左侧只有一个侧栏：顶部是会话标题与 +（新建会话 / 空白流程 / 从模板开始）、搜索、筛选、折叠；中间是会话列表；底部是工作目录、收件箱与「更多」。':
+    'There is a single sidebar: the top row has the Sessions title, + (New session / Blank flow / Start from a template), search, filter, and collapse; the middle lists sessions; the footer holds the working directory, Inbox, and More.',
+  '主区是会话：写指令、看运行；选择空白流程或模板时右侧展开工作流画布；自动化总览从侧栏底部「更多」进入，用于配置自动运行。':
+    'The main area is the conversation: write prompts and watch runs. Choosing a blank flow or a template opens the workflow canvas on the right; Automation overview lives under More in the sidebar footer for scheduling runs.',
+  '侧栏底部「更多 ⋯」→ 使用指南随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
+    'Open this guide anytime from More ⋯ in the sidebar footer; F1 or ? also works, and Esc closes it.',
+  'Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K 打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。':
+    'Enter sends, Shift + Enter adds a line, and Cmd/Ctrl + Enter also sends; Cmd/Ctrl + K opens the command palette, Cmd/Ctrl + L focuses the composer, and Cmd/Ctrl + B collapses the sidebar.',
+  'Cmd/Ctrl + K 打开命令面板，Cmd/Ctrl + L 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。':
+    'Cmd/Ctrl + K opens the command palette, Cmd/Ctrl + L focuses the composer, and Cmd/Ctrl + B collapses the sidebar.',
+  '后端仍保留「完全访问」单次授权能力：全局允许开关在设置的权限分类中（默认关闭），输入区不再暴露本次完全访问勾选或选项入口。':
+    'The backend still supports one-time Full access: the global enable switch lives under Settings → Permissions (off by default), and the composer no longer exposes a per-task Full access checkbox or options entry.',
+  '留空表示沿用当前工作目录；之后可以在侧栏底部的工作目录按钮里随时更换。':
+    'Leave blank to keep the current working directory; you can switch it anytime with the working directory button in the sidebar footer.',
+  '最多保存 8 个工作目录，先在侧栏底部的工作目录弹窗里移除一个。':
+    'Up to 8 working directories can be saved; remove one in the working directory dialog from the sidebar footer first.',
+  '发送后会接着这个话题聊，不会新开话题；要换话题请点侧栏顶部「+」新建会话。':
+    'Sending continues this topic; to start a new topic use + at the top of the sidebar and choose New session.',
+  '模型 · 自动': 'Model · Auto',
+  '模型 · 未选': 'Model · None selected',
+  '模型 · 已选 {n}': 'Model · {n} selected',
+  '模型 · 已选 1': 'Model · 1 selected',
+  '模型 · {name}': 'Model · {name}',
+  '{label}，点击选择模型': '{label}, click to choose models',
+  选择模型: 'Choose models',
+  未命名流程: 'Untitled flow',
+  搜索: 'Search',
+  统计与评分: 'Stats & scores',
+  '{p} 个工作区 · {s} 个会话': '{p} workspaces · {s} sessions',
+  '留空表示沿用当前工作目录；之后可以在输入框下方的当前目录里随时更换。':
+    'Leave blank to keep the current working directory; you can change it later from the directory shown below the input box.',
+  '最多保存 8 个工作目录，先在输入框下方的目录选择弹窗里移除一个。':
+    'Up to 8 working directories can be saved. Remove one from the directory picker below the input box first.',
+  '最左侧是极窄图标栏：顶部品牌标识，中上是会话、收件箱、自动化总览、知识库、统计与评分、环境体检，底部是使用指南、主题与设置。':
+    'On the far left is a narrow icon rail: brand mark at the top, then Sessions, Inbox, Automation overview, Knowledge, Stats & scores and Environment check, with Guide, Theme and Settings at the bottom.',
+  '旁边是会话侧栏：顶部常驻搜索框，下方是项目分组与会话列表，底部一行显示工作区与会话数量；不再有「更多」菜单。':
+    'Next to it is the session sidebar: a persistent search box on top, project groups and sessions below, and one quiet status line with workspace and session counts at the bottom; there is no More menu.',
+  '主区顶部只留当前会话标题、新建入口与画布开关；输入面板停在主区底部，输入框下方左侧贴着当前工作目录。':
+    'The main header keeps only the current session title, the New entry and the canvas toggle; the composer is docked at the bottom, with the working directory attached below its left edge.',
+  '使用指南可点左侧图标栏底部的问号图标，或按 F1 / ? 打开；Esc 关闭。':
+    'Open the guide from the help icon at the bottom of the left icon rail, or with F1 / ?; press Esc to close.',
+  '可复用的任务图：在右侧 Workbench 编排，或从主区顶部「新建」→「从模板开始」打开。':
+    'A reusable task graph: edit it in the right Workbench, or open one from New → Start from template in the main header.',
+  '主区顶部「新建」是唯一新建入口：新建会话、空白流程或从模板开始；空会话不显示右栏，右侧只在编排流程或查看运行图时展开。':
+    'New in the main header is the single creation entry: new session, blank flow or start from template. Empty sessions show no right pane; it opens only when editing a flow or viewing a run.',
+  '输入区右侧的模型选择器默认显示「模型 · 自动」；点开可手动勾选参与模型，列表只显示名称与状态点。':
+    'The model picker on the right of the composer shows “Model · Auto” by default; open it to choose models manually, with only names and status dots listed.',
+  '当前工作目录贴在输入框下沿左侧，点击即可切换；旧协作模式等执行选项只在后端兼容保留，不在主界面暴露。':
+    'The current working directory sits below the input box on the left and can be switched with a click; legacy execution options such as modes remain only for backend compatibility.',
+  '自动规划、计划卡与确认门仍在后续 Phase 实现；现在点「发送」仍按现有行为直接运行。':
+    'Automatic planning, plan cards and the confirmation gate are still scheduled for a later phase; Send keeps the current behavior for now.',
+  '跑第一条任务：确认模型（默认自动）→ 写指令 → 发送；附件用输入区左下角的 + 选择文件或文件夹，也可以直接拖进来。':
+    'Start a first task: confirm the model (Auto by default), write a prompt and send. Add files or folders from the + button at the bottom left of the composer, or drag them in.',
+  '点开模型选择器可以调整参与模型（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。':
+    'Open the model picker to adjust participating models (usable ones are preselected); rows flag missing installs or credentials.',
+  '点「发送」或按回车；运行后会在右侧展开只读运行画布，左侧保留每轮对话，顶部保留质量、材料、产出、运行工作空间与黑板；运行菜单里是续跑、存为模板、分支与导出。':
+    'Click Send or press Enter. A read-only run canvas opens on the right while the left keeps each turn; result actions stay in the header, and the More menu holds resume, save as template, branch and export.',
+  '运行中只显示一个主按钮「停止」替换发送；输入框上方不再显示运行中胶囊，可在侧栏切换查看正在运行的会话。':
+    'While running, a single primary Stop button replaces Send; there is no running pill above the composer — switch to running sessions from the sidebar.',
+  '统计与审计在左侧图标栏的「统计与评分」里；审计可按时间范围、类型与关键词筛选，并导出 jsonl。':
+    'Stats and audit live under Stats & scores in the left icon rail; audit filters by range, type and keyword and exports jsonl.',
+  '使用指南（左侧图标栏底部的小图标，或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。':
+    'The guide (help icon at the bottom of the left rail, or F1) highlights each area step by step; its final step prepares a working directory, harnesses, sandbox and a sample task.',
+  '右侧 Workbench 是简化工作流：从主区顶部「新建」→ 空白流程 / 从模板开始打开；编辑态头部只有「添加」「运行」「⋯」，运行态只有「编辑草稿」「⋯」，模板库、版本历史、保存、导入导出、复制删除都收在「⋯」里。':
+    'The right Workbench is a simplified workflow editor opened from New → Blank flow / Start from template. The edit header keeps only Add, Run and ⋯; the run header keeps Edit draft and ⋯. Template library, history, save, import/export, copy and delete all live in ⋯.',
+  '「添加」菜单提供常用高阶块（任务、复核、条件、汇合等）；选中节点后在检查器里按需调整，更多字段收在「⋯」→ 高级编辑。':
+    'The Add menu offers common high-level blocks (task, verify, condition, join and more); select a node to adjust it in the inspector, and open ⋯ → Advanced editing for more fields.',
+  '画布工具栏：搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线；打开编辑态或切换模板会自动适配画布，避免节点被裁切。':
+    'Canvas toolbar: search nodes, grid, auto layout, zoom, fit all and fit selection; drag nodes and edges from ports. Opening edit mode or switching templates fits the canvas automatically so nodes are not clipped.',
+  '核心交互：画布节点与左侧消息/步骤联选；编辑草稿时可直接在输入框用最小改图指令（如「删除 分析 节点」「把 分析 改成 复核」）让对话改图；运行态是只读运行图，不会改写旧运行快照。':
+    'Core interactions: selecting a canvas node links it with messages/steps on the left; while editing a draft, short prompts such as “delete the Analyze node” or “turn Analyze into a Verify node” edit the graph from chat. Run mode is read-only and never rewrites old run snapshots.',
+  '自动规划、计划卡与确认门仍在后续 Phase 实现；当前请先手动编排或从模板开始，现在发送仍按现有行为运行。':
+    'Automatic planning, plan cards and the confirmation gate are still planned for a later phase; arrange flows manually or start from a template for now, and Send keeps the current behavior.',
+  '自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；触发器可定时、文件变化或外部 HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。':
+    'Open Automation overview from the left icon rail as a right drawer over the current session (no page switch); triggers run templates on a schedule, file changes or external HTTP requests, with creation and row actions inside the drawer.',
+  '抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除触发器并保留历史运行。也可在下方表单使用「立即运行 / 停止最近一次 / 测试（不启动）/ 删除」。':
+    'Row actions in the drawer: Run now creates one run with the current settings; Pause/Enable toggles automatic triggering; Test validates template, harness, directory and secret without creating a run; Delete removes the trigger while keeping run history. The form below also offers Run now / Stop latest / Test (no run) / Delete.',
+  '设置从左侧图标栏底部的齿轮进入（主题也可在图标栏一键切换）；左侧分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；顶部搜索可直达设置项，默认隐藏高级设置。':
+    'Settings open from the gear at the bottom of the left icon rail (theme also toggles from the rail). Categories: General, Run & execution, Data & history, Workspace & permissions, Models & Harness, Network & MCP, About & updates; search jumps to settings and advanced options stay hidden by default.',
+  '每个 Harness 的模型、启动命令与密钥在输入区模型弹层里点名称打开详情配置（弹层行只显示名称与状态点）；设置页不再重复第二套入口。':
+    'Open a harness’s model, command and keys from its name in the composer model popover (rows show only name and status dot); Settings does not duplicate that entry.',
+
+  /* ── R5 收口：自动化总览抽屉 / 知识库抽屉 / 工作目录 popover / 单按钮运行态 ── */
+  关闭工作目录: 'Close working directory',
+  当前目录: 'Current directory',
+  关闭自动化总览: 'Close automation overview',
+  立即运行: 'Run now',
+  关闭测试结果: 'Close test result',
+  关闭知识库: 'Close knowledge',
+  搜索知识内容: 'Search knowledge',
+  更多筛选: 'More filters',
+  '{n} 条': '{n} items',
+  '{n} 条+': '{n}+ items',
+  '下次 · 约 {span}后': 'Next in ~{span}',
+  '下次：即将触发': 'Next: due now',
+  '你修改了触发器配置，关闭后这些修改会丢失。':
+    'You changed the trigger settings; closing will discard these changes.',
+  保存并关闭: 'Save and close',
+  '切换到工作目录：{path}': 'Switch to working directory: {path}',
+  '另有 {n} 个会话正在运行；可在侧栏切换查看或停止，继续发送会新开一条会话。':
+    'There are {n} other running sessions; switch to one in the sidebar to view or stop it. Sending again starts a new session.',
+  '已切换工作目录：{name}': 'Working directory switched to {name}',
+  编辑触发器: 'Edit trigger',
+  '还没有自动化，点「新建自动化」创建第一条。':
+    'No automations yet. Click “New automation” to create the first.',
+  '立即运行：{name}': 'Run now: {name}',
+  '暂停：{name}': 'Pause: {name}',
+  '启用：{name}': 'Enable: {name}',
+  '测试：{name}': 'Test: {name}',
+  '删除：{name}': 'Delete: {name}',
+  '已启用：{name}': 'Enabled: {name}',
+  '已暂停：{name}': 'Paused: {name}',
 };
 
 let locale = 'zh';

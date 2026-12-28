@@ -1,21 +1,20 @@
+/* eslint-disable max-lines-per-function -- 抽屉事件接线集中一处，便于逐项核对焦点、Esc 与未保存守卫。 */
 /**
- * 触发器视图（A-405）。
+ * 自动化总览抽屉（R5，取代旧独立触发器整页）。
  *
- * 之前只有 CLI 与 HTTP：桌面上根本没有入口。这一层把「什么时候跑、跑哪个
- * 模板、上次跑成没成」放进界面，并且只做三件后端已经支持的事——保存配置、
- * 立刻触发一次、取消最近一次。调度本身在服务端，界面不持有定时器。
- *
- * 列表在侧栏，表单与状态在主区：列表回答「有哪些」，主区回答「这一条现在
- * 什么状态」。两者分开，切换触发器时不会整页重排。
+ * 低层级右侧抽屉，覆在当前会话上方不换页：头部标题 + 计数 + 关闭；
+ * 列表展示触发器摘要与行内操作（立即运行 / 暂停启用 / 测试 / 删除）；
+ * 「新建自动化」在当前抽屉内展开紧凑表单子面板（模板、触发方式、名称、
+ * 参数、执行限制、启用），沿用既有 /api/triggers 后端协议与旧数据。
  *
  * 实现分在 public/ 下：动作在 triggers-controller.js，列表与状态面板在
- * triggers-view.js，这里是 DOM、唯一状态、向导与事件接线。
+ * triggers-view.js，这里是 DOM、唯一状态与事件接线。
  */
 
 import { t } from './i18n.js';
-import { TYPE_LABEL, typeHint, formatEvery } from './triggers-format.js';
+import { askUnsaved } from './unsaved.js';
+import { closeDrawer, isOpen, openDrawer, trapFocus } from './app/drawer.js';
 import { watchFormEdits } from './trigger-draft.js';
-import { createTriggersWizard } from './triggers-wizard.js';
 import { createTriggersView as createTriggersViewParts } from './triggers-view.js';
 import { createTriggersController } from './triggers-controller.js';
 
@@ -33,16 +32,14 @@ function createInitialState() {
     refreshAgain: false,
     refreshQueuedQuiet: true,
     refreshGen: 0,
-    // 在途标志（R2-31 / C-02 / C-05）：取消、保存、立即触发、测试、删除
-    // 在请求返回前不许重复发起，也不能被 15 秒后台刷新复位按钮。
+    // 在途标志（R2-31 / C-02 / C-05）：请求返回前不许重复发起，也不能被后台刷新复位。
     cancelPending: false,
     saving: false,
     firing: false,
     testing: false,
     removing: false,
+    togglingId: '',
     // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
-    // 初值 null 而不是 ''：空列表的指纹就是 ''，用 '' 初始化会让第一次渲染
-    // 直接跳过，连「还没有模板」的占位项都不显示。
     workflowSignature: null,
   };
 }
@@ -52,16 +49,22 @@ export function createTriggersView({
   notify = () => {},
   errorText = null,
   onRunStarted = null,
+  onOpen = null,
+  onClose = null,
 } = {}) {
   const errText = (error) => (errorText ? errorText(error) : t(error?.message || error || ''));
   const dom = {
-    view: document.getElementById('view-triggers'),
+    drawer: document.getElementById('automation-drawer'),
+    overlay: document.getElementById('automation-overlay'),
+    closeBtn: document.getElementById('automation-close'),
+    editor: document.getElementById('automation-editor'),
+    count: document.getElementById('trg-count'),
+    formTitle: document.getElementById('trg-form-title'),
     list: document.getElementById('trg-list'),
     note: document.getElementById('trg-note'),
     badge: document.getElementById('nav-trigger-badge'),
     nav: document.getElementById('nav-triggers'),
     form: document.getElementById('trg-form'),
-    sub: document.getElementById('trg-sub'),
     name: document.getElementById('trg-name'),
     workflow: document.getElementById('trg-workflow'),
     type: document.getElementById('trg-type'),
@@ -91,36 +94,14 @@ export function createTriggersView({
     test: document.getElementById('trg-test'),
     del: document.getElementById('trg-delete'),
     add: document.getElementById('trg-new'),
-    testDialog: document.getElementById('trg-test-dialog'),
+    // 测试结果改为抽屉内联面板，不再弹模态。
+    testPanel: document.getElementById('trg-test-panel'),
     testSub: document.getElementById('trg-test-sub'),
     testBody: document.getElementById('trg-test-body'),
     testNote: document.getElementById('trg-test-note'),
     testClose: document.getElementById('trg-test-close'),
-    closeTest: document.getElementById('close-trg-test'),
-    // 新建向导（UI-03）
-    wizard: document.getElementById('trg-wizard'),
-    wizProgress: document.getElementById('trg-wizard-progress'),
-    wizSteps: document.getElementById('trg-wizard-steps'),
-    wizName: document.getElementById('trg-wiz-name'),
-    wizWorkflow: document.getElementById('trg-wiz-workflow'),
-    wizParams: document.getElementById('trg-wiz-params'),
-    wizEvery: document.getElementById('trg-wiz-every'),
-    wizPaths: document.getElementById('trg-wiz-paths'),
-    wizRecursive: document.getElementById('trg-wiz-recursive'),
-    wizDebounce: document.getElementById('trg-wiz-debounce'),
-    wizSecret: document.getElementById('trg-wiz-secret'),
-    wizMinInterval: document.getElementById('trg-wiz-min-interval'),
-    wizMaxRuns: document.getElementById('trg-wiz-max-runs'),
-    wizPolicy: document.getElementById('trg-wiz-policy'),
-    wizBudgetMinutes: document.getElementById('trg-wiz-budget-minutes'),
-    wizSummary: document.getElementById('trg-wiz-summary'),
-    wizPrev: document.getElementById('trg-wizard-prev'),
-    wizNext: document.getElementById('trg-wizard-next'),
-    wizFinish: document.getElementById('trg-wizard-finish'),
-    wizSkip: document.getElementById('trg-wizard-skip'),
-    wizClose: document.getElementById('trg-wizard-close'),
   };
-  if (!dom.form) return { open() {}, refresh() {} };
+  if (!dom.form) return { open() {}, close() {}, refresh() {} };
 
   const state = createInitialState();
 
@@ -143,36 +124,19 @@ export function createTriggersView({
     view,
     onRunStarted,
   });
-  // 向导自己持有步骤与校验，主表单只负责接收它写回的值。
-  const wizardView = createTriggersWizard({
-    dom,
-    state,
-    typeHint,
-    typeLabel: TYPE_LABEL,
-    formatEvery,
-    notify,
-    syncTypeFields: view.syncTypeFields,
-    save: controller.save,
-    testTrigger: controller.testTrigger,
-  });
 
   /* ── 事件 ─────────────────────────────────────────────── */
 
-  // 表单级委托：input 与 change 都算改动。逐个字段绑定的老做法漏掉了工作流
-  // 下拉框，改完它 dirty 仍是 false，刷新时就按「没有改动」回填（C01-1 的同一
-  // 个 bug 换了个字段）。
+  // 表单级委托：input 与 change 都算改动。
   watchFormEdits(dom.form, () => {
     state.dirty = true;
     dom.hint.hidden = false;
     dom.hint.textContent = t('有未保存修改：先保存，再测试或触发。');
-    // 服务端只有已保存的配置：按钮状态必须跟着脏标记走，不能让人以为
-    // 正在测试的是眼前这份草稿。
     view.updateActions();
   });
   dom.type?.addEventListener('change', () => {
     view.syncTypeFields();
   });
-  // 清除口令是一次显式操作：不点它，空输入框永远表示「保持原值」。
   dom.secretClear?.addEventListener('click', () => {
     state.clearSecret = true;
     if (dom.secret) dom.secret.value = '';
@@ -182,7 +146,6 @@ export function createTriggersView({
     dom.hint.textContent = t('保存后会清除口令');
     view.updateActions();
   });
-  // 点了清除又输入新口令：以新口令为准，取消清除。
   dom.secret?.addEventListener('input', () => {
     if (String(dom.secret.value || '').trim() && state.clearSecret) {
       state.clearSecret = false;
@@ -196,54 +159,75 @@ export function createTriggersView({
   });
   dom.fire?.addEventListener('click', controller.fire);
   dom.cancel?.addEventListener('click', controller.cancelLast);
-  // 测试只校验：不启动运行、不占去重与限频。
   dom.test?.addEventListener('click', () => {
     controller.testTrigger().catch((error) => notify(errText(error), 'error'));
   });
-  dom.testClose?.addEventListener('click', controller.closeTestDialog);
-  dom.closeTest?.addEventListener('click', controller.closeTestDialog);
+  dom.testClose?.addEventListener('click', () => {
+    controller.closeTestDialog();
+    dom.test?.focus();
+  });
   dom.del?.addEventListener('click', controller.remove);
-  // 新建走向导：四步回答完再落盘；不想用可以跳过，直接在表单里填。
+  // 新建自动化：不跳页、不弹模态；在当前抽屉内切到紧凑新建表单。
   dom.add?.addEventListener('click', () => {
     controller
       .confirmDiscard(t('当前改动还没保存，新建会丢失。'))
       .then((ok) => {
-        if (ok) wizardView.open();
+        if (!ok) return;
+        view.newDraft();
+        dom.name?.focus();
       })
       .catch((error) => notify(errText(error), 'error'));
   });
-  dom.wizClose?.addEventListener('click', () => wizardView.close());
-  dom.wizSkip?.addEventListener('click', () => {
-    wizardView.close();
-    view.newDraft();
-    dom.name.focus();
+
+  // 行内操作（紧凑图标）：立即运行、暂停/启用、测试（不启动）、删除。
+  dom.list?.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = button.dataset.id || '';
+    const action = button.dataset.action || '';
+    if (!id || !action) return;
+    runRowAction(button, action, id).catch((error) => notify(errText(error), 'error'));
   });
-  dom.wizPrev?.addEventListener('click', () => wizardView.prev());
-  dom.wizNext?.addEventListener('click', () => wizardView.next());
-  dom.wizFinish?.addEventListener('click', () => {
-    dom.wizFinish.disabled = true;
-    wizardView
-      .finish()
-      .catch((error) => notify(errText(error), 'error'))
-      .finally(() => {
-        dom.wizFinish.disabled = false;
-      });
-  });
-  for (const radio of dom.wizard?.querySelectorAll('input[name="trg-wiz-type"]') || []) {
-    radio.addEventListener('change', () => wizardView.syncType());
+
+  async function runRowAction(button, action, id) {
+    if (action === 'toggle') {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      try {
+        await controller.toggle(id);
+      } finally {
+        if (button.isConnected) {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+        }
+      }
+      return;
+    }
+    if (state.current?.id !== id) {
+      const ok = await controller.select(id);
+      if (!ok) return;
+    }
+    if (action === 'fire') await controller.fire();
+    else if (action === 'test') await controller.testTrigger();
+    else if (action === 'delete') {
+      await controller.remove();
+      if (isOpen(dom.drawer) && state.current?.id !== id) dom.add?.focus();
+    }
   }
 
   view.syncTypeFields();
   view.newDraft();
 
-  // 后台的定时/文件/webhook 触发不会发事件到界面，状态面板不能停在打开
-  // 那一刻。15 秒一次、只在视图可见时跑；切走时不刷新，省掉无谓请求。
+  /* ── 抽屉开关 / 焦点 / 键盘 ───────────────────────────── */
+
   let liveTimer = null;
   function startLive() {
     if (liveTimer) return;
     liveTimer = setInterval(() => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if (dom.view?.hidden) return;
+      if (dom.drawer?.hidden) return;
       if (state.loading) return;
       controller.refresh({ quiet: true });
     }, 15_000);
@@ -254,13 +238,95 @@ export function createTriggersView({
   }
   window.addEventListener('beforeunload', stopLive);
 
+  function open() {
+    openDrawer(dom.drawer, dom.overlay, { trigger: dom.nav });
+    onOpen?.();
+    controller.refresh();
+    startLive();
+    dom.closeBtn?.focus({ preventScroll: true });
+  }
+
+  function close({ restoreFocus = true } = {}) {
+    const wasOpen = isOpen(dom.drawer);
+    stopLive();
+    closeDrawer(dom.drawer, dom.overlay, { restoreFocus });
+    if (wasOpen) onClose?.();
+  }
+
+  async function requestClose({ restoreFocus = true } = {}) {
+    if (!isOpen(dom.drawer)) return true;
+    if (state.dirty) {
+      const choice = await askUnsaved({
+        title: t('有未保存的修改'),
+        message: t('你修改了触发器配置，关闭后这些修改会丢失。'),
+        saveLabel: t('保存并关闭'),
+      });
+      if (choice === 'cancel') return false;
+      if (choice === 'save') {
+        const saved = await controller.save(null, { silent: true });
+        if (!saved) return false;
+      } else {
+        state.dirty = false;
+        dom.hint.hidden = true;
+      }
+    }
+    close({ restoreFocus });
+    return true;
+  }
+
+  dom.drawer?.addEventListener('keydown', (event) => {
+    if (document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (dom.testPanel && !dom.testPanel.hidden) {
+        controller.closeTestDialog();
+        dom.test?.focus();
+        return;
+      }
+      requestClose().catch((error) => notify(errText(error), 'error'));
+      return;
+    }
+    trapFocus(event, dom.drawer);
+  });
+  dom.closeBtn?.addEventListener('click', () => {
+    requestClose().catch((error) => notify(errText(error), 'error'));
+  });
+  dom.overlay?.addEventListener('click', () => {
+    requestClose().catch((error) => notify(errText(error), 'error'));
+  });
+  // 焦点落在抽屉外（例如确认框关闭后原按钮已被移除）时 Esc 也要能关闭抽屉。
+  document.addEventListener('keydown', (event) => {
+    if (!isOpen(dom.drawer)) return;
+    // 抽屉上方弹出的模态（确认/未保存/指南等）不能被抽屉的焦点陷阱抢走 Tab；
+    // 原生 <dialog> 只做 inert 不循环焦点，抽屉打开时由这里把 Tab 留在模态内。
+    const modal = document.querySelector('dialog[open]');
+    if (modal) {
+      if (event.key === 'Tab') trapFocus(event, modal);
+      return;
+    }
+    if (event.key === 'Tab' && !dom.drawer.contains(document.activeElement)) {
+      trapFocus(event, dom.drawer);
+      return;
+    }
+    if (event.key !== 'Escape') return;
+    if (dom.drawer.contains(document.activeElement)) return;
+    event.preventDefault();
+    if (dom.testPanel && !dom.testPanel.hidden) {
+      controller.closeTestDialog();
+      dom.test?.focus();
+      return;
+    }
+    requestClose().catch((error) => notify(errText(error), 'error'));
+  });
+
   return {
-    open() {
-      controller.refresh();
-      startLive();
-    },
+    open,
+    close,
+    requestClose,
     refresh: controller.refresh,
     stop: stopLive,
+    isOpen: () => isOpen(dom.drawer),
     // UI-01：离开守卫接口；保存失败返回 false，草稿与提示都留在原处。
     isDirty: () => state.dirty,
     saveNow: () => controller.save(),

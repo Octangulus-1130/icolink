@@ -74,6 +74,11 @@ function renderNodeExplain(ctx, node) {
   return box;
 }
 
+function markPrimary(element) {
+  element.classList.add('wf-primary-field');
+  return element;
+}
+
 function renderNodePanel(ctx, node) {
   const { inspector, updateNode, removeNode } = ctx;
 
@@ -82,9 +87,11 @@ function renderNodePanel(ctx, node) {
   if (explain) inspector.append(explain);
   const section = (title) => inspector.append(h('h4', 'wf-section', t(title)));
   inspector.append(
-    field(
-      t('标题'),
-      textInput(node.title, (value) => updateNode({ title: value })),
+    markPrimary(
+      field(
+        t('标题'),
+        textInput(node.title, (value) => updateNode({ title: value })),
+      ),
     ),
   );
 
@@ -105,31 +112,38 @@ function renderContentSections(ctx, node) {
 
   if (node.kind === 'agent') {
     inspector.append(
-      field(
-        t('任务说明'),
-        textArea(node.description, (value) => updateNode({ description: value }), 7),
+      markPrimary(
+        field(
+          t('任务说明'),
+          textArea(node.description, (value) => updateNode({ description: value }), 7),
+        ),
       ),
     );
   }
 
   if (node.kind === 'condition') {
     inspector.append(
-      field(
-        t('判断方式'),
-        selectOf(
-          Object.entries(OP_TEXT).map(([value, label]) => ({ value, label: t(label) })),
-          node.condition?.op || 'contains',
-          (value) => updateNode({ condition: { ...(node.condition || {}), op: value } }, { rerender: true }),
+      markPrimary(
+        field(
+          t('判断方式'),
+          selectOf(
+            Object.entries(OP_TEXT).map(([value, label]) => ({ value, label: t(label) })),
+            node.condition?.op || 'contains',
+            (value) =>
+              updateNode({ condition: { ...(node.condition || {}), op: value } }, { rerender: true }),
+          ),
         ),
       ),
     );
     inspector.append(
-      field(
-        t('匹配内容'),
-        textInput(
-          node.condition?.value || '',
-          (input) => updateNode({ condition: { ...(node.condition || {}), value: input } }),
-          { placeholder: t('要匹配的文字') },
+      markPrimary(
+        field(
+          t('匹配内容'),
+          textInput(
+            node.condition?.value || '',
+            (input) => updateNode({ condition: { ...(node.condition || {}), value: input } }),
+            { placeholder: t('要匹配的文字') },
+          ),
         ),
       ),
     );
@@ -147,19 +161,21 @@ function renderContentSections(ctx, node) {
 
   if (node.kind === 'join') {
     inspector.append(
-      field(
-        t('汇合方式'),
-        selectOf(
-          Object.entries(JOIN_MODES).map(([value, meta]) => ({ value, label: t(meta.label) })),
-          node.joinMode || 'all',
-          (value) =>
-            updateNode(
-              {
-                joinMode: value,
-                joinCount: value === 'quorum' ? Math.max(2, node.joinCount || 2) : 0,
-              },
-              { rerender: true },
-            ),
+      markPrimary(
+        field(
+          t('汇合方式'),
+          selectOf(
+            Object.entries(JOIN_MODES).map(([value, meta]) => ({ value, label: t(meta.label) })),
+            node.joinMode || 'all',
+            (value) =>
+              updateNode(
+                {
+                  joinMode: value,
+                  joinCount: value === 'quorum' ? Math.max(2, node.joinCount || 2) : 0,
+                },
+                { rerender: true },
+              ),
+          ),
         ),
       ),
     );
@@ -201,10 +217,12 @@ function renderContentSections(ctx, node) {
       options.push({ label: `${node.templateId}${t('（不存在）')}`, value: node.templateId });
     }
     inspector.append(
-      field(
-        t('引用的模板'),
-        selectOf(options, node.templateId || '', (value) =>
-          updateNode({ templateId: value }, { rerender: true }),
+      markPrimary(
+        field(
+          t('引用的模板'),
+          selectOf(options, node.templateId || '', (value) =>
+            updateNode({ templateId: value }, { rerender: true }),
+          ),
         ),
       ),
     );
@@ -251,9 +269,11 @@ function renderExecutionSections(ctx, node, section) {
   if (node.kind === 'input' || node.kind === 'output') {
     section('文件');
     inspector.append(
-      field(
-        t('文件'),
-        textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
+      markPrimary(
+        field(
+          t('文件'),
+          textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
+        ),
       ),
     );
   }
@@ -261,10 +281,12 @@ function renderExecutionSections(ctx, node, section) {
   if (node.kind === 'agent' || node.kind === 'verify') {
     section('执行');
     inspector.append(
-      field(
-        node.kind === 'verify' ? t('验证者') : t('执行者'),
-        selectOf(harnessOptions(node.assignedHarness), node.assignedHarness || '', (value) =>
-          updateNode({ assignedHarness: value || null }, { rerender: true }),
+      markPrimary(
+        field(
+          node.kind === 'verify' ? t('验证者') : t('执行者'),
+          selectOf(harnessOptions(node.assignedHarness), node.assignedHarness || '', (value) =>
+            updateNode({ assignedHarness: value || null }, { rerender: true }),
+          ),
         ),
       ),
     );
@@ -437,6 +459,21 @@ export function createInspectorPanel(ctx) {
   let inspectorTab = '';
   let lastNodeId = '';
 
+  /** 简化模式：只留标题/任务说明/执行者等主字段，其余收进“更多设置”折叠。 */
+  function simplifyNodeBody(body) {
+    const children = [...body.children];
+    const primary = children.filter((el) => el.classList?.contains('wf-primary-field'));
+    if (!primary.length) return false;
+    const rest = children.filter((el) => !el.classList?.contains('wf-primary-field'));
+    const details = h('details', 'wf-more-settings');
+    const summary = h('summary', '', t('更多设置'));
+    const wrap = h('div', 'wf-more-body');
+    details.append(summary, wrap);
+    for (const el of rest) wrap.append(el);
+    body.replaceChildren(...primary, details);
+    return true;
+  }
+
   function renderInspector() {
     dom.inspector.replaceChildren();
     if (state.selectedEdge) {
@@ -505,7 +542,8 @@ export function createInspectorPanel(ctx) {
     dom.inspector.append(tabs, body);
     if (showNode) {
       renderNodePanel({ ...inspectorCtx, inspector: body }, node);
-      groupInspectorSections(body);
+      if (state.advanced === true) groupInspectorSections(body);
+      else if (!simplifyNodeBody(body)) groupInspectorSections(body);
     } else {
       renderTemplatePanelView({
         inspector: body,

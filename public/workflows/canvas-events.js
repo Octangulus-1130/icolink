@@ -44,6 +44,7 @@ function onNodeKeydown(ctx, event, node) {
   state.selectedId = node.id;
   state.selectedEdge = null;
   render();
+  ctx.onNodeActivate?.(node.id);
   focusInspector();
 }
 
@@ -179,6 +180,7 @@ function bindNode(ctx, el, node) {
       state.selectedId = node.id;
     }
     render();
+    ctx.onNodeActivate?.(node.id);
   });
 
   el.addEventListener('pointerdown', (event) => {

@@ -1,0 +1,769 @@
+/* icolink · R2 右侧工作流 Workbench（简化编辑 + 模板库抽屉 + 侧栏底部）
+   加载于 redesign.css 之后；颜色继续走语义变量，明暗自适应。 */
+
+/* ── 侧栏：只放会话列表，底部固定操作区 ───────────────────── */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar #side-sessions {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar #side-sessions .section-history {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sidebar #side-sessions #history-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.sidebar-footer {
+  flex: none;
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--separator);
+  background: var(--bg-sidebar);
+}
+.side-new-session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--content);
+  font: 600 13px/1.2 var(--font-ui);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.side-new-session .ico {
+  width: 16px;
+  height: 16px;
+  color: var(--accent-text);
+}
+.side-new-session:hover {
+  background: var(--accent-weak);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--separator));
+}
+.side-new-session:focus-visible,
+.side-cwd-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.side-cwd-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--content-3);
+  font: 500 12px/1.2 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.side-cwd-btn .ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.side-cwd-btn span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-cwd-btn:hover {
+  background: var(--hover);
+  color: var(--content-2);
+}
+.sidebar #conn-bar {
+  flex: none;
+}
+
+/* ── 右侧 Workbench 头部：模式 / 紧凑核心动作 ───────────────── */
+.graph-pane-head {
+  min-height: 42px;
+  gap: 6px;
+}
+.wb-edit-title {
+  display: none;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0;
+}
+.wb-edit-title h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--content);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-edit-title .sheet-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--content-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#graph-pane[data-mode='edit'] .wb-edit-title {
+  display: flex;
+}
+#graph-pane[data-mode='edit'] #graph-pane-title,
+#graph-pane[data-mode='edit'] #graph-legacy-badge,
+#graph-pane[data-mode='edit'] #graph-turn-badge,
+#graph-pane[data-mode='edit'] #graph-turn-picker {
+  display: none;
+}
+#graph-pane[data-mode='run'] .wb-edit-actions {
+  display: none !important;
+}
+.wb-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+  flex: none;
+}
+.wb-mode-btn {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 600 12px/1 var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wb-mode-btn[aria-selected='true'] {
+  background: var(--surface);
+  color: var(--content);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.wb-mode-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.wb-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wb-edit-actions .btn-compact {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.wb-primary-add .ico,
+.wb-templates-btn .ico {
+  width: 14px;
+  height: 14px;
+}
+.wb-templates-btn.is-open,
+.wb-templates-btn[aria-expanded='true'] {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+#graph-pane .graph-pane-actions {
+  gap: 3px;
+}
+#graph-pane .graph-pane-actions .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
+/* ── 非模态菜单（添加 / ⋯） ─────────────────────────────────── */
+.wb-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 85;
+  display: grid;
+  gap: 1px;
+  min-width: 196px;
+  max-width: min(280px, calc(100vw - 24px));
+  padding: 6px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.wb-add-menu {
+  left: 0;
+  right: auto;
+}
+.wb-menu[hidden] {
+  display: none !important;
+}
+.wb-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--content-2);
+  font: 500 13px/1.25 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.wb-menu-item:hover,
+.wb-menu-item:focus-visible {
+  background: var(--hover);
+  color: var(--content);
+  outline: none;
+}
+.wb-menu-item:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+.wb-menu-item[aria-checked='true'] {
+  color: var(--accent-text);
+  background: var(--accent-weak);
+}
+.wb-menu-more {
+  margin-top: 4px;
+  border-top: 1px solid var(--separator);
+  border-radius: 0 0 8px 8px;
+  padding-top: 4px;
+}
+.wb-menu-badge {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--content-3);
+  white-space: nowrap;
+}
+
+/* ── 右栏内容容器：运行画布 / 编辑 / 模板库互斥 ─────────────── */
+.graph-body {
+  position: relative;
+  overflow: hidden;
+}
+.graph-canvas-host[hidden],
+#view-workflows[hidden],
+.wb-library[hidden] {
+  display: none !important;
+}
+
+/* ── 嵌入的 workflow 编辑器（复用全部画布能力） ─────────────── */
+#graph-pane #view-workflows {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sunken);
+}
+#graph-pane #view-workflows .wf-shell {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-window);
+}
+#graph-pane .wf-body {
+  position: relative;
+  min-height: 0;
+}
+#graph-pane .wf-main {
+  min-width: 0;
+  min-height: 0;
+}
+/* 画布 + 检查器抽屉：工具栏在 wf-main 上方，抽屉只覆盖画布区域，不挡工具条。 */
+#graph-pane .wf-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+#graph-pane .wf-stage > .wf-canvas {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#graph-pane .wf-toolbar {
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--bg-window);
+}
+#graph-pane .wf-view-actions.wf-view-primary {
+  margin-left: 0;
+  flex: 1 1 auto;
+  gap: 4px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+#graph-pane .wf-search {
+  flex: 1 1 120px;
+  min-width: 96px;
+  max-width: 220px;
+}
+#graph-pane .wf-search input {
+  height: 28px;
+  font-size: 12px;
+}
+#graph-pane .wf-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+#graph-pane .wf-toolbar .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+#graph-pane .wf-zoom {
+  min-width: 34px;
+  font-size: 12px;
+}
+#graph-pane .wf-advanced-bar {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--separator);
+}
+#graph-pane[data-advanced='false'] .wf-advanced-only {
+  display: none !important;
+}
+#graph-pane[data-advanced='true'] .wf-advanced-only {
+  display: flex !important;
+}
+#graph-pane .wf-advanced-bar .wf-add {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#graph-pane .wf-advanced-bar .wf-add .btn,
+#graph-pane .wf-advanced-bar .btn-compact {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+#graph-pane .wf-grid {
+  font-size: 12px;
+  color: var(--content-2);
+}
+#graph-pane .wf-canvas {
+  background-color: var(--sunken);
+}
+#graph-pane .wf-problems {
+  flex: none;
+}
+#graph-pane .wf-foot {
+  flex: none;
+  min-height: 30px;
+  padding: 3px 10px;
+  border-top: 1px solid var(--separator);
+  background: var(--bg-window);
+}
+#graph-pane .wf-run-state {
+  font-size: 12px;
+}
+
+/* 节点检查器：右栏内抽屉覆盖在画布上，默认收起、按需展开 */
+#graph-pane .wf-inspector {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 94%);
+  max-height: none;
+  height: auto;
+  padding: 0 0 18px;
+  overflow-y: auto;
+  border-left: 1px solid var(--separator-strong);
+  border-top: 0;
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.2);
+  z-index: 10;
+}
+#graph-pane .wf-inspector[hidden],
+#graph-pane .view-workflows.is-inspector-hidden .wf-inspector {
+  display: none !important;
+}
+#graph-pane .wf-inspector .field > span,
+#graph-pane .wf-inspector .wf-hint,
+#graph-pane .wf-inspector .field-note {
+  font-size: 12px;
+}
+#graph-pane .wf-inspector input,
+#graph-pane .wf-inspector select,
+#graph-pane .wf-inspector textarea {
+  font-size: 13px;
+}
+.wf-more-settings {
+  margin-top: 12px;
+  border-top: 1px solid var(--separator);
+  padding-top: 8px;
+}
+.wf-more-settings > summary {
+  cursor: pointer;
+  min-height: 28px;
+  font: 600 13px/1.4 var(--font-ui);
+  color: var(--content-2);
+}
+.wf-more-settings > summary:hover {
+  color: var(--content);
+}
+.wf-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+/* ── 模板库抽屉（右栏内，非模态、不占左侧栏） ─────────────── */
+.wb-library {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-window);
+  border-left: 0;
+}
+.wb-library .section-grow {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.wb-library .section-head {
+  min-height: 42px;
+  padding: 8px 10px 4px 12px;
+  background: var(--bg-window);
+}
+.wb-library .section-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--content);
+}
+.wb-library .section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.wb-library .section-actions .icon-btn {
+  width: 30px;
+  height: 30px;
+  color: var(--content-2);
+}
+.wb-library .section-actions .icon-btn:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.wb-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 10px 6px;
+}
+.wb-library-actions .btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.wb-library .wf-template-filters {
+  padding: 0 10px 6px;
+  margin-bottom: 0;
+}
+.wb-library .wf-template-filters input,
+.wb-library .wf-template-filters select {
+  height: 30px;
+  font-size: 12px;
+}
+.wb-library .wf-templates {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  padding: 4px 6px 12px;
+}
+.wb-library .wf-template {
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+.wb-library .wf-template strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.wb-library .wf-template span {
+  font-size: 12px;
+}
+
+/* ── 空会话右侧入口（极简，不再是一段教学小字） ─────────────── */
+.graph-empty {
+  pointer-events: auto;
+  gap: 14px;
+  padding: 24px 16px;
+}
+.graph-empty-title {
+  font-size: 15px;
+  color: var(--content);
+}
+.graph-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.graph-empty-actions .btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--content);
+  font-size: 13px;
+  font-weight: 600;
+}
+.graph-empty-actions .btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.graph-empty-nl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(380px, 92%);
+}
+.graph-empty-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--content);
+  font: 400 13px/1.2 var(--font-ui);
+}
+.graph-empty-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.graph-empty-nl .btn {
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--content);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.graph-empty-nl .btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ── 左侧低干扰系统消息 / 选中联动（与对话同一时间线） ─────── */
+.thread-system {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.thread-system[hidden] {
+  display: none !important;
+}
+.thread-sys-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--content-2);
+  font: 500 13px/1.4 var(--font-ui);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.thread-sys-item.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--separator));
+  color: var(--warn);
+}
+.thread-sys-item.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--separator));
+}
+.thread-sys-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.thread-sys-link:hover {
+  text-decoration: underline;
+}
+.thread-sys-selection {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--separator));
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.thread-sys-selection:hover {
+  border-color: var(--accent);
+}
+.thread-sys-selection:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.thread-sys-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* ── 自动化总览：列表从左侧栏移入视图内 ─────────────────────── */
+.trg-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.trg-list-pane {
+  flex: none;
+  width: 216px;
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.trg-list-pane .sidebar-section {
+  padding: 0 0 8px;
+}
+.trg-list-pane .section-head {
+  min-height: 44px;
+  padding: 8px 10px 4px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.trg-list-pane .section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--content);
+}
+.trg-list-pane .section-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+.trg-list-pane .trg-list {
+  margin: 0;
+  padding: 0 6px;
+}
+.trg-layout .trg-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ── 窄屏适配 ───────────────────────────────────────────────── */
+@media (max-width: 899px) {
+  .trg-layout {
+    flex-direction: column;
+  }
+  .trg-list-pane {
+    width: auto;
+    max-height: 32vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--separator);
+  }
+  #graph-pane[data-mode='edit'] .wb-edit-title .sheet-sub {
+    display: none;
+  }
+  #graph-pane .wf-search {
+    max-width: none;
+  }
+  .wb-library {
+    position: absolute;
+  }
+}
+
+@media (max-width: 560px) {
+  .graph-pane-head {
+    padding: 4px 6px;
+  }
+  .wb-mode-btn {
+    padding: 0 7px;
+  }
+  .wb-edit-actions .btn-compact,
+  .wb-templates-btn {
+    padding: 0 7px;
+  }
+  .wb-templates-btn span {
+    display: none;
+  }
+  .wb-menu {
+    max-width: calc(100vw - 60px);
+  }
+  .wb-library .wf-filter-row {
+    flex-wrap: wrap;
+  }
+  .graph-empty-nl {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-new-session,
+  .wb-mode-btn,
+  .wb-menu-item {
+    transition: none;
+  }
+}
+
+/* 无边框桌面窗口：右侧工作台头部避开右上角最小化/最大化/关闭按钮。 */
+body.is-app .graph-pane-head {
+  padding-right: 152px;
+}
+body.is-app.is-fullscreen .graph-pane-head {
+  padding-right: 8px;
+}

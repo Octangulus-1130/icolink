@@ -1062,7 +1062,6 @@ async function saveSettings(ctx) {
     // 正在跑的协作同样不动，那是这一次的选择。
     if (!state.run && data.settings.synthesizeByDefault !== previousDefaultSynth) {
       state.synthesize = data.settings.synthesizeByDefault !== false;
-      ui.synthToggle.checked = state.synthesize;
     }
 
     // 界面文案全是渲染时取的，逐块重刷容易漏；语言变了就整页重载，

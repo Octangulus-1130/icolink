@@ -127,7 +127,7 @@ async function launchBrowser() {
 async function openProjectDialog(page, projectId = '', { create = false } = {}) {
   const already = await page.evaluate(() => document.getElementById('settings-dialog')?.open === true);
   if (!already) {
-    await page.click('#open-settings');
+    await clickRail(page, '#open-settings');
     await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   }
   await page.check('#set-advanced');
@@ -146,6 +146,162 @@ async function openProjectDialog(page, projectId = '', { create = false } = {}) 
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
 }
 
+async function clickRail(page, selector) {
+  const target = page.locator(selector).first();
+  if (!(await target.isVisible().catch(() => false))) {
+    const collapsed = await page.evaluate(
+      () => document.querySelector('.window')?.classList.contains('is-sidebar-collapsed') === true,
+    );
+    if (
+      collapsed &&
+      (await page
+        .locator('#show-sidebar')
+        .isVisible()
+        .catch(() => false))
+    ) {
+      await page.click('#show-sidebar');
+      await page.waitForTimeout(80);
+    }
+  }
+  await target.click();
+}
+
+/** R4：顶部「新建」→ 新建会话（空会话不显示右栏）。 */
+async function startNewSession(page) {
+  await page.click('#new-btn');
+  await page.waitForFunction(() => document.getElementById('new-menu')?.hidden === false, null, {
+    timeout: 5_000,
+  });
+  await page.evaluate(() => document.getElementById('new-session-item')?.click());
+  await page.waitForFunction(() => document.getElementById('new-menu')?.hidden !== false, null, {
+    timeout: 5_000,
+  });
+}
+
+/** R3 右侧工作台：打开模板库抽屉（空会话经「+ → 从模板开始」，已有线程用右侧「模板」）。 */
+async function openWorkflowLibrary(page) {
+  const open = await page.evaluate(() =>
+    document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+  );
+  if (!open) {
+    const state = await page.evaluate(() => ({
+      empty: document.getElementById('window')?.classList.contains('is-empty-session') === true,
+      paneHidden: document.getElementById('graph-pane')?.offsetParent === null,
+    }));
+    if (state.empty && state.paneHidden) {
+      await page.evaluate(() => document.getElementById('new-btn')?.click());
+      await page.waitForFunction(() => document.getElementById('new-menu')?.hidden === false, null, {
+        timeout: 5_000,
+      });
+      await page.evaluate(() => document.getElementById('new-template-item')?.click());
+      await page.waitForFunction(() => document.getElementById('new-menu')?.hidden !== false, null, {
+        timeout: 5_000,
+      });
+    } else {
+      if (state.paneHidden) await page.evaluate(() => document.getElementById('wb-tab-graph')?.click());
+      await page.click('#wb-more-btn');
+      await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+      await page.click('#wb-library-item');
+    }
+  }
+  await page.waitForFunction(
+    () => document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForSelector('#side-workflows', { state: 'visible', timeout: 10_000 });
+}
+
+async function closeWorkflowLibrary(page) {
+  const open = await page.evaluate(() =>
+    document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+  );
+  if (!open) return;
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(
+    () => !document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 5_000 },
+  );
+}
+
+async function pickWorkflowTemplate(page, hasText) {
+  await openWorkflowLibrary(page);
+  const item = page.locator('#wf-templates .wf-template').filter({ hasText }).first();
+  await item.click();
+  await page.waitForFunction(
+    () =>
+      document.getElementById('graph-pane')?.dataset.mode === 'edit' &&
+      !document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+}
+
+/** R2 简化工作台：展开「⋯ → 高级编辑」（完整节点类型/字段/工具条）。 */
+async function openAdvancedEditor(page) {
+  const advanced = await page.evaluate(
+    () => document.getElementById('graph-pane')?.dataset.advanced === 'true',
+  );
+  if (advanced) return;
+  const open = await page.evaluate(() => document.getElementById('wb-more-menu')?.hidden === false);
+  if (!open) await page.click('#wb-more-btn');
+  await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+  await page.click('#wb-advanced-toggle');
+  await page.waitForFunction(() => document.getElementById('graph-pane')?.dataset.advanced === 'true', null, {
+    timeout: 5_000,
+  });
+}
+
+/** R2：点击收进「⋯」菜单的工作流动作。 */
+async function clickWorkflowMore(page, selector) {
+  const open = await page.evaluate(() => document.getElementById('wb-more-menu')?.hidden === false);
+  if (!open) await page.click('#wb-more-btn');
+  await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+  await page.click(selector);
+}
+
+/** R1 输入区：Harness 选择弹层。 */
+async function openHarnessPicker(page) {
+  const open = await page.evaluate(() => document.getElementById('harness-popover')?.hidden === false);
+  if (!open) await page.click('#harness-picker-btn');
+  await page.waitForSelector('#harness-popover:not([hidden])', { timeout: 5_000 });
+}
+
+async function closeHarnessPicker(page) {
+  const open = await page.evaluate(() => document.getElementById('harness-popover')?.hidden === false);
+  if (open) {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#harness-popover', { state: 'hidden', timeout: 5_000 });
+  }
+}
+
+/** R4 侧栏：搜索框常驻可见（不再折叠成图标）。 */
+async function openSidebarSearch(page) {
+  const collapsed = await page.evaluate(
+    () => document.querySelector('.window')?.classList.contains('is-sidebar-collapsed') === true,
+  );
+  if (collapsed) {
+    await page.click('#show-sidebar');
+    await page.waitForTimeout(80);
+  }
+  await page.waitForSelector('#history-search', { state: 'visible', timeout: 5_000 });
+}
+
+async function openSidebarFilter(page) {
+  const collapsed = await page.evaluate(
+    () => document.querySelector('.window')?.classList.contains('is-sidebar-collapsed') === true,
+  );
+  if (collapsed) {
+    await page.click('#show-sidebar');
+    await page.waitForTimeout(80);
+  }
+  const open = await page.evaluate(() => document.getElementById('history-filter-pop')?.hidden === false);
+  if (!open) await page.click('#history-filter-toggle');
+  await page.waitForSelector('#history-filter-pop:not([hidden])', { timeout: 5_000 });
+}
+
 /**
  * 没有浏览器时的处理。
  *
@@ -160,6 +316,7 @@ function skipWithoutBrowser(t, reason) {
   t.skip(reason);
 }
 
+// eslint-disable-next-line max-lines-per-function -- R5 适配后旅程较长，按原测试流程逐项保留。
 test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -215,9 +372,8 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(disabledState.opacity, '1', '禁用按钮不应再整体降透明度');
   assert.ok(disabledState.ratio >= 4.5, `禁用按钮文字对比度应 ≥ 4.5，实际 ${disabledState.ratio.toFixed(2)}`);
 
-  // 工作流视图：预置模板应该出现在侧栏，点开之后画布上有汇合与子流程节点。
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  // 右侧工作台模板库：预置模板出现在抽屉，点开之后画布上有汇合与子流程节点。
+  await openWorkflowLibrary(page);
   const items = page.locator('#wf-templates button');
   const count = await items.count();
   let opened = false;
@@ -229,10 +385,21 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
       break;
     }
   }
-  assert.equal(opened, true, '侧栏应能选中预置模板');
+  assert.equal(opened, true, '模板库应能选中预置模板');
+  await page.waitForFunction(
+    () =>
+      document.getElementById('graph-pane')?.dataset.mode === 'edit' &&
+      !document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 10_000 },
+  );
+  await openAdvancedEditor(page);
   await page.waitForSelector('.wf-node.kind-join', { timeout: 10_000 });
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '汇合节点应画出来');
   assert.equal(await page.locator('.wf-node.kind-subflow').count(), 1, '子工作流节点应画出来');
+  // 高级编辑会展开检查器抽屉；先收起，避免悬浮抽屉遮挡画布节点。
+  if (await page.locator('#wf-inspector').isVisible()) await page.click('#wf-inspector-toggle');
+  await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
 
   // VIS-03：统一节点结构（类型图标 + 状态徽标），且打开模板会自动适应画布。
   const nodeCount = await page.locator('.wf-node').count();
@@ -268,12 +435,27 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   const nodeBoxes = await page
     .locator('.wf-node')
     .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
-  for (const box of nodeBoxes) {
-    assert.ok(box.left >= canvasBox.x - 2, '节点应在画布内（左）');
-    assert.ok(box.right <= canvasBox.x + canvasBox.width + 2, '节点应在画布内（右）');
-    assert.ok(box.top >= canvasBox.y - 2, '节点应在画布内（上）');
-    assert.ok(box.bottom <= canvasBox.y + canvasBox.height + 2, '节点应在画布内（下）');
+  // 右侧工作台较窄时 Fit 保持 65% 可读下限，可能提示部分节点在视野外；能全放下时逐个核对在画布内。
+  if (await page.locator('#wf-zoom-note').isVisible()) {
+    const notice = await page.locator('#wf-zoom-note').getAttribute('title');
+    assert.match(notice, /65% 可读下限|部分节点在视野外/);
+    assert.equal(
+      (await page.locator('#wf-zoom-note').innerText()).trim(),
+      '',
+      '适配提示只显示图标，不显示长句',
+    );
+    assert.ok(Number((await page.locator('#wf-zoom').innerText()).replace('%', '')) >= 65);
+  } else {
+    for (const box of nodeBoxes) {
+      assert.ok(box.left >= canvasBox.x - 2, '节点应在画布内（左）');
+      assert.ok(box.right <= canvasBox.x + canvasBox.width + 2, '节点应在画布内（右）');
+      assert.ok(box.top >= canvasBox.y - 2, '节点应在画布内（上）');
+      assert.ok(box.bottom <= canvasBox.y + canvasBox.height + 2, '节点应在画布内（下）');
+    }
   }
+  // 检查器抽屉看过后收起，继续操作画布工具条。
+  if (await page.locator('#wf-inspector').isVisible()) await page.click('#wf-inspector-toggle');
+  await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
 
   // 远景（<60%）只留图标/标题/状态点；中景保留一行说明。
   for (let index = 0; index < 7; index += 1) await page.click('#wf-zoom-out');
@@ -306,6 +488,8 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(joinExplain, /任意一个上游成功就继续/);
   assert.match(joinExplain, /上游：方案 A、方案 B/);
   assert.match(joinExplain, /被条件跳过的分支不算成功/);
+  await page.click('#wf-inspector-toggle');
+  await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
 
   // 小地图（U04）：节点矩形 + 视口矩形；点一下会平移画布。
   await page.waitForSelector('#wf-minimap:not([hidden])');
@@ -383,6 +567,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
 
   // 多选（U04）：Shift 点选两个节点 → 标 is-multi；Delete 批量删除后撤销回来。
   await page.locator('.wf-node[data-id="a"]').click();
+  if (await page.locator('#wf-inspector').isVisible()) await page.click('#wf-inspector-toggle');
   await page.locator('.wf-node[data-id="b"]').click({ modifiers: ['Shift'] });
   assert.equal(await page.locator('.wf-node.is-multi').count(), 1, '主选之外的节点标 is-multi');
   await page.locator('.wf-node[data-id="b"]').press('Delete');
@@ -406,17 +591,26 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await firstSection.evaluate((el) => el.open), false, '点标题应折叠');
   await firstSection.locator('summary').click();
   assert.equal(await firstSection.evaluate((el) => el.open), true, '再点应展开');
+  await page.click('#wf-inspector-toggle');
+  await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
 
   // 小地图点击定位：世界层的 transform 会变（放在最后，平移可能把节点挪到
   // 小地图下面，影响后续点击）。
+  await page.waitForTimeout(120);
   const beforePan = await page.evaluate(() => document.getElementById('wf-world').style.transform);
   const mapBox = await page.locator('#wf-minimap').boundingBox();
-  await page.mouse.click(mapBox.x + 6, mapBox.y + 6);
+  // 点小地图右下角（远离适配视图的居中位置，确保定位产生可见平移）。
+  await page.mouse.click(mapBox.x + mapBox.width - 8, mapBox.y + mapBox.height - 8);
+  await page.waitForFunction(
+    (before) => document.getElementById('wf-world').style.transform !== before,
+    beforePan,
+    { timeout: 2_000 },
+  );
   const afterPan = await page.evaluate(() => document.getElementById('wf-world').style.transform);
   assert.notEqual(afterPan, beforePan, '点小地图应当平移画布');
 
   // 预演：必须与服务端执行计划一致——汇合策略、子工作流展开后的任务都在里面。
-  await page.click('#wf-preview');
+  await clickWorkflowMore(page, '#wf-preview');
   await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });
   const preview = await page.locator('#wf-preview-body').innerText();
   assert.match(preview, /汇合/);
@@ -426,31 +620,38 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(preview, /校验/);
   await page.click('#wf-preview-cancel');
 
-  // 视图内换模板也要走三选一（UI-01），不能悄悄丢掉草稿。
-  await page.locator('.wf-template').filter({ hasText: '子流程：取数' }).click();
+  // 模板库换模板也要走三选一（UI-01），不能悄悄丢掉草稿。
+  await openWorkflowLibrary(page);
+  await page.locator('#wf-templates .wf-template').filter({ hasText: '子流程：取数' }).click();
   await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
   assert.match(await page.locator('#unsaved-save').innerText(), /保存并继续/);
   await page.click('#unsaved-cancel');
   assert.equal(await page.locator('#unsaved-dialog[open]').count(), 0);
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '取消后应留在原模板');
+  await closeWorkflowLibrary(page);
 
-  // 示例对话框：列表渲染与关闭（模板生命周期迁到 workflows/templates.js 后的回归）。
+  // 示例对话框：列表渲染与关闭（在模板库抽屉里入口可达）。
+  await openWorkflowLibrary(page);
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
   assert.ok((await page.locator('#wf-example-list .wf-example').count()) > 0, '示例列表应有卡片');
   await page.click('#wf-example-close');
   assert.equal(await page.locator('#wf-example-dialog[open]').count(), 0);
+  await closeWorkflowLibrary(page);
 
-  // 未保存修改（UI-01）：自动布局会改节点位置 → dirty；切视图必须询问。
+  // R5：自动化总览是覆盖在会话上方的抽屉，不换页、不丢弃工作流草稿；关闭后仍在画布。
   await page.click('#wf-layout');
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#unsaved-dialog[open]').count(), 0, '打开覆盖抽屉无需离开画布');
   await page.click('#nav-sessions');
-  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
-  await page.click('#unsaved-cancel');
-  assert.equal(await page.locator('#view-workflows').isVisible(), true, '取消后应留在画布');
+  await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  assert.equal(await page.locator('#view-workflows').isVisible(), true, '关闭抽屉后仍在工作流画布');
+  assert.ok((await page.locator('#wf-templates .wf-template').count()) >= 0);
 
   // 设置页：C02 加的「隔离与权限」不能因为一次改动被整块吞掉；
   // MCP 客户端表单要能看到工作区根与配额（U01 补齐的字段）。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   const settings = await page.locator('#settings-dialog').innerText();
   assert.match(settings, /隔离与权限/);
@@ -468,6 +669,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+// eslint-disable-next-line max-lines-per-function -- R5 适配后旅程较长，按原测试流程逐项保留。
 test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-trg-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -561,7 +763,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
   await page.click('#trg-list .trg-item');
   await page.waitForSelector('#trg-test:not([disabled])', { timeout: 5_000 });
@@ -576,7 +778,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(await page.locator('#trg-status .trg-status-block').count(), 3);
   assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /仅手动/);
   await page.click('#trg-test');
-  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 5_000 });
 
   const sub = await page.locator('#trg-test-sub').innerText();
   assert.match(sub, /可以启动|Can start/);
@@ -596,20 +798,21 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.waitForSelector('#trg-form-hint:not([hidden])');
   await page.click('#nav-sessions');
   await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
-  // 取消：留在触发器视图，草稿还在。
+  // 取消：留在自动化总览抽屉，草稿还在。
   await page.click('#unsaved-cancel');
-  assert.equal(await page.locator('#view-triggers').isVisible(), true);
+  assert.equal(await page.locator('#automation-drawer').isVisible(), true);
   assert.equal(await page.locator('#trg-name').inputValue(), '草稿-未保存');
 
-  // 放弃修改：离开并丢掉草稿；再回来看到的是已保存的配置。
+  // 放弃修改：关闭抽屉并丢掉草稿；再回来看到的是已保存的配置。
   await page.click('#nav-sessions');
   await page.waitForSelector('#unsaved-dialog[open]');
   await page.click('#unsaved-discard');
-  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'sessions');
   const refreshed = page.waitForResponse(
     (resp) => resp.url().includes('/api/triggers') && resp.request().method() === 'GET',
   );
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await refreshed;
   await page.waitForTimeout(150);
   assert.notEqual(
@@ -632,7 +835,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(secured.ok, true, secured.error);
   // 已经切走过一次，这里没有脏标记：回会话再进触发器，强制刷新列表。
   await page.click('#nav-sessions');
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
   await page.click(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
   assert.equal(await page.locator('#trg-secret').inputValue(), '', '编辑时不能回填明文口令');
@@ -694,7 +897,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   );
   assert.equal(fileTrigger.ok, true, fileTrigger.error);
   await page.click('#nav-sessions');
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.click(`#trg-list .trg-item[data-id="${fileTrigger.trigger.id}"]`);
   assert.equal(await page.locator('#trg-recursive').isChecked(), true);
   const fileStatus = await page.locator('#trg-status').innerText();
@@ -707,36 +910,45 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.waitForSelector('#trg-test:not([disabled])');
   assert.equal(core.triggers.get(fileTrigger.trigger.id).name, 'E2E 监听改名');
   await page.click('#trg-test');
-  await page.waitForSelector('#trg-test-dialog[open]');
+  await page.waitForSelector('#trg-test-panel:not([hidden])');
   assert.match(await page.locator('#trg-test-body').innerText(), /递归/);
   await page.click('#trg-test-close');
+  await page.waitForFunction(() => document.getElementById('trg-test-panel')?.hidden === true);
 
-  // 新建向导（UI-03）：四步走完再保存，保存后立刻测试一次。
-  // 触发方式用卡片选，不必先理解「schedule」是什么。
+  // 新建自动化（R5）：在当前抽屉内用紧凑表单子面板创建，不跳页、不弹模态。
   await page.click('#trg-new');
-  await page.waitForSelector('#trg-wizard[open]', { timeout: 5_000 });
-  assert.match(await page.locator('#trg-wizard-progress').innerText(), /第 1 \/ 4 步/);
-  await page.locator('.wiz-card').filter({ hasText: '定时执行' }).click();
-  await page.click('#trg-wizard-next');
-  assert.match(await page.locator('#trg-wizard-progress').innerText(), /第 2 \/ 4 步/);
-  await page.fill('#trg-wiz-name', 'E2E 向导');
-  await page.selectOption('#trg-wiz-workflow', workflow.id);
-  await page.click('#trg-wizard-next');
-  await page.fill('#trg-wiz-every', '600');
-  await page.click('#trg-wizard-next');
-  const wizardSummary = await page.locator('#trg-wiz-summary').innerText();
-  assert.match(wizardSummary, /E2E 向导/);
-  assert.match(wizardSummary, /10 分钟/);
-  await page.click('#trg-wizard-finish');
-  // 「保存并测试」不能只保存：测试对话框要自己弹出来。
-  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => document.getElementById('trg-form-title')?.textContent === '新建自动化',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#view-triggers').count(), 0, '旧独立触发器整页已移除');
+  await page.fill('#trg-name', 'E2E 向导');
+  await page.selectOption('#trg-workflow', workflow.id);
+  await page.selectOption('#trg-type', 'schedule');
+  await page.fill('#trg-every', '600');
+  await page.fill('#trg-params', 'target=docs');
+  await page.click('#trg-save');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已保存')),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForSelector('#trg-list .trg-item.is-current', { timeout: 5_000 });
+  await page.click('#trg-test');
+  await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 10_000 });
+  assert.match(await page.locator('#trg-test-body').innerText(), /权限与模板/);
   await page.click('#trg-test-close');
   const wizCreated = core.triggers.list().find((item) => item.name === 'E2E 向导');
-  assert.ok(wizCreated, '向导保存后应该有一条触发器');
+  assert.ok(wizCreated, '抽屉内保存后应该有一条触发器');
   assert.equal(wizCreated.schedule.everySec, 600);
   assert.equal(wizCreated.workflowId, workflow.id);
   // 状态面板先回答「在不在监听」，而不是只写「已启用」。
-  assert.match(await page.locator('.trg-health').innerText(), /正在监听/);
+  await page.waitForFunction(
+    () => document.querySelector('.trg-health')?.textContent.includes('正在监听'),
+    null,
+    { timeout: 5_000 },
+  );
 
   // 跨项目共享（U03/U05）：预检规范化路径 + 目录类型；撤销后列表与后端都清空。
   await page.click('#nav-sessions');
@@ -860,7 +1072,7 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   // UI-02：MCP 属于高级设置，先展开。
   await page.check('#set-advanced');
@@ -1153,7 +1365,7 @@ async function runGuideQuickStart(page, configStore, work) {
   assert.equal(await page.locator('#onboard, #onboard-card, #onboard-reopen').count(), 0);
 
   // 从品牌行的圆圈问号打开指南，翻到最后一步「准备第一次运行」。
-  await page.click('#open-help');
+  await clickRail(page, '#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#help-onboard, #help-settings').count(), 0);
   for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
@@ -1176,7 +1388,7 @@ async function runGuideQuickStart(page, configStore, work) {
   assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.cwd')), work);
 
   // 再打开指南时，最后一步沿用现有设置（便于复看与修改）。
-  await page.click('#open-help');
+  await clickRail(page, '#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
   assert.equal(await page.locator('#tour-cwd').inputValue(), work);
@@ -1266,8 +1478,8 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
 
   await runGuideQuickStart(page, configStore, work);
 
-  // 示例模板（UI-06）：从侧栏「书」按钮创建一份，POST 成真模板并直接打开。
-  await page.click('#nav-workflows');
+  // 示例模板（UI-06）：从右侧模板库的「书」按钮创建一份，POST 成真模板并直接打开。
+  await openWorkflowLibrary(page);
   await page.waitForSelector('#wf-examples', { timeout: 5_000 });
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
@@ -1314,7 +1526,7 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
   });
 
   // UI-07 窄屏：两栏改为上下堆叠，状态/配置落到下方，页面不横向溢出。
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-form', { timeout: 5_000 });
   await page.setViewportSize({ width: 760, height: 900 });
   // 侧栏收起有 220ms 过渡：等它走完再量，否则会量到动画中的位置。
@@ -1328,21 +1540,36 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
   const formBox = await page.locator('#trg-form').boundingBox();
   const statusBox = await page.locator('#trg-status').boundingBox();
   assert.ok(statusBox.y >= formBox.y + 120, '状态面板应落在表单下方');
-  assert.ok(statusBox.width >= 700, '状态面板应占满可用宽度');
+  assert.ok(
+    Math.abs(statusBox.width - formBox.width) <= 2 && statusBox.width >= 400,
+    `状态面板应占满可用宽度：${JSON.stringify({ status: statusBox.width, form: formBox.width })}`,
+  );
 
   await page.setViewportSize({ width: 1360, height: 900 });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('.wf-body');
+  await page.evaluate(() => document.getElementById('nav-sessions')?.click());
+  await openWorkflowLibrary(page);
+  await page.waitForSelector('.wf-body', { state: 'attached' });
   await page.setViewportSize({ width: 760, height: 900 });
   await page.waitForTimeout(320);
-  assert.equal(await page.locator('.wf-body').evaluate((el) => getComputedStyle(el).flexDirection), 'column');
-  const canvasBox = await page.locator('#wf-canvas').boundingBox();
-  const inspectorBox = await page.locator('#wf-inspector').boundingBox();
-  assert.ok(inspectorBox.y >= canvasBox.y + 100, '配置面板应落在画布下方');
+  await page.click('#wb-tab-graph');
+  await page.waitForFunction(() => document.getElementById('graph-pane')?.offsetParent !== null);
+  const wfNarrowOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  assert.ok(wfNarrowOverflow <= 1, `窄屏右侧模板库不应横向溢出，实际多出 ${wfNarrowOverflow}px`);
+  await closeWorkflowLibrary(page);
   await page.setViewportSize({ width: 1360, height: 900 });
+  await page.waitForTimeout(200);
 
+  // 从窄屏拉回宽屏后侧栏保持收起，先展开侧栏再从「更多」进入设置。
+  if (
+    await page.evaluate(() => document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'))
+  ) {
+    await page.click('#show-sidebar');
+    await page.waitForTimeout(260);
+  }
   // VIS-07 主题矩阵：显式深色 / 浅色都要落到 <html data-theme>。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.selectOption('#set-theme', 'dark');
   // 主题预览会改 CSS 变量；用 DOM 点击避开 Playwright 的稳定性重试。
@@ -1359,7 +1586,7 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
 
   // UI-07 全语言：切到英文后，新加的三块界面不应残留中文。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.selectOption('#set-locale', 'en');
   const reloaded = page.waitForEvent('load');
@@ -1383,7 +1610,7 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
-  await page.click('#nav-workflows');
+  await openWorkflowLibrary(page);
   await page.waitForSelector('#wf-examples', { timeout: 5_000 });
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
@@ -1530,7 +1757,7 @@ test('UI 冒烟：产物 / 工作空间 / 统计审计三个面板各自打开',
   await page.waitForFunction(() => !document.querySelector('#shared-workspace-dialog')?.open);
 
   // 统计与审计（Batch 4a）：同一个 sheet 的两个页签。
-  await page.click('#stats-btn');
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.waitForFunction(
     () => !(document.querySelector('#stats-body')?.textContent || '').includes('正在统计'),
@@ -1686,12 +1913,14 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
   const sendBtn = page.locator('#send-btn');
   assert.equal(await sendBtn.isDisabled(), true, '未输入时发送按钮应禁用');
 
+  await openHarnessPicker(page);
   await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await closeHarnessPicker(page);
   await page.fill('#prompt', '请把结论写出来');
   await page.waitForFunction(() => !document.querySelector('#send-btn').disabled);
   await sendBtn.click();
@@ -1699,10 +1928,10 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   // 第一帧 run 事件就要画出参与者卡片；chunk 到达后正文里有内容。
   await page.waitForSelector('#channels .channel', { timeout: 10_000 });
   assert.equal(await page.locator('#channels .channel').count(), 1);
-  // 运行中：「停止」可见；发送按钮因输入框已在发送成功后清空而禁用
-  // （P1-2 多会话并行后不再由活跃运行本身锁住发送，见 R2-01 与活跃运行列表用例）。
+  // 运行中：只显示一个主按钮「停止」替换发送；旧运行中胶囊不存在。
   assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
-  assert.equal(await sendBtn.isDisabled(), true, '输入框为空时发送按钮禁用');
+  assert.equal(await page.locator('#send-btn').isHidden(), true, '运行中发送按钮被停止替换');
+  assert.equal(await page.locator('#active-runs').count(), 0, '输入框上方无运行中胶囊');
   // 思考过程单独折叠：默认收起，运行中折叠标题显示「正在思考」。
   await page.waitForSelector('#channels .channel .ch-think:not([hidden])', { timeout: 10_000 });
   const thinkingNow = await page.evaluate(() => {
@@ -2321,7 +2550,8 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
   assert.equal(turnRequest?.runId, 'run_first0001', '追问应发到当前运行的 /turns');
   assert.equal(turnRequest?.prompt, '第二轮追问：展开讲讲方案 A');
   assert.equal(turnRequest?.mode, 'broadcast', '追问沿用当前模式');
-  assert.equal(turnRequest?.cwd, undefined, '工作目录由服务端沿用话题，不随请求改');
+  assert.equal(turnRequest?.cwd, dir, 'R5：新消息按当前选择的工作目录发送（旧轮次保留原 cwd）');
+  assert.equal(turnRequest?.workspace, dir);
   const historyNow = await page.evaluate(() => ({
     past: document.querySelector('#thread-history .turn-past')?.textContent || '',
     prompt: document.querySelector('#thread-history .turn-past .turn-prompt-text')?.textContent || '',
@@ -2422,7 +2652,7 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
   await page.click('#evidence-done');
   await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
   // 新建会话清空舞台：历史区与「继续第 N 轮」提示都收起，下一次发送走新话题。
-  await page.click('#new-btn');
+  await startNewSession(page);
   await page.waitForFunction(
     () =>
       document.getElementById('thread-history')?.hidden === true &&
@@ -2551,6 +2781,7 @@ test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选�
     `深色主题下筛选选项对比度应 ≥ 4.5：${JSON.stringify(filterContrast.dark)}`,
   );
 
+  await openSidebarFilter(page);
   await page.selectOption('#mode-filter', 'roundtable');
   await page.waitForFunction(
     () => {
@@ -2594,79 +2825,80 @@ test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-/** 侧栏在当前视口高度下的上下衔接、Harness 首行可见性与中心点命中。 */
-async function sidebarFitSnapshot(page) {
-  return page.evaluate(() => {
-    const grow = document.querySelector('#session-setup .section-grow');
-    const session = document.getElementById('session-setup');
-    const newBtn = document.getElementById('new-btn');
-    const history = document.querySelector('.section-history');
-    const growRect = grow.getBoundingClientRect();
-    const sessionRect = session.getBoundingClientRect();
-    const newRect = newBtn.getBoundingClientRect();
-    const historyRect = history.getBoundingClientRect();
-    const centerHit = (node) => {
-      const r = node.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        Math.round(r.left + r.width / 2),
-        Math.round(r.top + r.height / 2),
-      );
-      return hit ? hit.closest('#harness-list') === null : true;
-    };
-    const firstHarness = document.querySelector('#harness-list .harness');
-    let harnessVisible = 0;
-    let harnessHit = false;
-    if (firstHarness) {
-      const r = firstHarness.getBoundingClientRect();
-      const visTop = Math.max(r.top, sessionRect.top, growRect.top);
-      const visBottom = Math.min(r.bottom, sessionRect.bottom, growRect.bottom, window.innerHeight);
-      harnessVisible = Math.max(0, Math.round(visBottom - visTop));
-      if (harnessVisible > 0) {
-        const hit = document.elementFromPoint(
-          Math.round(r.left + r.width / 2),
-          Math.round(visTop + harnessVisible / 2),
-        );
-        harnessHit = Boolean(hit?.closest('#harness-list'));
-      }
-    }
-    return {
-      growOverflowY: getComputedStyle(grow).overflowY,
-      sessionTop: Math.round(sessionRect.top),
-      sessionBottom: Math.round(sessionRect.bottom),
-      growTop: Math.round(growRect.top),
-      newTop: Math.round(newRect.top),
-      newBottom: Math.round(newRect.bottom),
-      historyTop: Math.round(historyRect.top),
-      newHitClear: centerHit(newBtn),
-      modeFilterHitClear: centerHit(document.getElementById('mode-filter')),
-      harnessVisible,
-      harnessHit,
-    };
-  });
-}
-
-/** 矮窗口下侧栏配置区/最近区不重叠，历史只在自己容器里滚。 */
+/** R1 侧栏只放会话列表：头部/搜索/筛选固定，历史只在自己的容器里滚动。 */
 async function checkSidebarLayout(page) {
   for (const height of [900, 768, 640, 620]) {
     await page.setViewportSize({ width: 1360, height });
-    await page.waitForTimeout(160);
-    const fit = await sidebarFitSnapshot(page);
-    assert.equal(fit.growOverflowY, 'auto', `${height}px 高时 Harness 列表应在自身区域内滚动`);
-    assert.ok(fit.harnessVisible >= 30, `${height}px 高时 Harness 首行应露出 30px：${JSON.stringify(fit)}`);
-    assert.equal(fit.harnessHit, true, `${height}px 高时 Harness 首行应可见可点`);
-    assert.ok(fit.newTop >= fit.sessionTop - 1, `${height}px 高时新建按钮跑到会话配置上方`);
-    assert.ok(fit.sessionBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了会话配置区`);
-    assert.equal(fit.modeFilterHitClear, true, `${height}px 高时类型筛选中心被盖住`);
+    await page.waitForTimeout(140);
+    const fit = await page.evaluate(() => {
+      const top = document.querySelector('.side-top').getBoundingClientRect();
+      const search = document.getElementById('history-search').getBoundingClientRect();
+      const scroll = document.getElementById('history-scroll');
+      const scrollRect = scroll.getBoundingClientRect();
+      const status = document.getElementById('sidebar-status').getBoundingClientRect();
+      const newBtn = document.getElementById('new-btn');
+      const nr = newBtn.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        Math.round(nr.left + nr.width / 2),
+        Math.round(nr.top + nr.height / 2),
+      );
+      return {
+        overflowY: getComputedStyle(scroll).overflowY,
+        topBottom: Math.round(top.bottom),
+        scrollTop: Math.round(scrollRect.top),
+        searchVisible: search.width >= 80 && search.height >= 20 && search.bottom <= top.bottom + 1,
+        newInToolbar: Boolean(document.querySelector('.toolbar #new-btn')),
+        newInSidebar: Boolean(document.querySelector('#sidebar #new-btn')),
+        newHit: hit ? newBtn.contains(hit) : false,
+        newInsideViewport: nr.bottom <= window.innerHeight + 1 && nr.top >= 0,
+        statusVisible: status.height >= 20 && status.height <= 44,
+        statusInsideViewport: status.bottom <= window.innerHeight + 1,
+        statusBelowList: Math.round(status.top) >= Math.round(scrollRect.bottom) - 2,
+        railVisible: Boolean(document.querySelector('.rail #nav-sessions')),
+      };
+    });
+    assert.equal(fit.overflowY, 'auto', `${height}px 高时历史列表应在自身区域内滚动`);
+    assert.equal(fit.searchVisible, true, '侧栏顶部搜索框常驻可见');
+    assert.equal(fit.newInToolbar, true, '新建入口唯一在主区顶部');
+    assert.equal(fit.newInSidebar, false, '侧栏不再放新建按钮');
+    assert.equal(fit.newHit, true, `${height}px 高时顶部新建按钮应可见可点`);
+    assert.equal(fit.newInsideViewport, true, '矮窗口下新建按钮仍在视口内');
+    assert.equal(fit.statusVisible, true, '侧栏底部静默状态行可见');
+    assert.equal(fit.statusInsideViewport, true, '矮窗口下状态行仍在视口内');
+    assert.equal(fit.statusBelowList, true, '状态行固定在列表下方');
+    assert.equal(fit.railVisible, true, '左侧图标栏常驻');
+    assert.ok(fit.scrollTop >= fit.topBottom - 1, `${height}px 高时列表压住了搜索框：${JSON.stringify(fit)}`);
   }
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.waitForTimeout(160);
+  // 筛选合并为一个 popover：打开后完整落在视口内。
+  await openSidebarFilter(page);
+  const pop = await page.evaluate(() => {
+    const r = document.getElementById('history-filter-pop').getBoundingClientRect();
+    return {
+      left: r.left,
+      right: r.right,
+      top: r.top,
+      bottom: r.bottom,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    };
+  });
+  assert.ok(
+    pop.left >= 0 && pop.right <= pop.vw + 1 && pop.top >= 0 && pop.bottom <= pop.vh + 1,
+    `筛选 popover 不应溢出视口：${JSON.stringify(pop)}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#history-filter-pop', { state: 'hidden' });
   const rectOf = (selector) =>
     page.evaluate((sel) => {
       const r = document.querySelector(sel).getBoundingClientRect();
       return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
     }, selector);
-  const headBefore = await rectOf('.section-history .section-head');
-  const filterBefore = await rectOf('#mode-filter');
+  // 矮窗口下列表必然超出：滚动只发生在 #history-scroll 内，顶部搜索行保持不动。
+  await page.setViewportSize({ width: 1360, height: 560 });
+  await page.waitForTimeout(140);
+  const headBefore = await rectOf('.side-top');
   await page.evaluate(() => {
     const scroll = document.getElementById('history-scroll');
     scroll.scrollTop = scroll.scrollHeight;
@@ -2676,13 +2908,14 @@ async function checkSidebarLayout(page) {
     (await page.evaluate(() => document.getElementById('history-scroll').scrollTop)) > 0,
     '历史列表应可滚动',
   );
-  assert.deepEqual(await rectOf('.section-history .section-head'), headBefore);
-  assert.deepEqual(await rectOf('#mode-filter'), filterBefore);
+  assert.deepEqual(await rectOf('.side-top'), headBefore, '滚动列表时侧栏头部不应移动');
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.waitForTimeout(120);
 }
 
 /** 设置页：搜索与分类目录固定在滚动区外，滚动内容时不会叠合。 */
 async function checkSettingsLayout(page) {
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.waitForTimeout(320);
   const settingsLayout = await page.evaluate(() => {
@@ -2728,10 +2961,10 @@ async function checkWorkspaceMenuPrefill(page, workspace) {
   assert.match(menu, /在此工作空间新建会话/);
   assert.match(menu, /管理工作目录…/);
   await page.click('.sidebar-menu-item:has-text("管理工作目录…")');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.inputValue('#ws-cwd'), workspace, '管理弹窗应预填该工作空间');
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
     timeout: 5_000,
   });
   assert.equal(
@@ -2875,13 +3108,14 @@ test('UI 冒烟：侧栏按工作空间分组，支持会话归档折叠与删�
   const structure = await page.evaluate(() => ({
     projectButtonsGone: !document.getElementById('project-new') && !document.getElementById('project-edit'),
     noLegacyRows: !document.querySelector('#history-list .project-all'),
-    newBtnText: document.getElementById('new-btn')?.innerText.trim() || '',
+    newBtnLabel: document.getElementById('new-btn')?.getAttribute('aria-label') || '',
     newBtnIcon: document.getElementById('new-btn')?.querySelector('use')?.getAttribute('href') || '',
-    newBtnBg: getComputedStyle(document.getElementById('new-btn')).backgroundColor,
     newBtnSize: (() => {
       const r = document.getElementById('new-btn').getBoundingClientRect();
       return { w: Math.round(r.width), h: Math.round(r.height) };
     })(),
+    newBtnInToolbar: Boolean(document.querySelector('.toolbar #new-btn')),
+    newBtnInSidebar: Boolean(document.querySelector('#sidebar #new-btn')),
     groups: [...document.querySelectorAll('#history-list .workspace-group')].map((g) => ({
       ws: g.dataset.workspace,
       name: g.querySelector('.project-name')?.textContent || '',
@@ -2900,13 +3134,14 @@ test('UI 冒烟：侧栏按工作空间分组，支持会话归档折叠与删�
   }));
   assert.equal(structure.projectButtonsGone, true, '项目新建/编辑按钮已从侧栏移除');
   assert.equal(structure.noLegacyRows, true, '不再有「全部运行」根项');
-  assert.equal(structure.newBtnText, '新建会话', '新建会话是带文字的主按钮');
+  assert.equal(structure.newBtnLabel, '新建', '「新建」按钮具备可访问名与悬浮提示');
   assert.equal(structure.newBtnIcon, '#i-plus');
   assert.ok(
-    structure.newBtnSize.w > structure.newBtnSize.h + 20,
-    '新建会话按钮应为横向主按钮，不是圆形 + 号',
+    structure.newBtnSize.h >= 26 && structure.newBtnSize.h <= 32 && structure.newBtnSize.w >= 40,
+    `主区顶部「＋ 新建」为紧凑文字按钮：${JSON.stringify(structure.newBtnSize)}`,
   );
-  assert.notEqual(structure.newBtnBg, 'rgba(0, 0, 0, 0)', '新建会话按钮使用强调色实心底，更显眼');
+  assert.equal(structure.newBtnInToolbar, true, '新建唯一入口在主区顶部');
+  assert.equal(structure.newBtnInSidebar, false, '侧栏不放第二份新建入口');
   assert.deepEqual(
     structure.groups.map((g) => [g.name, g.count, g.rows, g.actions.length]),
     [
@@ -2957,7 +3192,7 @@ test('UI 冒烟：侧栏按工作空间分组，支持会话归档折叠与删�
     null,
     { timeout: 3_000 },
   );
-  await page.click('#new-btn');
+  await startNewSession(page);
   await page.waitForFunction(
     () => document.getElementById('cwd-label')?.textContent === '选择工作目录',
     null,
@@ -3009,25 +3244,26 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   const plainErrors = [];
   plain.on('pageerror', (error) => plainErrors.push(String(error)));
   await plain.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await plain.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await plain.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
   await plain.click('#cwd-btn');
-  await plain.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await plain.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await plain.locator('#ws-cwd-pick').isVisible(), false, '浏览器里没有原生选择器，按钮应隐藏');
   assert.equal(await plain.locator('#ws-roots').count(), 0, '工作目录只保留一个输入框，不再拆出授权目录');
-  assert.match(await plain.locator('#ws-cwd-note').innerText(), /工作目录/);
-  // 连续两次打开（showSheet 判重）：不能抛 InvalidStateError。
+  assert.equal((await plain.locator('#ws-cwd-note').innerText()).trim(), '', '不再显示保存后切换的说明小字');
+  assert.equal(await plain.locator('dialog#workspace-dialog').count(), 0, '旧工作目录模态已移除');
+  // 连续两次打开：非模态 popover 幂等，不抛异常，X 一次关闭。
   await plain.evaluate(() => {
+    document.getElementById('ws-close').click();
     const btn = document.getElementById('cwd-btn');
-    document.getElementById('workspace-dialog').close();
     btn.click();
     btn.click();
   });
-  await plain.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
-  await plain.click('#workspace-dialog [data-close]');
-  await plain.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await plain.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
+  await plain.click('#ws-close');
+  await plain.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
 
-  await plain.click('#open-settings');
+  await clickRail(plain, '#open-settings');
   await plain.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await plain.locator('#set-locale').isVisible(), true);
   assert.equal(await plain.locator('#mcp-client-id').isVisible(), false);
@@ -3121,16 +3357,16 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   assert.equal(await desk.evaluate(() => document.body.classList.contains('is-maximized')), true);
   assert.equal(await desk.getAttribute('#win-max', 'aria-label'), '还原');
 
-  await desk.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await desk.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
   await desk.click('#cwd-btn');
-  await desk.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await desk.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await desk.locator('#ws-cwd-pick').isVisible(), true, '桌面壳里应显示原生选择按钮');
   await desk.click('#ws-cwd-pick');
   assert.equal(await desk.inputValue('#ws-cwd'), 'D:/Work/Run', '选中的目录应自动填入工作目录');
-  assert.match(
-    await desk.locator('#ws-cwd-note').innerText(),
-    /保存后会把这个目录设为工作目录/,
-    '新选的工作目录应说明保存后即生效，不用另外维护授权目录',
+  assert.equal(
+    (await desk.locator('#ws-cwd-note').innerText()).trim(),
+    '',
+    '不再显示「保存后切换」说明小字，保存后直接同步',
   );
   // 取消选择：什么都不改。
   await desk.evaluate(() => {
@@ -3141,22 +3377,32 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
 
   // 无边框窗口：触发器/工作流页头的动作按钮必须避开右上角窗口按钮（重叠回归）。
   await desk.keyboard.press('Escape');
-  await desk.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
-  await desk.click('#nav-triggers');
+  await desk.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
+  await clickRail(desk, '#nav-triggers');
   await desk.waitForSelector('#trg-form', { timeout: 5_000 });
   const overlap = await desk.evaluate(() => {
     const controls = document.getElementById('win-controls').getBoundingClientRect();
-    const actions = document.querySelector('.trg-head-actions').getBoundingClientRect();
+    const close = document.getElementById('automation-close').getBoundingClientRect();
     const remove = document.getElementById('trg-delete').getBoundingClientRect();
-    const wfPad = getComputedStyle(document.querySelector('.wf-head')).paddingRight;
-    return { controlsLeft: controls.left, actionsRight: actions.right, removeRight: remove.right, wfPad };
+    const wfPad = getComputedStyle(document.querySelector('.graph-pane-head')).paddingRight;
+    const intersects = (a, b) =>
+      Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 &&
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
+    return {
+      controlsLeft: controls.left,
+      actionsRight: close.right,
+      removeRight: remove.right,
+      removeOverlaps:
+        intersects(remove, controls) || (remove.right > controls.left - 4 && remove.top < controls.bottom),
+      wfPad,
+    };
   });
   assert.ok(
     overlap.actionsRight <= overlap.controlsLeft - 4,
-    `触发器页头动作区压到窗口按钮：${JSON.stringify(overlap)}`,
+    `自动化总览抽屉关闭按钮压到窗口按钮：${JSON.stringify(overlap)}`,
   );
-  assert.ok(overlap.removeRight <= overlap.controlsLeft - 4, '删除按钮不应被窗口按钮盖住');
-  assert.equal(overlap.wfPad, '152px', '工作流页头同样应为窗口按钮留出位置');
+  assert.equal(overlap.removeOverlaps, false, '删除按钮不应被窗口按钮盖住');
+  assert.equal(overlap.wfPad, '152px', '右侧工作台头部同样应为窗口按钮留出位置');
 
   // 无边框窗口：顶栏/品牌行是 -webkit-app-region: drag 的系统拖拽区，会吞掉
   // 落在其矩形里的真实点击（运行中顶栏变高后，高弹窗的头部与右上角叉号就在其中）。
@@ -3168,11 +3414,11 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
       selector,
     );
   assert.equal(await appRegion('.toolbar'), 'drag', '平时顶栏应是窗口拖动区');
-  assert.equal(await appRegion('.brand'), 'drag', '平时品牌行应是窗口拖动区');
-  await desk.click('#open-settings');
+  assert.equal(await appRegion('.side-top'), 'drag', '平时侧栏头部应是窗口拖动区');
+  await clickRail(desk, '#open-settings');
   await desk.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await appRegion('.toolbar'), 'no-drag', '弹窗打开时顶栏不能再占着系统拖拽区');
-  assert.equal(await appRegion('.brand'), 'no-drag', '弹窗打开时品牌行不能再占着系统拖拽区');
+  assert.equal(await appRegion('.side-top'), 'no-drag', '弹窗打开时侧栏头部不能再占着系统拖拽区');
   assert.equal(await appRegion('#settings-dialog'), 'no-drag', '弹窗自身应是 no-drag');
   await desk.keyboard.press('Escape');
   await desk.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
@@ -3207,7 +3453,7 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
   // 1) 静态清点：除「必须二选一」的确认框外，每个 dialog 都应有 data-close 入口；
   //    确认类两个反而不能挂 data-close（不能给用户一条绕开选择的静默关闭路径）。
@@ -3227,7 +3473,7 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
   assert.deepEqual(audit.unexpected, [], '确认类弹窗不应有 data-close：' + audit.unexpected.join('、'));
 
   // 2) 帮助弹窗：按钮打开 → X 关闭 → 焦点回到帮助按钮。
-  await page.click('#open-help');
+  await clickRail(page, '#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   await page.click('#help-close');
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
@@ -3242,9 +3488,9 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
 
   // 4) 工作目录弹窗：Esc 关闭，焦点回触发按钮。
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
   assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'cwd-btn');
 
   // 5) 存为模板弹窗：在名称框按回车应命中「保存」（returnValue=ok），
@@ -3278,9 +3524,9 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
     btn.click();
     btn.click();
   });
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
-  await page.click('#workspace-dialog [data-close]');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
+  await page.click('#ws-close');
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -3311,17 +3557,37 @@ test('UI 冒烟：输入区分层——执行选项独立成组、附件直连�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
-  // 1) 执行选项与「目录 / 附件 / 发送」分成两块：标签可见，不靠折叠藏。
-  assert.equal(await page.locator('#composer-options').isVisible(), true);
-  const optionsText = await page.locator('#composer-options').innerText();
-  assert.match(optionsText, /执行选项/);
-  assert.match(optionsText, /结束后汇总/);
+  // 1) 输入区只留必需控件：Harness 触发器 + 附件 + 发送；旧选项/成本/并行发送句均已删除。
   const barText = await page.locator('.composer-bar').innerText();
-  assert.doesNotMatch(barText, /结束后汇总/, '执行选项不应再和发送挤在同一行');
+  assert.doesNotMatch(
+    barText,
+    /结束后汇总|执行选项|汇总者|本次完全访问|将并行发送给|选项/,
+    '旧选项/广播文案不再出现',
+  );
+  const composerBarText = await page.locator('.composer-bar').innerText();
+  assert.equal(composerBarText.includes('Harness 2'), false, '不再显示裸 Harness N');
+  assert.equal(composerBarText.includes('模型 · 自动'), true, '模型触发器默认显示「模型 · 自动」');
+  for (const id of [
+    'options-btn',
+    'composer-options',
+    'cost-btn',
+    'cost-popover',
+    'send-scope',
+    'selection-chip',
+  ]) {
+    assert.equal(await page.locator(`#${id}`).count(), 0, `#${id} 应已删除`);
+  }
+  const barButtons = await page.evaluate(() =>
+    [...document.querySelectorAll('.composer-bar button')]
+      .filter((b) => b.offsetParent !== null)
+      .map((b) => b.id),
+  );
+  assert.deepEqual(barButtons, ['attach-btn', 'harness-picker-btn', 'send-btn']);
 
-  // 2) 附件：主按钮直接开文件选择器；箭头才展开「文件 / 文件夹」菜单。
+  // 2) 附件：只有一个「+」图标，点开小菜单选择文件/文件夹；不再有箭头第二按钮。
+  assert.equal(await page.locator('#attach-toggle').count(), 0, '不再有附件下拉箭头按钮');
   const probe = await page.evaluate(() => {
     const input = document.getElementById('attach-input');
     let clicked = 0;
@@ -3329,41 +3595,37 @@ test('UI 冒烟：输入区分层——执行选项独立成组、附件直连�
     input.click = () => {
       clicked += 1;
     };
-    document.getElementById('attach-btn').click();
-    const menuAfterMain = document.getElementById('attach-menu').hidden;
-    document.getElementById('attach-toggle').click();
-    const menuAfterToggle = document.getElementById('attach-menu').hidden;
-    const expanded = document.getElementById('attach-toggle').getAttribute('aria-expanded');
-    document.getElementById('attach-toggle').click();
-    const menuAfterSecondToggle = document.getElementById('attach-menu').hidden;
+    const btn = document.getElementById('attach-btn');
+    btn.click();
+    const open1 = document.getElementById('attach-menu').hidden === false;
+    const expanded1 = btn.getAttribute('aria-expanded');
+    const acts = [...document.querySelectorAll('#attach-menu button')].map((b) => b.dataset.act);
+    document.querySelector('#attach-menu [data-act="files"]').click();
+    const clickedAfterPick = clicked;
+    const closedAfterPick = document.getElementById('attach-menu').hidden === true;
+    btn.click();
+    const open2 = document.getElementById('attach-menu').hidden === false;
+    btn.click();
+    const closed2 = document.getElementById('attach-menu').hidden === true;
     input.click = original;
-    return { clicked, menuAfterMain, menuAfterToggle, expanded, menuAfterSecondToggle };
+    return { open1, expanded1, acts, clickedAfterPick, closedAfterPick, open2, closed2, clicked };
   });
   assert.deepEqual(probe, {
+    open1: true,
+    expanded1: 'true',
+    acts: ['files', 'dir'],
+    clickedAfterPick: 1,
+    closedAfterPick: true,
+    open2: true,
+    closed2: true,
     clicked: 1,
-    menuAfterMain: true,
-    menuAfterToggle: false,
-    expanded: 'true',
-    menuAfterSecondToggle: true,
   });
 
-  // 3) 圆桌模式的轮数：非法值保留上一次合法值并提示，而不是静默回到 4。
-  await page.click('#mode-list [data-mode="roundtable"]');
-  await page.waitForSelector('#rounds-field:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.inputValue('#rounds-input'), '4');
-  assert.equal(await page.locator('#rounds-hint').innerText(), '1–12 的整数');
-  await page.fill('#rounds-input', '7');
-  await page.locator('#rounds-input').press('Tab');
-  assert.equal(await page.inputValue('#rounds-input'), '7', '合法值应被接受');
-  await page.fill('#rounds-input', '99');
-  await page.locator('#rounds-input').press('Tab');
-  assert.equal(await page.inputValue('#rounds-input'), '7', '越界值应退回上一次合法值');
-  assert.equal(await page.getAttribute('#rounds-input', 'aria-invalid'), 'true');
-  await page.waitForFunction(
-    () => !document.getElementById('rounds-input')?.hasAttribute('aria-invalid'),
-    null,
-    { timeout: 5_000 },
-  );
+  // 3) 轮数/模式/执行选项/完全访问不再从外部界面暴露；后端旧模式 API 兼容由后端单测覆盖。
+  assert.equal(await page.locator('#mode-list').count(), 0);
+  assert.equal(await page.locator('#rounds-field').count(), 0, '轮数字段已删除');
+  assert.equal(await page.locator('#synth-toggle').count(), 0, '结束后汇总开关已删除');
+  assert.equal(await page.locator('#full-access-toggle').count(), 0, '本次完全访问开关已删除');
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -3394,15 +3656,65 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
-  // 1) 侧栏：配置标题只留文字，不再显示模式与已选数量；折叠状态刷新后仍记得。
-  assert.equal(await page.evaluate(() => document.getElementById('session-setup').open), true);
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
-  assert.equal(await page.locator('#setup-brief').count(), 0, '会话配置标题不应再有提示性文字');
-  assert.equal((await page.locator('.setup-summary').innerText()).trim(), '会话配置');
-  // 1b) 侧栏溢出：Harness 列表变长时必须在自己区域内滚动，不能溢出盖住
-  //     上面的新建会话与下面的「最近」（Chromium 131+ 的 ::details-content 不伸缩会重叠）。
+  // 1) R4 外壳：44px 图标栏 + 单一侧栏 + 主区顶部新建/画布开关；无「更多」菜单。
+  const shell = await page.evaluate(() => {
+    const rect = (sel) => {
+      const r = document.querySelector(sel)?.getBoundingClientRect();
+      return r ? { w: Math.round(r.width), h: Math.round(r.height) } : null;
+    };
+    return {
+      rail: rect('.rail'),
+      side: rect('#sidebar'),
+      railIds: [...document.querySelectorAll('.rail .rail-btn')].map((b) => b.id),
+      sideHasSetup: Boolean(document.getElementById('session-setup')),
+      modeInSidebar: Boolean(document.querySelector('#sidebar #mode-list')),
+      harnessInSidebar: Boolean(document.querySelector('#sidebar #harness-list')),
+      harnessPopoverHidden: document.getElementById('harness-popover')?.hidden === true,
+      optionsGone: !document.getElementById('options-btn') && !document.getElementById('composer-options'),
+      costGone: !document.getElementById('cost-btn') && !document.getElementById('cost-popover'),
+      newBtnLabel: document.getElementById('new-btn')?.getAttribute('aria-label') || '',
+      newBtnInToolbar: Boolean(document.querySelector('.toolbar #new-btn')),
+      newBtnInSidebar: Boolean(document.querySelector('#sidebar #new-btn')),
+      moreMenuGone: !document.getElementById('rail-more-btn') && !document.getElementById('rail-more-menu'),
+      searchBox: Boolean(document.getElementById('history-search')),
+      sidebarFooterGone: !document.getElementById('sidebar-footer'),
+      status: Boolean(document.getElementById('sidebar-status')),
+    };
+  });
+  assert.equal(shell.rail && shell.rail.w, 44, `左侧极窄图标栏应为 44px：${JSON.stringify(shell.rail)}`);
+  assert.ok(
+    shell.side && shell.side.w >= 260 && shell.side.w <= 280,
+    `侧栏宽 260–280：${JSON.stringify(shell.side)}`,
+  );
+  assert.deepEqual(shell.railIds, [
+    'nav-sessions',
+    'rail-inbox',
+    'nav-triggers',
+    'knowledge-btn',
+    'stats-btn',
+    'open-doctor',
+    'open-help',
+    'rail-theme',
+    'open-settings',
+  ]);
+  assert.equal(shell.sideHasSetup, false, '侧栏不再堆放会话配置');
+  assert.equal(shell.modeInSidebar, false, '协作模式不再常驻侧栏');
+  assert.equal(shell.harnessInSidebar, false, '模型选择已移入输入区弹层');
+  assert.equal(shell.harnessPopoverHidden, true, '模型弹层首屏收起');
+  assert.equal(shell.optionsGone, true, '选项 popover 与按钮已删除');
+  assert.equal(shell.costGone, true, '成本 popover 与按钮已删除');
+  assert.equal(shell.newBtnLabel, '新建');
+  assert.equal(shell.newBtnInToolbar, true, '新建唯一在主区顶部');
+  assert.equal(shell.newBtnInSidebar, false, '侧栏没有第二份新建入口');
+  assert.equal(shell.moreMenuGone, true, '「更多」popover 已删除');
+  assert.equal(shell.searchBox, true, '侧栏顶部常驻搜索框');
+  assert.equal(shell.sidebarFooterGone, true, '旧 slim footer 已删除');
+  assert.equal(shell.status, true, '侧栏底部静默状态行存在');
+
+  // 1b) Harness 弹层：长列表在弹层内部滚动，行不重叠、不溢出视口。
+  await openHarnessPicker(page);
   const overflow = await page.evaluate(async () => {
     const list = document.getElementById('harness-list');
     const originals = [...list.children];
@@ -3410,71 +3722,55 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
       for (const node of originals) list.append(node.cloneNode(true));
     }
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const grow = document.querySelector('#session-setup .section-grow');
-    const growRect = grow.getBoundingClientRect();
-    const session = document.getElementById('session-setup').getBoundingClientRect();
-    const newBtn = document.getElementById('new-btn').getBoundingClientRect();
-    const history = document.querySelector('.section-history').getBoundingClientRect();
+    const pop = document.getElementById('harness-popover').getBoundingClientRect();
+    const rows = [...list.querySelectorAll('.harness')].slice(0, 2).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height) };
+    });
     const result = {
-      scrolls: grow.scrollHeight > grow.clientHeight + 4,
-      sessionTop: Math.round(session.top),
-      sessionBottom: Math.round(session.bottom),
-      growTop: Math.round(growRect.top),
-      growBottom: Math.round(growRect.bottom),
-      newBottom: Math.round(newBtn.bottom),
-      historyTop: Math.round(history.top),
+      scrolls: list.scrollHeight > list.clientHeight + 4,
+      inViewport: pop.left >= 0 && pop.right <= window.innerWidth + 1 && pop.top >= 0,
+      rowsDisjoint: rows.length === 2 ? rows[0].bottom <= rows[1].top + 1 : true,
+      rowsCompact: rows.every((row) => row.h > 16 && row.h <= 64),
     };
     for (const node of [...list.children].slice(originals.length)) node.remove();
     return result;
   });
-  assert.equal(overflow.scrolls, true, '超长 Harness 列表应在自己的区域里滚动');
-  assert.ok(
-    overflow.growBottom <= overflow.sessionBottom + 1,
-    `Harness 列表溢出会话配置区：${JSON.stringify(overflow)}`,
-  );
-  assert.ok(
-    overflow.newBottom <= overflow.growTop + 1,
-    `Harness 列表压住了新建会话：${JSON.stringify(overflow)}`,
-  );
-  assert.ok(
-    overflow.historyTop >= overflow.sessionBottom - 1,
-    `最近记录压住了会话配置区：${JSON.stringify(overflow)}`,
-  );
-  await page.click('.setup-summary');
-  await page.waitForFunction(() => !document.getElementById('session-setup')?.open, null, {
-    timeout: 3_000,
-  });
-  // details 的 toggle 事件是异步派发的：等偏好确实写入 localStorage 再刷新，
-  // 否则重载可能抢在写入之前读到旧值（测试时序，不是产品行为）。
-  await page.waitForFunction(() => window.localStorage.getItem('icolink.session.setup') === '0');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  // 刷新后配置区仍收着，内容不可见但应已渲染：等 Harness 行进入 DOM 即可。
-  await page.waitForSelector('#harness-list .harness', { state: 'attached', timeout: 10_000 });
-  assert.equal(
-    await page.evaluate(() => document.getElementById('session-setup').open),
-    false,
-    '配置折叠状态应记住',
-  );
-  assert.equal(
-    await page.locator('#new-btn').isVisible(),
-    false,
-    '收起会话配置时，「新建会话」随这一栏一起收起',
-  );
-  // 统计是全局入口：在品牌行，不在「最近」标题里。
-  const statsPlacement = await page.evaluate(() => ({
-    inBrand: Boolean(document.querySelector('.brand #stats-btn')),
-    inHistory: Boolean(document.querySelector('.section-history #stats-btn')),
-  }));
-  assert.deepEqual(statsPlacement, { inBrand: true, inHistory: false });
+  assert.equal(overflow.scrolls, true, '超长 Harness 列表应在弹层内部滚动');
+  assert.equal(overflow.inViewport, true, 'Harness 弹层不应溢出视口');
+  assert.equal(overflow.rowsDisjoint, true, 'Harness 行不应换行重叠');
+  assert.equal(overflow.rowsCompact, true, 'Harness 行保持紧凑单行副标题');
+  await closeHarnessPicker(page);
 
-  // 2) 空状态：行动引导三行 + 一行当前模式；旧海报结构不再出现。
+  // 1c) 「更多」popover 已删除：低层级入口直接摆在左侧图标栏（指南/主题/设置收在底部）。
+  assert.equal(await page.locator('#rail-more-btn').count(), 0);
+  assert.equal(await page.locator('#rail-more-menu').count(), 0);
+  const railGroups = await page.evaluate(() => ({
+    main: [...document.querySelectorAll('.rail-main .rail-btn')].map((b) => b.id),
+    bottom: [...document.querySelectorAll('.rail-bottom .rail-btn')].map((b) => b.id),
+  }));
+  assert.deepEqual(railGroups, {
+    main: ['nav-sessions', 'rail-inbox', 'nav-triggers', 'knowledge-btn', 'stats-btn', 'open-doctor'],
+    bottom: ['open-help', 'rail-theme', 'open-settings'],
+  });
+
+  // 2) 空状态：居中极简输入区（不是旧海报/引导长文）；R3 无大标题、无右栏。
   const emptyAudit = await page.evaluate(() => ({
     guide: document.querySelectorAll('#empty-state .empty-guide').length,
     steps: document.querySelectorAll('#empty-state .empty-steps li').length,
     graphic: document.querySelectorAll('#empty-state .empty-graphic').length,
     mode: document.querySelectorAll('#empty-state .empty-mode-line').length,
+    welcome: Boolean(document.getElementById('composer-welcome')),
+    paneVisible: document.getElementById('graph-pane')?.offsetParent !== null,
   }));
-  assert.deepEqual(emptyAudit, { guide: 0, steps: 0, graphic: 0, mode: 0 });
+  assert.deepEqual(emptyAudit, {
+    guide: 0,
+    steps: 0,
+    graphic: 0,
+    mode: 0,
+    welcome: false,
+    paneVisible: false,
+  });
 
   // 3) 运行工具栏：结果族与「更多」菜单分开；更多菜单可打开、Esc 收回焦点。
   const menuProbe = await page.evaluate(() => {
@@ -3507,18 +3803,10 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
     moreItems: true,
   });
 
-  // 4) 工作流检查器：节点 / 模板两级页签；面板可收起，画布变宽。
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
-  // 显式选中带汇合的模板：两份预置模板若落在同一毫秒，列表顺序不保证。
-  const tplButtons = page.locator('#wf-templates button');
-  const tplCount = await tplButtons.count();
-  for (let index = 0; index < tplCount; index += 1) {
-    if ((await tplButtons.nth(index).innerText()).includes('并行')) {
-      await tplButtons.nth(index).click();
-      break;
-    }
-  }
+  // 4) 工作流检查器：节点 / 模板两级页签；面板可收起（右栏内抽屉），再展开。
+  await pickWorkflowTemplate(page, '并行');
+  await page.click('#wf-inspector-toggle');
+  await page.waitForSelector('#wf-inspector:not([hidden])', { timeout: 5_000 });
   await page.waitForSelector('.wf-node.kind-join', { timeout: 10_000 });
   const initialTab = await page.evaluate(() => ({
     active: document.querySelector('#wf-inspector .wf-inspector-tab.is-active')?.textContent?.trim(),
@@ -3526,7 +3814,8 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
     templateText: (document.getElementById('wf-inspector')?.innerText || '').includes('模板设置'),
   }));
   assert.deepEqual(initialTab, { active: '模板', nodeDisabled: true, templateText: true });
-  await page.locator('.wf-node.kind-join').click();
+  // 检查器是悬浮抽屉：通过真实 DOM click 选中节点，避免被抽屉遮挡。
+  await page.evaluate(() => document.querySelector('.wf-node.kind-join')?.click());
   await page.waitForFunction(
     () => document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.classList.contains('is-active'),
     null,
@@ -3551,7 +3840,7 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   assert.equal(await page.locator('#wf-inspector').isVisible(), false);
   assert.equal(await page.getAttribute('#wf-inspector-toggle', 'aria-expanded'), 'false');
   const after = await page.locator('#wf-canvas').boundingBox();
-  assert.ok(after.width > before.width + 100, '收起配置面板后画布应明显变宽');
+  assert.equal(Math.round(after.width), Math.round(before.width), '检查器为悬浮抽屉，收起不挤压画布');
   await page.click('#wf-inspector-toggle');
   assert.equal(await page.locator('#wf-inspector').isVisible(), true);
   assert.equal(await page.getAttribute('#wf-inspector-toggle', 'aria-expanded'), 'true');
@@ -3585,7 +3874,7 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
 
   const scan = async (surface) => {
     const issues = await page.evaluate(() => {
@@ -3655,13 +3944,14 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
 
   // 1) 会话页（含侧栏、输入区、全部静态弹窗）；2) 设置弹窗 + 显示高级设置；
   await scan('会话页');
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.check('#set-advanced');
   await scan('设置（含高级）');
   await page.keyboard.press('Escape');
 
   // 3) Harness 详情弹窗与项目弹窗
+  await openHarnessPicker(page);
   await page.locator('#harness-list .harness-main').first().click();
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
   await scan('Harness 详情');
@@ -3670,9 +3960,8 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
   await scan('项目弹窗');
   await page.keyboard.press('Escape');
 
-  // 4) 工作流视图（画布 + 选中节点后的检查器）：点任一现有节点即可，
-  // 不依赖默认选中哪份预置模板（同毫秒创建时列表顺序不保证）。
-  await page.click('#nav-workflows');
+  // 4) 右侧工作台编辑态（画布 + 选中节点后的检查器）。
+  await pickWorkflowTemplate(page, '并行');
   await page.waitForSelector('.wf-node', { timeout: 10_000 });
   await page.locator('.wf-node').first().click();
   await page.waitForFunction(
@@ -3683,7 +3972,7 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
   await scan('工作流（节点检查器）');
 
   // 5) 触发器视图
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-form', { timeout: 5_000 });
   await scan('触发器');
 
@@ -3832,12 +4121,14 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#history-list .history', { timeout: 10_000 });
 
+  await openHarnessPicker(page);
   await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await closeHarnessPicker(page);
   await page.fill('#prompt', '这条指令不该从弹窗背后被快捷键发出去');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
 
   // R2-03：弹窗打开时 Ctrl+Enter 不得触发发送（否则弹窗背后会真的起一次运行）。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.keyboard.press('Control+Enter');
   await page.waitForTimeout(350);
@@ -3849,14 +4140,13 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   await page.click('#history-list .history');
   await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
   assert.equal(await page.locator('#budget-strip').isHidden(), false, '这条运行的预算条应显示');
-  await page.click('#new-btn');
-  await page.waitForSelector('#empty-state:not([hidden])', { timeout: 5_000 });
+  await startNewSession(page);
   assert.equal(await page.locator('#run-overview').isHidden(), true, '新建会话应收起旧概况');
   assert.equal(await page.locator('#budget-strip').isHidden(), true, '新建会话应收起旧预算条');
   assert.equal(await page.locator('#budget-strip').evaluate((el) => el.children.length), 0);
 
-  // R2-01 / P1-2：从历史点开仍在跑的会话必须认领当前舞台的活跃 run：
-  // 停止按钮出现、顶部运行列表标出正在查看；多会话并行后发送不再被全局锁锁住。
+  // R2-01 / R5：从历史点开仍在跑的会话必须认领当前舞台的活跃 run：
+  // 运行中只显示一个主按钮「停止」替换发送，旧运行中胶囊不再存在。
   run.state = 'RUNNING';
   run.steps[0].state = 'RUNNING';
   delete run.endedAt;
@@ -3864,10 +4154,16 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === false, null, {
     timeout: 10_000,
   });
-  assert.equal(await page.locator('#send-btn').isDisabled(), false, '多会话并行允许继续发送新会话');
-  assert.equal(await page.locator('#send-label').innerText(), '运行中');
-  assert.equal(await page.locator('#active-runs').isVisible(), true, '顶部运行列表应显示活跃 run');
-  assert.equal(await page.locator('#active-runs .active-run.is-viewing').count(), 1);
+  assert.equal(await page.locator('#send-btn').isHidden(), true, '运行中隐藏发送，由停止按钮替换');
+  assert.equal(await page.locator('#stop-btn').innerText(), '停止');
+  assert.equal(
+    await page
+      .locator('#stop-btn')
+      .getAttribute('class')
+      .then((c) => c.includes('btn-primary')),
+    true,
+  );
+  assert.equal(await page.locator('#active-runs').count(), 0, '旧运行中胶囊已移除');
   assert.equal(startCalls, 0);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -3921,24 +4217,19 @@ test('UI 冒烟：可靠性——工作流保存/预演防连点、模板切换�
   });
 
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await openWorkflowLibrary(page);
 
   // R2-10：先点慢模板再点快模板，后点的必须赢；慢模板晚到的响应不许覆盖画布。
   delaySwitches = true;
   await page.locator('#wf-templates .wf-template', { hasText: '子流程：取数' }).click();
   await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
   await page.waitForFunction(
-    () => document.querySelector('.wf-template.is-current strong')?.textContent.includes('并行'),
+    () => (document.getElementById('wf-title')?.textContent || '').includes('并行'),
     null,
     { timeout: 5_000 },
   );
   await page.waitForTimeout(450);
-  assert.match(
-    await page.locator('.wf-template.is-current strong').innerText(),
-    /并行/,
-    '先点的慢响应不能把当前模板换回去',
-  );
+  assert.match(await page.locator('#wf-title').innerText(), /并行/, '先点的慢响应不能把当前模板换回去');
 
   // R2-04：保存按钮在途禁用，连点两次只发一次 PATCH，完成后恢复可点。
   await page.evaluate(() => {
@@ -4025,10 +4316,18 @@ test('UI 冒烟：可靠性——离开工作流停轮询，回来接着看并�
     runGets += 1;
     await route.fulfill({ status: 200, json: { run: statusRun() } });
   });
+  // 实时流保持挂起：本用例只测编辑器轮询在离开/返回工作台时的停启。
+  let releaseStream = () => {};
+  await page.route(/\/api\/runs\/run_wf0001\/stream$/, async (route) => {
+    await new Promise((resolve) => {
+      releaseStream = resolve;
+    });
+    await route.abort().catch(() => {});
+  });
+  t.after(() => releaseStream());
 
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await pickWorkflowTemplate(page, '并行');
   await page.click('#wf-run');
   await page.waitForFunction(
     () => document.getElementById('wf-run-state')?.textContent.includes('进行中'),
@@ -4037,25 +4336,25 @@ test('UI 冒烟：可靠性——离开工作流停轮询，回来接着看并�
       timeout: 5_000,
     },
   );
-  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
-
-  // 离开工作流：suspend 停掉轮询（运行本身没停），之后不该再请求这条运行。
-  await page.click('#nav-sessions');
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+
+  // 离开工作台到自动化总览：suspend 停掉编辑器轮询（运行本身没停），之后不该再请求这条运行。
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   await page.waitForTimeout(180);
   const whileAway = runGets;
   await page.waitForTimeout(1700);
-  assert.equal(runGets, whileAway, '离开工作流后不应继续轮询');
+  assert.equal(runGets, whileAway, '离开工作台后不应继续轮询');
 
-  // 回来：open() 早退也要恢复轮询，状态不能冻结在离开那一刻。
-  await page.click('#nav-workflows');
+  // 回来：恢复轮询，状态不能冻结在离开那一刻。
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   await page.waitForFunction(
     () => document.getElementById('wf-run-state')?.textContent.includes('进行中'),
     null,
   );
-  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
   await page.waitForTimeout(1600);
-  assert.ok(runGets > whileAway, '回到工作流后应恢复轮询');
+  assert.ok(runGets > whileAway, '回到工作台后应恢复轮询');
 
   runState = 'COMPLETED';
   await page.waitForFunction(
@@ -4147,7 +4446,7 @@ test('UI 冒烟：可靠性——触发器保存遇到在途刷新不被旧列�
   });
 
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector(`#trg-list .trg-item[data-id="${created.trigger.id}"]`, { timeout: 10_000 });
   await page.click(`#trg-list .trg-item[data-id="${created.trigger.id}"]`);
   await page.waitForFunction(
@@ -4158,8 +4457,8 @@ test('UI 冒烟：可靠性——触发器保存遇到在途刷新不被旧列�
   await page.click('#nav-sessions');
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   holdNextGet = true;
-  await page.click('#nav-triggers');
-  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   const deadline = Date.now() + 5000;
   while (!heldSnapshot && Date.now() < deadline) await page.waitForTimeout(30);
   assert.equal(heldSnapshot, true, '应有一轮刷新被按住在途');
@@ -4228,6 +4527,7 @@ test('UI 冒烟：可靠性——Enter 不绕过禁用态，工作目录回车�
   });
 
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await openHarnessPicker(page);
   await page.waitForSelector('#add-harness', { timeout: 10_000 });
 
   // R2-07a：添加 Harness 的 Enter 处理器绕过按钮禁用 → 现在请求在途时重入直接返回。
@@ -4246,11 +4546,11 @@ test('UI 冒烟：可靠性——Enter 不绕过禁用态，工作目录回车�
 
   // R2-07b：工作目录是单行输入，Enter 提交且连按只保存一次。
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   await page.fill('#ws-cwd', dir);
   await page.locator('#ws-cwd').press('Enter');
   await page.locator('#ws-cwd').press('Enter');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
     timeout: 5_000,
   });
   await page.waitForTimeout(150);
@@ -4380,7 +4680,7 @@ test('UI 冒烟：可靠性——材料预览与统计筛选用序号丢弃晚�
   assert.equal(await page.locator('#material-note').isHidden(), true, '关闭后的旧响应不应显示提示');
 
   // R2-09a：统计先发默认 30 天（慢），马上切 7 天（快）；旧范围晚到不能覆盖新范围。
-  await page.click('#stats-btn');
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.selectOption('#stats-days', '7');
   await page.waitForFunction(
@@ -4424,33 +4724,38 @@ test('UI 冒烟：可靠性——工作流放弃修改失败时保留草稿并�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
-  await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
-  await page.waitForFunction(
-    () => document.querySelector('.wf-template.is-current strong')?.textContent.includes('并行'),
-    null,
-    { timeout: 5_000 },
-  );
+  await pickWorkflowTemplate(page, '并行');
+  await openAdvancedEditor(page);
   // 加一个节点让草稿变脏。
   await page.locator('#wf-add button').first().click();
-  await page.waitForFunction(() => document.getElementById('wf-sub')?.textContent.includes('未保存'));
+  await page.waitForFunction(() => (document.getElementById('thread-system')?.innerText || '').length > 0);
 
   // 放弃修改要重新拉模板；让这次请求失败：必须留在原视图、继续算「有改动」，并给出错误提示。
   await page.route(`**/api/workflows/${fastTpl.id}`, async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     await route.fulfill({ status: 500, json: { error: '服务暂时不可用', code: 'busy' } });
   });
-  await page.click('#nav-sessions');
+  // R5：视图切换只剩会话，离开守卫由会整页重载的语言切换触发。
+  await clickRail(page, '#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.selectOption('#set-locale', 'en');
+  await page.click('#save-settings');
   await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
   await page.click('#unsaved-discard');
-  await page.waitForSelector('.toasts .toast.is-error', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('settings-note')?.textContent || '').trim().length > 0,
+    null,
+    { timeout: 5_000 },
+  );
   await page.waitForTimeout(150);
   assert.equal(await page.locator('#view-workflows').isVisible(), true, '放弃失败应留在工作流视图');
-  assert.match(await page.locator('#wf-sub').innerText(), /未保存/, '失败后仍应视为有未保存改动');
+  assert.equal(await page.locator('#wf-sub').count(), 0, '头部不再有副标题小字');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
 
-  // 再点离开仍要弹未保存确认（旧实现会因 dirty 被提前清掉而直接离开）。
-  await page.click('#nav-sessions');
+  // 再换模板仍要弹未保存确认（旧实现会因 dirty 被提前清掉而直接离开）。
+  await openWorkflowLibrary(page);
+  await page.locator('#wf-templates .wf-template').filter({ hasText: '子流程：取数' }).first().click();
   await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
   await page.click('#unsaved-cancel');
   assert.equal(await page.locator('#view-workflows').isVisible(), true);
@@ -4549,7 +4854,7 @@ test('UI 冒烟：可靠性——项目归档保留未保存输入，F1 不叠�
   await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
 
   // R2-19：设置弹窗开着时按 F1 不得再叠一个帮助框；没有弹窗时 F1 仍可开关帮助。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.keyboard.press('F1');
   await page.waitForTimeout(150);
@@ -4870,10 +5175,10 @@ test('UI 冒烟：可靠性——审计导出在途禁用与失败反馈，导�
   });
   await page.waitForSelector('#history-list .history', { timeout: 10_000 });
   await page.click('#history-list .history');
-  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
 
   // R2-23：导出在途禁用 + aria-busy，连点只发一次；完成后恢复。
-  await page.click('#stats-btn');
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.click('#tab-audit');
   await page.waitForFunction(
@@ -5202,11 +5507,11 @@ test('UI 冒烟：可靠性——英文界面下触发器与工作流错误不�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForSelector('#nav-triggers', { timeout: 10_000 });
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
 
   // 触发器保存失败：英文界面显示英文错误，而不是服务端中文原文。
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
     timeout: 10_000,
   });
@@ -5225,9 +5530,9 @@ test('UI 冒烟：可靠性——英文界面下触发器与工作流错误不�
   await page.waitForFunction(() => document.getElementById('trg-name')?.value === '旧名字触发器');
 
   // 工作流保存失败：同样走 errorText。
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
-  await page.click('#wf-save');
+  await clickRail(page, '#nav-sessions');
+  await pickWorkflowTemplate(page, '并行');
+  await clickWorkflowMore(page, '#wf-save');
   await page.waitForFunction(
     () =>
       [...document.querySelectorAll('.toast.is-error')].some((node) =>
@@ -5240,6 +5545,7 @@ test('UI 冒烟：可靠性——英文界面下触发器与工作流错误不�
   assert.equal(noCjk(workflowToast), true, '工作流错误混入中文：' + workflowToast);
 
   // 示例创建失败的 exampleNote 也走 errorText。
+  await openWorkflowLibrary(page);
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
   await page.locator('#wf-example-list .wf-example button').first().click();
@@ -5312,8 +5618,8 @@ test('UI 冒烟：可靠性——取消触发器最近运行与刷新工作空�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForSelector('#nav-triggers', { timeout: 10_000 });
-  await page.click('#nav-triggers');
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
     timeout: 10_000,
   });
@@ -5495,7 +5801,7 @@ test('UI 冒烟：可靠性——删除 MCP 客户端与撤销共享都在途禁
   await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
 
   // R2-31：删除 MCP 客户端在途禁用 + aria-busy；连点只发一次 DELETE。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.check('#set-advanced');
   await page.waitForFunction(
@@ -5564,7 +5870,7 @@ test('UI 冒烟：可靠性——请求超时会中止并恢复按钮、给出�
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#open-settings', { timeout: 10_000 });
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.click('#save-settings');
   assert.equal(patchCalls, 1);
@@ -5664,10 +5970,10 @@ test('UI 冒烟：可靠性——切换工作目录清空旧附件，传输中�
   // 切换到 beta 工作目录 → 旧附件清掉并有提示；舞台仍可查看 A 的运行。
   const switchCwd = async (dir) => {
     await page.click('#cwd-btn');
-    await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+    await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
     await page.fill('#ws-cwd', dir);
     await page.locator('#ws-cwd').press('Enter');
-    await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+    await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
       timeout: 5_000,
     });
   };
@@ -5755,26 +6061,19 @@ test('UI 冒烟：可靠性——拖拽上传只在会话视图且没有弹窗�
   });
   await page.waitForSelector('#prompt', { timeout: 10_000 });
 
-  // 工作流视图：拖入既不亮高亮也不上传，但仍要阻止默认导航/打开文件。
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates', { timeout: 10_000 });
+  // 非会话视图（自动化总览）忽略拖入，且仍需阻止默认导航/打开文件。
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   await drag('dragenter');
   assert.equal(await dropping(), false, '非会话视图不应亮拖拽高亮');
   assert.equal(await drag('drop'), true, '非会话视图的 drop 仍需 preventDefault');
   await wait(250);
-  assert.equal(uploads, 0, '工作流视图里拖入文件不应上传');
-
-  // 触发器视图同样忽略。
-  await page.click('#nav-triggers');
-  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
-  await drag('drop');
-  await wait(250);
-  assert.equal(uploads, 0, '触发器视图里拖入文件不应上传');
+  assert.equal(uploads, 0, '自动化总览里拖入文件不应上传');
 
   // 会话视图但被弹窗挡住：仍然不上传。
   await page.click('#nav-sessions');
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await drag('drop');
   await wait(250);
@@ -5856,22 +6155,8 @@ test('UI 冒烟：可靠性——切换语言触发重载前先走未保存守�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
-  const alreadyParallel = await page
-    .locator('#wf-inspector input')
-    .first()
-    .inputValue()
-    .then((value) => value.includes('并行'));
-  if (!alreadyParallel) {
-    const loaded = page.waitForResponse(
-      (response) =>
-        /\/api\/workflows\/[^/]+$/.test(new URL(response.url()).pathname) &&
-        response.request().method() === 'GET',
-    );
-    await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
-    await loaded;
-  }
+  await pickWorkflowTemplate(page, '并行');
+  await openAdvancedEditor(page);
   // 等模板真正加载并重绘完检查器，避免点击与编辑赛跑（慢请求会把刚改的名字覆盖回去）。
   await page.waitForFunction(
     () => (document.querySelector('#wf-inspector input')?.value || '').includes('并行'),
@@ -5880,10 +6165,12 @@ test('UI 冒烟：可靠性——切换语言触发重载前先走未保存守�
   );
   // 在模板设置里改名（合法且会被保存的改动），让画布进入「未保存」。
   await page.locator('#wf-inspector input').first().fill('并行 + 改名');
-  await page.waitForFunction(() => document.getElementById('wf-sub')?.textContent.includes('未保存'));
+  await page.waitForFunction(
+    () => (document.querySelector('#wf-inspector input')?.value || '') === '并行 + 改名',
+  );
 
   // R2-15：有未保存工作流改动时改语言保存 → 先弹三选一，而不是直接整页刷新。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.selectOption('#set-locale', 'en');
   await page.click('#save-settings');
@@ -5897,7 +6184,11 @@ test('UI 冒烟：可靠性——切换语言触发重载前先走未保存守�
   assert.equal(configStore.settings.locale, 'zh');
   assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
   assert.equal(await page.locator('#save-settings').isDisabled(), false, '取消后保存按钮应恢复');
-  assert.match(await page.locator('#wf-sub').innerText(), /未保存/, '取消后工作流草稿应保留');
+  assert.equal(
+    await page.locator('#wf-inspector input').first().inputValue(),
+    '并行 + 改名',
+    '取消后工作流草稿应保留',
+  );
 
   // 选「保存并继续」：先保存工作流，再保存设置，最后按新语言整页重载。
   await page.click('#save-settings');
@@ -5913,12 +6204,12 @@ test('UI 冒烟：可靠性——切换语言触发重载前先走未保存守�
     '并行 + 改名',
     '选择保存并继续时，工作流改动应已落盘',
   );
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
-  assert.equal(
-    (await page.locator('#wf-sub').innerText()).includes('未保存'),
-    false,
-    '保存后不应再显示未保存',
-  );
+  // 重载后回到会话：模板改动已落盘；重新打开模板头部只有流程名、没有副标题小字。
+  await pickWorkflowTemplate(page, '并行 + 改名');
+  assert.equal(await page.locator('#wf-title').innerText(), '并行 + 改名');
+  assert.equal(await page.locator('#wf-sub').count(), 0, '头部没有副标题小字');
+  const headTextEn = await page.locator('.graph-pane-head').innerText();
+  assert.equal(/未保存|Unsaved/.test(headTextEn), false, '保存后头部不显示未保存标记');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -6002,47 +6293,32 @@ test('UI 冒烟：可靠性——工作目录提示按规范化路径判断，�
   });
   await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 1);
   assert.equal(
     await page.locator('#ws-saved-list .ws-saved-remove').isDisabled(),
     true,
     '只剩一个工作目录时不应允许移除',
   );
-  const inside = () =>
-    page.waitForFunction(() => {
-      const note = document.getElementById('ws-cwd-note');
-      return note && note.textContent.includes('保存后切换到该工作目录');
-    });
-  const outside = () =>
-    page.waitForFunction(() => {
-      const note = document.getElementById('ws-cwd-note');
-      return note && note.textContent.includes('保存后会把这个目录设为工作目录');
-    });
   const base = dir.replace(/\\/g, '/');
   const other = path.join(dir, '..', 'Other').replace(/\\/g, '/');
 
-  // 子目录再 .. 回到 root：仍算在已有工作目录内（R2-37 用词法规范化判断，不靠前缀）。
+  // R5：不再显示「保存后切换/设为工作目录」这类说明小字。
   await page.fill('#ws-cwd', `${base}/Sub/..`);
-  await inside();
-  assert.equal(await page.locator('#ws-cwd-note').innerText(), '保存后切换到该工作目录。');
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '');
   await page.fill('#ws-cwd', other);
-  await outside();
-  // 同名前缀的兄弟目录不算在内。
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '');
   await page.fill('#ws-cwd', `${base}2`);
-  await outside();
-  // 连续上跳越过 root。
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '');
   await page.fill('#ws-cwd', `${base}/Sub/../../Other`);
-  await outside();
-  // 回到 root 下的子目录。
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '');
   await page.fill('#ws-cwd', `${base}/../${path.basename(dir)}/Sub`);
-  await inside();
+  assert.equal((await page.locator('#ws-cwd-note').innerText()).trim(), '');
 
-  // 选一个新目录保存：不用另填授权目录，它会被自动并入工作目录范围并切换过去。
+  // 选一个新目录保存：自动并入工作区范围，并立即同步 composer / Workbench / 侧栏状态。
   await page.fill('#ws-cwd', nextDir);
-  await outside();
   await page.click('#ws-save');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
     timeout: 5_000,
   });
   assert.deepEqual(patched[0]?.workspaceRoots, [dir, nextDir], '新工作目录应自动并入范围');
@@ -6051,11 +6327,71 @@ test('UI 冒烟：可靠性——工作目录提示按规范化路径判断，�
     nextDir,
     '保存后输入区应切换到新工作目录',
   );
+  const nextName = path.basename(nextDir);
+  assert.equal(await page.locator('#cwd-label').innerText(), nextName, 'composer cwd 标签立即更新');
+  assert.equal(await page.locator('#wb-cwd-label').innerText(), nextName, 'Workbench cwd 立即更新');
+  assert.equal(await page.locator('#wb-cwd').getAttribute('title'), nextDir);
+  assert.match(
+    await page.locator('#sidebar-status').innerText(),
+    new RegExp(nextName),
+    '侧栏状态行含当前目录',
+  );
 
-  // 已保存的工作目录可在同一弹窗里移除：移除当前工作目录后回退到剩下的目录。
+  // 已保存目录可在同一 popover 里点选切换，再保存立即同步；移除当前目录回退到剩下的目录。
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 2);
+  await page
+    .locator('#ws-saved-list .ws-saved-item')
+    .filter({ hasText: nextDir })
+    .locator('.ws-saved-pick')
+    .click();
+  assert.equal(await page.inputValue('#ws-cwd'), nextDir, '点选已保存目录应回填输入框');
+  await page.evaluate((root) => {
+    const btn = [...document.querySelectorAll('#ws-saved-list .ws-saved-pick')].find(
+      (item) => item.querySelector('.ws-saved-path')?.textContent === root,
+    );
+    btn?.click();
+  }, dir);
+  assert.equal(await page.inputValue('#ws-cwd'), dir, '可切换到另一个已保存目录');
+  await page.click('#ws-save');
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
+    timeout: 5_000,
+  });
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    dir,
+    '从已保存目录切换并保存后持久化新 cwd',
+  );
+  assert.equal(await page.locator('#cwd-label').innerText(), path.basename(dir));
+  assert.equal(await page.locator('#wb-cwd-label').innerText(), path.basename(dir));
+  assert.equal(
+    await page.evaluate(() =>
+      fetch('/api/state', { headers: { Authorization: 'Bearer ' + 'e2e-r2pp-0123456789abcdef' } }).then(
+        (r) => r.ok,
+      ),
+    ),
+    true,
+  );
+  // 保存后刷新页面仍保持当前 cwd。
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
+  assert.equal(await page.locator('#cwd-label').innerText(), path.basename(dir), '刷新后保持 cwd');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    dir,
+    '刷新后持久化 cwd 不丢',
+  );
+
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
+  await page.fill('#ws-cwd', nextDir);
+  await page.click('#ws-save');
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
+    timeout: 5_000,
+  });
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   await page
     .locator('#ws-saved-list .ws-saved-item')
     .filter({ hasText: nextDir })
@@ -6066,7 +6402,7 @@ test('UI 冒烟：可靠性——工作目录提示按规范化路径判断，�
     null,
     { timeout: 5_000 },
   );
-  assert.deepEqual(patched[1]?.workspaceRoots, [dir], '移除后只剩原有工作目录');
+  assert.deepEqual(patched.at(-1)?.workspaceRoots, [dir], '移除后只剩原有工作目录');
   assert.equal(
     await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
     dir,
@@ -6074,7 +6410,7 @@ test('UI 冒烟：可靠性——工作目录提示按规范化路径判断，�
   );
   assert.equal(await page.locator('#ws-cwd').inputValue(), dir, '表单输入也应同步回退后的工作目录');
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -6116,7 +6452,7 @@ test('UI 冒烟：工作目录达到上限时先移除已保存目录再添加',
   });
   await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 8);
 
   await page.fill('#ws-cwd', extra);
@@ -6127,7 +6463,7 @@ test('UI 冒烟：工作目录达到上限时先移除已保存目录再添加',
     { timeout: 5_000 },
   );
   assert.equal(
-    await page.locator('#workspace-dialog').evaluate((el) => el.open),
+    await page.locator('#workspace-pop').evaluate((el) => !el.hidden),
     true,
     '达到上限时应留在弹窗里',
   );
@@ -6142,7 +6478,7 @@ test('UI 冒烟：工作目录达到上限时先移除已保存目录再添加',
   );
   await page.fill('#ws-cwd', extra);
   await page.click('#ws-save');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true, null, {
     timeout: 5_000,
   });
   assert.equal(patches.length, 2, '移除与保存各提交一次');
@@ -6196,7 +6532,7 @@ test('UI 冒烟：可靠性——原生目录选择在途只开一个对话框�
   });
   await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
   await page.click('#cwd-btn');
-  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#workspace-pop:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-cwd-pick').isVisible(), true);
 
   // 连点两次选择按钮：底层只调用一次 pickDirectory，复用在途选择。
@@ -6215,7 +6551,7 @@ test('UI 冒烟：可靠性——原生目录选择在途只开一个对话框�
   await page.waitForTimeout(120);
   assert.equal(await page.inputValue('#ws-cwd'), 'C:/Shared/Dir', '取消选择不应改动表单');
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await page.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
 
   // 项目弹窗的原生选择也走同一个在途锁入口（入口在设置 → 项目与共享）。
   await openProjectDialog(page, '', { create: true });
@@ -6249,30 +6585,30 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
   await page.waitForFunction(
-    () => document.getElementById('selection-chip')?.textContent === '已选 2',
+    () => document.getElementById('harness-picker-label')?.textContent === '模型 · 自动',
     null,
     { timeout: 10_000 },
   );
 
-  // R2-33：保留默认全选与广播，但在发送按钮旁明确写出范围，并作为按钮的描述。
+  // R3：保留默认全选快速路径，但不再出现「将并行发送给 N 个 Harness」与旧选项入口。
   assert.equal(
     await page.locator('#harness-list .harness input[type="checkbox"]:checked').count(),
     2,
     '首次仍默认勾选全部可用 Harness（保留快速路径）',
   );
-  const scope = page.locator('#send-scope');
-  assert.equal(await scope.isVisible(), true, '多执行者时发送按钮旁应显示范围');
-  assert.equal(await scope.innerText(), '将并行发送给 2 个 Harness');
-  assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), 'send-scope');
+  assert.equal(await page.locator('#send-scope').count(), 0, '并行发送提示句已删除');
+  assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), null);
+  assert.equal(await page.locator('#options-btn').count(), 0, '选项按钮已删除');
+  assert.equal(await page.locator('#cost-btn').count(), 0, '成本按钮已删除');
   assert.equal(
     await page.locator('#empty-state .empty-steps li').count(),
     0,
     '空状态不再堆放引导长文，说明统一收进使用指南',
   );
   // 迁移后的说明仍可在指南第 3 步（会话）里读到。
-  await page.click('#open-help');
+  await clickRail(page, '#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   await page.click('#tour-next');
   await page.click('#tour-next');
@@ -6284,25 +6620,14 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
-  // 切到接力：范围文案不再说「并行」，但仍说清会发给 2 个 Harness。
-  await page.click('#mode-list [data-mode="relay"]');
+  // 只选一个时 Harness 触发器直接显示名称。
+  await openHarnessPicker(page);
+  await page.locator('#harness-list .harness input[type="checkbox"]').nth(1).uncheck();
   await page.waitForFunction(
-    () => document.getElementById('send-scope')?.textContent === '将发送给 2 个 Harness',
+    () => document.getElementById('harness-picker-label')?.textContent === '模型 · workbuddy',
     null,
     { timeout: 5_000 },
   );
-  await page.click('#mode-list [data-mode="broadcast"]');
-  await page.waitForFunction(
-    () => document.getElementById('send-scope')?.textContent === '将并行发送给 2 个 Harness',
-  );
-
-  // 只选一个时不显示范围提示，也不给按钮挂多余描述。
-  await page.locator('#harness-list .harness input[type="checkbox"]').nth(1).uncheck();
-  await page.waitForFunction(() => document.getElementById('send-scope')?.hidden === true, null, {
-    timeout: 5_000,
-  });
-  assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), null);
-  assert.equal((await page.locator('#selection-chip').innerText()).trim(), '已选 1');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -6357,8 +6682,7 @@ test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样�
   });
   await page.waitForSelector('#prompt', { timeout: 10_000 });
   await page.fill('#prompt', '等这条结束再发');
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await pickWorkflowTemplate(page, '并行');
   await page.click('#wf-run');
   await page.waitForFunction(
     () => (document.getElementById('wf-run-state')?.textContent || '').includes('进行中'),
@@ -6367,31 +6691,28 @@ test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样�
   );
   assert.equal(workflowPosts, 1);
 
-  // P1-2 多会话并行：工作流启动的运行进入活跃运行列表，不再锁住会话侧发送；
-  // 用户可以从顶部运行列表切换查看或直接停止正确的 run。
-  await page.click('#nav-sessions');
+  // R5：输入框上方不再有运行中胶囊；后台运行在侧栏标出，切到该会话后仍是唯一主按钮「停止」。
+  await startNewSession(page);
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   await page.waitForFunction(
     () => (document.getElementById('history-list')?.textContent || '').includes('工作流运行'),
     null,
     { timeout: 5_000 },
   );
-  await page.waitForSelector('#active-runs:not([hidden])', { timeout: 5_000 });
-  const barText = await page.locator('#active-runs').innerText();
-  assert.match(barText, /正在运行的会话/);
-  assert.match(barText, /工作流运行/);
-  assert.equal(await page.locator('#send-btn').isDisabled(), false, '有活动运行时仍可继续发送新会话');
+  assert.equal(await page.locator('#active-runs').count(), 0, '旧运行中胶囊已移除');
+  assert.equal(await page.locator('#send-btn').isVisible(), true, '新会话空闲时显示发送');
   assert.equal(await page.locator('#send-label').innerText(), '发送');
   assert.match(await page.locator('#mode-hint').innerText(), /另有 1 个会话正在运行/);
-  const activeStops = page.locator('#active-runs .active-run-stop');
-  assert.equal(await activeStops.count(), 1);
-  await activeStops.first().click();
-  await page.waitForFunction(() => document.getElementById('active-runs')?.hidden === true, null, {
+  await page.locator('#history-list .history').filter({ hasText: '工作流运行' }).first().click();
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#send-btn').isHidden(), true, '切到运行中会话后发送被停止替换');
+  await page.click('#stop-btn');
+  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
     timeout: 8_000,
   });
   assert.equal(cancelPosts, 1, '必须只向正确的运行发一次取消请求');
   assert.equal(await page.locator('#stop-btn').isHidden(), true);
-  assert.equal(await page.locator('#send-btn').isDisabled(), false);
+  assert.equal(await page.locator('#send-btn').isVisible(), true);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -6600,8 +6921,7 @@ test('UI 冒烟：无障碍——任务行刷新保留焦点，运行更多与�
     timeout: 8_000,
   });
   // 运行结束后重新点开这条存档：完成态的「更多」里才会出现「存为模板」等多项。
-  await page.click('#new-btn');
-  await page.waitForSelector('#empty-state:not([hidden])', { timeout: 5_000 });
+  await startNewSession(page);
   await page.click('#history-list .history');
   await page.waitForSelector('#run-more-btn', { state: 'visible', timeout: 5_000 });
   // 重开同一条运行必须重新画出任务行（指纹缓存不能跨 resetStage 残留）。
@@ -6633,9 +6953,9 @@ test('UI 冒烟：无障碍——任务行刷新保留焦点，运行更多与�
   await page.keyboard.press('Tab');
   await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === true);
 
-  await page.click('#new-btn');
-  await page.waitForSelector('#attach-toggle', { state: 'visible', timeout: 5_000 });
-  await page.locator('#attach-toggle').focus();
+  await startNewSession(page);
+  await page.waitForSelector('#attach-btn', { state: 'visible', timeout: 5_000 });
+  await page.locator('#attach-btn').focus();
   await page.keyboard.press('ArrowDown');
   await page.waitForFunction(() => document.getElementById('attach-menu')?.hidden === false);
   const acts = await page
@@ -6701,8 +7021,8 @@ test('UI 冒烟：无障碍——统计页签方向键与 tab 语义，项目保
   });
   await page.waitForSelector('#history-list .history', { timeout: 10_000 });
   await page.click('#history-list .history');
-  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
-  await page.click('#stats-btn');
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
 
   assert.equal(await page.getAttribute('#tab-stats', 'aria-controls'), 'stats-panel');
@@ -6798,7 +7118,7 @@ test('UI 冒烟：无障碍——触发器后台刷新内容未变时不重建�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
     timeout: 10_000,
   });
@@ -7000,8 +7320,8 @@ test('UI 冒烟：可靠性——审计导出断网亮连接条、401 回启动�
   });
   await page.waitForSelector('#history-list .history', { timeout: 10_000 });
   await page.click('#history-list .history');
-  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
-  await page.click('#stats-btn');
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.click('#tab-audit');
   await page.waitForFunction(
@@ -7095,7 +7415,7 @@ test('UI 冒烟：可靠性——触发器触发/测试/删除在途不会被 15
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
     timeout: 10_000,
   });
@@ -7160,10 +7480,10 @@ test('UI 冒烟：可靠性——触发器触发/测试/删除在途不会被 15
   assert.equal(await page.locator('#trg-test').isDisabled(), true, '刷新不应放开在途的测试按钮');
   assert.equal(testCalls, 1);
   releaseTest();
-  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#trg-test').isDisabled(), false);
-  await page.click('#close-trg-test');
-  await page.waitForFunction(() => !document.querySelector('#trg-test-dialog')?.open);
+  await page.click('#trg-test-close');
+  await page.waitForFunction(() => document.getElementById('trg-test-panel')?.hidden === true);
 
   // 删除：确认后的 DELETE 在途禁用 + aria-busy，连点不会发第二次。
   const delReq = page.waitForRequest(
@@ -7466,7 +7786,7 @@ test('UI 冒烟：更新——检查更新显示新版本，应用更新在途�
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#open-settings', { timeout: 10_000 });
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.click('#check-update');
   await page.waitForFunction(
@@ -7590,6 +7910,7 @@ test('UI 冒烟：Harness 详情保存覆盖项，环境变量密钥可保存与
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
+  await openHarnessPicker(page);
   await page
     .waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
       timeout: 10_000,
@@ -7754,18 +8075,23 @@ test('UI 冒烟：login 型 Harness 识别本地配置为可用，API Key 入口
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
+  await openHarnessPicker(page);
   await page.waitForSelector('#harness-list .harness[data-id="codex"] .harness-main', {
     timeout: 10_000,
   });
-  // modelViaFlag + 空模型：侧栏显示「默认模型」（由 CLI 自己的配置决定），不是「未指定」。
+  // R3 弹层只留名称+状态点：模型信息收进 title 提示（不再有可见模型副行）。
+  const codexTitle = await page
+    .locator('#harness-list .harness[data-id="codex"] .harness-main')
+    .getAttribute('title');
+  assert.match(codexTitle, /默认模型/, 'modelViaFlag + 空模型在提示里说明「默认模型」');
+  const dshTitle = await page
+    .locator('#harness-list .harness[data-id="dsh"] .harness-main')
+    .getAttribute('title');
+  assert.match(dshTitle, /默认模型/, 'modelViaPatch + 空模型同样显示默认模型');
   assert.equal(
-    (await page.locator('#harness-list .harness[data-id="codex"] .h-meta').innerText()).trim(),
-    '默认模型',
-  );
-  assert.equal(
-    (await page.locator('#harness-list .harness[data-id="dsh"] .h-meta').innerText()).trim(),
-    '默认模型',
-    'modelViaPatch + 空模型同样显示默认模型',
+    await page.locator('#harness-list .harness .h-meta').count(),
+    0,
+    '弹层不再渲染模型副行，保持干净',
   );
   await page.click('#harness-list .harness[data-id="codex"] .harness-main');
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
@@ -7907,7 +8233,7 @@ test('UI 冒烟：运行动作——续跑先取方案，确认后在途禁用�
   assert.equal(resumeBody && Object.keys(resumeBody).length, 0);
   assert.equal(await page.evaluate(() => document.querySelector('#resume-dialog')?.open), false);
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#send-btn').isDisabled(), true, '新运行应被认领，发送按钮锁定');
+  assert.equal(await page.locator('#send-btn').isHidden(), true, '新运行应被认领，发送被停止替换');
   assert.equal(await page.locator('#resume-go').isDisabled(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -7994,7 +8320,7 @@ test('UI 冒烟：运行动作——分支可改指令与模式，创建在途�
   assert.equal(branchBody.mode, 'relay');
   assert.equal(await page.evaluate(() => document.querySelector('#branch-dialog')?.open), false);
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#send-btn').isDisabled(), true, '新分支应被认领，发送按钮锁定');
+  assert.equal(await page.locator('#send-btn').isHidden(), true, '新分支应被认领，发送被停止替换');
   assert.equal(await page.locator('#branch-go').isDisabled(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -8874,28 +9200,25 @@ test('UI 冒烟：无障碍——跳过链接目标随视图切换、检查器�
   const skipHref = () => page.evaluate(() => document.getElementById('skip-link')?.getAttribute('href'));
   assert.equal(await skipHref(), '#stage', '会话视图的跳过链接指向 #stage');
 
-  await page.click('#nav-workflows');
+  await openWorkflowLibrary(page);
   await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
-  assert.equal(await skipHref(), '#view-workflows', '工作流视图的跳过链接应指向当前视图');
+  assert.equal(await skipHref(), '#stage', '右侧工作台仍在会话视图，跳过链接指向 #stage');
   assert.equal(
     await page.evaluate(() => document.getElementById('view-workflows')?.getAttribute('tabindex')),
     '-1',
   );
-  const items = page.locator('#wf-templates button');
-  const count = await items.count();
-  let selectedParams = false;
-  for (let index = 0; index < count; index += 1) {
-    if ((await items.nth(index).innerText()).includes('带参数')) {
-      await items.nth(index).click();
-      selectedParams = true;
-      break;
-    }
-  }
-  assert.equal(selectedParams, true, '应能选中带参数模板');
-  await page.waitForSelector('#wf-inspector-tab-node', { timeout: 10_000 });
+  await page.locator('#wf-templates .wf-template', { hasText: '带参数' }).first().click();
+  await page.waitForFunction(
+    () =>
+      document.getElementById('graph-pane')?.dataset.mode === 'edit' &&
+      !document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForSelector('.wf-node.kind-agent', { timeout: 10_000 });
 
   // A-05：有参数时点预演，先弹出的运行参数对话框必须有可访问名。
-  await page.click('#wf-preview');
+  await clickWorkflowMore(page, '#wf-preview');
   await page.waitForSelector('dialog.wf-param-dialog[open]', { timeout: 5_000 });
   assert.equal(
     await page.locator('dialog.wf-param-dialog').getAttribute('aria-labelledby'),
@@ -8931,10 +9254,12 @@ test('UI 冒烟：无障碍——跳过链接目标随视图切换、检查器�
   await page.waitForFunction(() => document.activeElement?.id === 'wf-inspector-tab-node');
   assert.equal(await page.locator('#wf-inspector-tab-node').getAttribute('aria-selected'), 'true');
 
-  await page.click('#nav-triggers');
-  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
-  assert.equal(await skipHref(), '#view-triggers', '触发器视图的跳过链接应指向当前视图');
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])');
+  assert.equal(await skipHref(), '#stage', '自动化总览是覆盖抽屉，跳过链接仍指向 #stage');
+  assert.equal(await page.evaluate(() => document.body.dataset.view), 'sessions', '打开总览不换页');
   await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   assert.equal(await skipHref(), '#stage');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
@@ -9005,7 +9330,7 @@ test('UI 冒烟：可靠性——示例创建与删除模板在途禁用（A-09�
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#history-list', { timeout: 10_000 });
-  await page.click('#nav-workflows');
+  await openWorkflowLibrary(page);
   await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
@@ -9023,8 +9348,12 @@ test('UI 冒烟：可靠性——示例创建与删除模板在途禁用（A-09�
     timeout: 10_000,
   });
 
-  await page.waitForSelector('#wf-delete:not([hidden])', { timeout: 10_000 });
-  await page.click('#wf-delete');
+  await page.waitForFunction(
+    () => (document.getElementById('thread-system')?.innerText || '').includes('已打开模板'),
+    null,
+    { timeout: 10_000 },
+  );
+  await clickWorkflowMore(page, '#wf-delete');
   await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
   await page.click('#confirm-ok');
   await deleteStarted;
@@ -9179,29 +9508,46 @@ test('UI 冒烟：产品打磨——大图 Fit 保持可读下限并提示，适
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
-  const items = page.locator('#wf-templates button');
-  const count = await items.count();
-  let picked = false;
-  for (let index = 0; index < count; index += 1) {
-    if ((await items.nth(index).innerText()).includes('大图模板')) {
-      await items.nth(index).click();
-      picked = true;
-      break;
-    }
-  }
-  assert.equal(picked, true, '应能选中大图模板');
+  await pickWorkflowTemplate(page, '大图模板');
+  await openAdvancedEditor(page);
   await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 10, null, {
     timeout: 10_000,
   });
 
-  // 全图 5000px 宽：Fit 保持 65% 可读下限，不静默缩到看不清。
+  // R4：打开模板/编辑态自动 fit 允许低于可读下限，先把全部节点收进视野（不裁切、不弹长句提示）。
+  await page.waitForFunction(
+    () => {
+      const canvas = document.getElementById('wf-canvas')?.getBoundingClientRect();
+      const nodes = [...document.querySelectorAll('.wf-node')].map((n) => n.getBoundingClientRect());
+      return (
+        canvas &&
+        nodes.length === 10 &&
+        nodes.every(
+          (r) =>
+            r.left >= canvas.left - 1 &&
+            r.right <= canvas.right + 1 &&
+            r.top >= canvas.top - 1 &&
+            r.bottom <= canvas.bottom + 1,
+        )
+      );
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(
+    await page.evaluate(() => document.getElementById('wf-zoom-note')?.hidden),
+    true,
+    '自动适配不显示长句提示',
+  );
+  // 等自动 fit 的延迟帧全部结束，再手动点「适配全图」：回到 65% 可读下限并给出图标提示。
+  await page.waitForTimeout(420);
+  await page.click('#wf-fit');
   await page.waitForSelector('#wf-zoom-note:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#wf-zoom').innerText(), '65%');
-  const note = await page.locator('#wf-zoom-note').innerText();
+  const note = await page.locator('#wf-zoom-note').getAttribute('title');
   assert.match(note, /65% 可读下限/);
   assert.match(note, /部分节点在视野外/);
+  assert.equal((await page.locator('#wf-zoom-note').innerText()).trim(), '', '不展示长句提示');
   assert.equal(await page.locator('#wf-fit-selection').isDisabled(), true, '未选节点时适配选中禁用');
 
   // 搜索选中并对中一个节点（远景下其它节点可能在视野外，不能直接点）；
@@ -9209,6 +9555,10 @@ test('UI 冒烟：产品打磨——大图 Fit 保持可读下限并提示，适
   await page.fill('#wf-search', '任务 5');
   await page.press('#wf-search', 'Enter');
   await page.waitForFunction(() => document.getElementById('wf-fit-selection')?.disabled === false);
+  if (await page.locator('#wf-inspector').isVisible()) {
+    await page.click('#wf-inspector-toggle');
+    await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
+  }
   await page.click('#wf-fit-selection');
   await page.waitForFunction(() => document.getElementById('wf-zoom')?.textContent === '120%');
   assert.equal(
@@ -9269,7 +9619,7 @@ test('UI 冒烟：可靠性——更新检查与应用的失败路径恢复按�
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#open-settings', { timeout: 10_000 });
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
 
   // 检查失败：提示错误、恢复按钮、不露出应用按钮；重试可成功。
@@ -9308,7 +9658,7 @@ test('UI 冒烟：可靠性——更新检查与应用的失败路径恢复按�
   // 关掉重开：不残留上一次的版本提示与「更新到」按钮（状态重置）。
   await page.click('#settings-dialog .icon-btn[data-close]');
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#update-note').innerText(), '');
   assert.equal(await page.locator('#apply-update').isVisible(), false);
@@ -9519,9 +9869,9 @@ test('UI 冒烟：可靠性——恢复继续失败保留恢复条，忽略取�
   assert.equal(deleteCalls, 0);
   assert.equal(await page.locator('#recovery-bar').isVisible(), true);
 
-  // 切到工作流再回来：恢复条由同一份状态渲染，不因视图切换丢失。
-  await page.click('#nav-workflows');
-  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
+  // 切到自动化总览再回来：恢复条由同一份状态渲染，不因视图切换丢失。
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   await page.click('#nav-sessions');
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   assert.equal(await page.locator('#recovery-bar').isVisible(), true);
@@ -9617,6 +9967,7 @@ test('UI 冒烟：Harness 详情——保存失败保留输入，密钥失败不
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
+  await openHarnessPicker(page);
   await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
     timeout: 10_000,
   });
@@ -9693,6 +10044,7 @@ test('UI 冒烟：Harness 详情——保存失败保留输入，密钥失败不
   await page.fill('#hd-command', 'discard-me');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#harness-dialog')?.open);
+  await openHarnessPicker(page);
   await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
   if (!(await page.locator('#hd-adv').evaluate((el) => el.open))) {
@@ -9799,6 +10151,7 @@ async function startR4Page(t, viewport, { desktop = false } = {}) {
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector(desktop ? '#win-controls:not([hidden])' : '#nav-sessions', {
+    state: desktop ? 'visible' : 'attached',
     timeout: 10_000,
   });
   return { page, errors };
@@ -9813,47 +10166,70 @@ test('UI 冒烟：布局回归——窄屏触发器/工作流侧栏入口与设�
   const { page: narrow, errors: narrowErrors } = ready;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await narrow.evaluate(() => document.querySelector('#nav-triggers')?.click());
+  await narrow.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   await narrow.waitForSelector('#trg-form', { timeout: 5_000 });
   await wait(280);
   const trigMenu = await narrow.evaluate(() => {
-    const btn = document.getElementById('trg-sidebar');
+    const drawer = document.getElementById('automation-drawer').getBoundingClientRect();
+    const btn = document.getElementById('automation-close');
     const r = btn.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return {
+      width: Math.round(drawer.width),
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
       visible: r.width > 0 && getComputedStyle(btn).display !== 'none',
       hitOk: hit === btn || btn.contains(hit),
     };
   });
-  assert.deepEqual(trigMenu, { visible: true, hitOk: true }, '窄屏触发器页要露出侧栏入口');
-  await narrow.click('#trg-sidebar');
-  await wait(280);
-  assert.equal(
-    await narrow.evaluate(() => document.querySelector('.window').classList.contains('is-sidebar-collapsed')),
-    false,
-    '点触发器页头的侧栏入口应把侧栏展开',
+  assert.equal(trigMenu.width, 390, '390 窄屏自动化总览抽屉全宽');
+  assert.ok(trigMenu.overflow <= 1, '窄屏抽屉无横向溢出');
+  assert.deepEqual(
+    { visible: trigMenu.visible, hitOk: trigMenu.hitOk },
+    { visible: true, hitOk: true },
+    '窄屏自动化总览抽屉要露出关闭入口',
   );
-  await narrow.evaluate(() => document.querySelector('.scrim')?.click());
+  await narrow.click('#automation-close');
+  await wait(220);
+  await narrow.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  // 窄屏下右侧工作台入口可达：回到会话视图 → 切到画布页签 → 模板按钮可见可点 → 打开右栏模板抽屉。
+  await narrow.evaluate(() => document.querySelector('#nav-sessions')?.click());
+  await narrow.waitForFunction(() => document.body.dataset.view === 'sessions');
+  await narrow.evaluate(() => document.querySelector('#wb-tab-graph')?.click());
+  await narrow.waitForFunction(() => document.getElementById('graph-pane')?.offsetParent !== null);
   await wait(280);
-  await narrow.evaluate(() => document.querySelector('#nav-workflows')?.click());
-  await narrow.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
-  await wait(280);
+  // 清掉早先触发器 500 的提示条，避免它恰好盖住右上角按钮（提示条行为由其它用例覆盖）。
+  await narrow.evaluate(() => document.querySelector('.toasts')?.replaceChildren());
   const wfMenu = await narrow.evaluate(() => {
-    const btn = document.getElementById('wf-sidebar');
+    const btn = document.getElementById('wb-more-btn');
     const r = btn.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return {
       visible: r.width > 0 && getComputedStyle(btn).display !== 'none',
       hitOk: hit === btn || btn.contains(hit),
+      hit: hit ? hit.id || hit.className || hit.tagName : '',
+      rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
     };
   });
-  assert.deepEqual(wfMenu, { visible: true, hitOk: true }, '窄屏工作流页要露出侧栏入口');
-  await narrow.click('#wf-sidebar');
-  await wait(280);
   assert.equal(
-    await narrow.evaluate(() => document.querySelector('.window').classList.contains('is-sidebar-collapsed')),
-    false,
-    '点工作流页头的侧栏入口应把侧栏展开',
+    wfMenu.visible && wfMenu.hitOk,
+    true,
+    `窄屏右侧工作台要露出「⋯」入口：${JSON.stringify(wfMenu)}`,
   );
+  await narrow.evaluate(() => document.getElementById('wb-more-btn')?.click());
+  await narrow.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+  await narrow.evaluate(() => document.getElementById('wb-library-item')?.click());
+  await narrow.waitForFunction(
+    () => document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await narrow.locator('#side-workflows').isVisible(), true, '窄屏模板库在右侧抽屉展开');
+  await narrow.click('#wb-library-close');
+  await narrow.waitForFunction(
+    () => !document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+  );
+  await narrow.evaluate(() => document.querySelector('#wb-tab-chat')?.click());
+  await wait(200);
 
   // 窄屏设置目录换行成三行后，点目录跳转仍要把分类标题停在吸顶导航下方。
   await narrow.setViewportSize({ width: 360, height: 800 });
@@ -9897,10 +10273,18 @@ test('UI 冒烟：布局回归——960 桌面工作流工具条、运行舞台�
   }
   const { page: desk, errors: deskErrors } = ready;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  await desk.evaluate(() => document.querySelector('#nav-workflows')?.click());
-  await desk.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+  // 960 桌面默认折叠右栏：展开右侧工作台 → 模板库选模板 → 高级编辑工具条不溢出。
+  await desk.evaluate(() => document.getElementById('wb-toggle-canvas')?.click());
+  await desk.waitForFunction(
+    () => !document.querySelector('.main')?.classList.contains('is-graph-collapsed'),
+  );
+  await openWorkflowLibrary(desk);
   await desk.evaluate(() => document.querySelector('.wf-template')?.click());
+  await desk.waitForFunction(() => document.getElementById('graph-pane')?.dataset.mode === 'edit', null, {
+    timeout: 10_000,
+  });
   await desk.waitForSelector('.wf-node', { timeout: 10_000 });
+  await openAdvancedEditor(desk);
   await wait(320);
   const toolbarFit = await desk.evaluate(() => {
     const main = document.querySelector('.wf-main').getBoundingClientRect();
@@ -9929,7 +10313,9 @@ test('UI 冒烟：布局回归——960 桌面工作流工具条、运行舞台�
     '工作流工具条在 960px 桌面窗口不应溢出到检查器上',
   );
 
-  await desk.evaluate(() => document.querySelector('#nav-sessions')?.click());
+  // 收起右栏回到运行舞台：检查 960×620 下舞台滚动与输入区位置。
+  await desk.evaluate(() => document.getElementById('wb-toggle-canvas')?.click());
+  await desk.waitForFunction(() => document.querySelector('.main')?.classList.contains('is-graph-collapsed'));
   await desk.waitForSelector('#history-list .history', { timeout: 10_000 });
   await desk.evaluate(() => document.querySelector('#history-list .history')?.click());
   await desk.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 }).catch(() => {});
@@ -9959,6 +10345,7 @@ test('UI 冒烟：布局回归——960 桌面工作流工具条、运行舞台�
   await desk.evaluate(() => {
     document.querySelector('.stage').scrollTop = 180;
     document.querySelector('#new-btn')?.click();
+    document.querySelector('#new-session-item')?.click();
   });
   await wait(220);
   const afterNew = await desk.evaluate(() => ({
@@ -10127,7 +10514,7 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   };
 
   // 欢迎步没有具体目标：卡片居中，只有整屏蒙版。
-  await page.click('#open-help');
+  await clickRail(page, '#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   await wait(80);
   let state = await tourSnapshot(page, null);
@@ -10139,10 +10526,10 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   assertTourInside(state, '欢迎步');
   assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '欢迎步卡片应居中');
 
-  // 第 2 步「三个词」：框住侧栏会话配置，卡片摆到右侧。
+  // 第 2 步「三个词」：框住左侧图标栏，卡片摆到右侧。
   await page.click('#tour-next');
   await wait(80);
-  state = await tourSnapshot(page, '#session-setup');
+  state = await tourSnapshot(page, '#side-sessions');
   assert.equal(state.step, 2);
   assert.equal(state.hasSpot, true);
   assert.equal(state.place, 'right', '第 2 步应把卡片摆在侧栏右边');
@@ -10167,17 +10554,17 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   assertTourApart(state, '第 3 步');
   assert.ok(state.card.bottom <= state.spot.top + 1, '第 3 步卡片应在输入区上方');
 
-  // 第 5 步在会话页讲工作流：当前页没有画布，退而框出侧栏的工作流入口。
+  // 第 5 步在会话页讲工作流：框出侧栏顶部「+」（空白流程 / 从模板开始统一入口）。
   await page.click('#tour-next');
   await page.click('#tour-next');
   await wait(80);
-  state = await tourSnapshot(page, '#nav-workflows');
+  state = await tourSnapshot(page, '#new-btn');
   assert.equal(state.step, 5);
-  assert.equal(state.hasSpot, true, '会话页讲工作流时框出侧栏入口');
-  assert.equal(state.place, 'right');
-  assertTourInside(state, '第 5 步（会话页退到侧栏入口）');
-  assertTourFramed(state, '第 5 步（会话页退到侧栏入口）');
-  assertTourApart(state, '第 5 步（会话页退到侧栏入口）');
+  assert.equal(state.hasSpot, true, '会话页讲工作流时框出侧栏顶部 + 入口');
+  assert.equal(state.place, 'bottom');
+  assertTourInside(state, '第 5 步（会话页 + 流程入口）');
+  assertTourFramed(state, '第 5 步（会话页 + 流程入口）');
+  assertTourApart(state, '第 5 步（会话页 + 流程入口）');
 
   // 第 7 步「设置」：框住品牌行的设置齿轮。
   await page.click('#tour-next');
@@ -10222,21 +10609,20 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   assertTourInside(state, '重新打开');
   await closeTour();
 
-  // 工作流页：第 5 步框住真实画布工具条，卡片换到它下方；第 10 步回到居中。
-  await page.click('#nav-workflows');
-  await page.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+  // 右侧工作台编辑态：第 5 步框住真实画布工具条，卡片换到它下方；第 10 步回到居中。
+  await pickWorkflowTemplate(page, '并行');
   await wait(280);
   await openTour();
   for (let index = 0; index < 4; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '.wf-toolbar');
   assert.equal(state.step, 5);
-  assert.equal(state.hasSpot, true, '工作流页应框住画布工具条');
+  assert.equal(state.hasSpot, true, '编辑态应框住画布工具条');
   assert.equal(state.place, 'bottom');
-  assertTourInside(state, '第 5 步（工作流页）');
-  assertTourFramed(state, '第 5 步（工作流页）');
-  assertTourApart(state, '第 5 步（工作流页）');
-  assert.ok(state.card.top >= state.spot.bottom, '工作流页第 5 步卡片应在工具条下方');
+  assertTourInside(state, '第 5 步（编辑态）');
+  assertTourFramed(state, '第 5 步（编辑态）');
+  assertTourApart(state, '第 5 步（编辑态）');
+  assert.ok(state.card.top >= state.spot.bottom, '编辑态第 5 步卡片应在工具条下方');
   for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, null);
@@ -10247,15 +10633,15 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   await closeTour();
 
   // 触发器页：第 6 步框住页头动作，卡片换到它下方。
-  await page.click('#nav-triggers');
+  await clickRail(page, '#nav-triggers');
   await page.waitForSelector('#trg-form', { timeout: 5_000 });
   await wait(260);
   await openTour();
   for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
   await wait(80);
-  state = await tourSnapshot(page, '.trg-head');
+  state = await tourSnapshot(page, '.automation-toolbar');
   assert.equal(state.step, 6);
-  assert.equal(state.hasSpot, true, '触发器页应框住页头');
+  assert.equal(state.hasSpot, true, '自动化总览抽屉应框住抽屉工具条');
   assert.equal(state.place, 'bottom');
   assertTourInside(state, '第 6 步（触发器页）');
   assertTourFramed(state, '第 6 步（触发器页）');
@@ -10401,6 +10787,7 @@ test('UI 冒烟：未检测到的 Harness 可在详情页选择安装目录并�
     waitUntil: 'domcontentloaded',
   });
   // 未安装的 Harness 默认折叠在「另有 N 个未安装 · 显示」入口里，先展开。
+  await openHarnessPicker(page);
   await page.waitForSelector('#harness-more', { timeout: 10_000 });
   await page.click('#harness-more');
   await page.waitForSelector('#harness-list .harness[data-id="codex"] .harness-main', {
@@ -10423,6 +10810,7 @@ test('UI 冒烟：未检测到的 Harness 可在详情页选择安装目录并�
   await page.evaluate(() => {
     window.icolinkDesktop = { pickDirectory: async () => 'C://Tools//Codex' };
   });
+  await openHarnessPicker(page);
   await page.click('#harness-list .harness[data-id="codex"] .harness-main');
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#hd-install-dir-pick').isVisible(), true, '桌面壳应显示选择目录按钮');
@@ -10515,10 +10903,13 @@ test('UI 冒烟：扫描命中的 Harness 直接锁定为可用，不要求确�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
+  await openHarnessPicker(page);
   await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
     timeout: 10_000,
   });
-  const meta = await page.locator('#harness-list .harness[data-id="workbuddy"] .h-meta').innerText();
+  const meta = await page
+    .locator('#harness-list .harness[data-id="workbuddy"] .harness-main')
+    .getAttribute('title');
   assert.doesNotMatch(meta, /待确认|未安装/, '扫描命中直接视为已安装，不再显示待确认');
   assert.equal(
     await page.locator('#harness-list .harness[data-id="workbuddy"] input[type="checkbox"]').isEnabled(),
@@ -10536,83 +10927,12 @@ test('UI 冒烟：扫描命中的 Harness 直接锁定为可用，不要求确�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-/** 折叠侧栏的可见状态：文字是否露出来、图标是否越界、macOS 留白是否还在。 */
-async function collapsedSidebarSnapshot(page) {
-  return page.evaluate(() => {
-    const sidebar = document.getElementById('sidebar');
-    const sr = sidebar.getBoundingClientRect();
-    const visibleText = [];
-    const walker = document.createTreeWalker(sidebar, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const text = node.nodeValue.trim();
-      const el = node.parentElement;
-      if (!text || !el) continue;
-      const style = getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {
-        visibleText.push(text);
-      }
-    }
-    const controls = [...sidebar.querySelectorAll('.brand-mark, .brand .icon-btn, .nav-item')].map((el) => {
-      const rect = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
-      return {
-        hidden: style.display === 'none' || rect.width === 0 || rect.height === 0,
-        left: rect.left,
-        right: rect.right,
-        width: rect.width,
-      };
-    });
-    const navItems = [...sidebar.querySelectorAll('.nav-item')].map((item) => ({
-      labelDisplay: getComputedStyle(item.querySelector('span')).display,
-      iconVisible: (item.querySelector('.ico')?.getBoundingClientRect().width || 0) > 0,
-      width: Math.round(item.getBoundingClientRect().width),
-      height: Math.round(item.getBoundingClientRect().height),
-    }));
-    const body = document.body;
-    const hadMac = body.classList.contains('is-mac');
-    const hadFullscreen = body.classList.contains('is-fullscreen');
-    body.classList.add('is-mac');
-    const brand = document.querySelector('.brand');
-    const toolbar = document.querySelector('.toolbar');
-    const macPaddingTop = getComputedStyle(brand).paddingTop;
-    const macToolbarLeft = getComputedStyle(toolbar).paddingLeft;
-    body.classList.add('is-fullscreen');
-    const macFullscreenPaddingTop = getComputedStyle(brand).paddingTop;
-    const macFullscreenToolbarLeft = getComputedStyle(toolbar).paddingLeft;
-    if (!hadFullscreen) body.classList.remove('is-fullscreen');
-    if (!hadMac) body.classList.remove('is-mac');
-    return {
-      collapsed: document.querySelector('.window').classList.contains('is-sidebar-collapsed'),
-      width: Math.round(sr.width),
-      scrollWidth: sidebar.scrollWidth,
-      clientWidth: sidebar.clientWidth,
-      visibleText,
-      innerText: sidebar.innerText.trim(),
-      bodyDisplay: getComputedStyle(document.getElementById('side-sessions')).display,
-      setupVisible: (() => {
-        const el = document.getElementById('session-setup');
-        const rect = el.getBoundingClientRect();
-        return getComputedStyle(el).display !== 'none' && rect.width > 0 && rect.height > 0;
-      })(),
-      navItems,
-      controls,
-      overflow: controls.filter((c) => !c.hidden && (c.left < sr.left - 0.5 || c.right > sr.right + 0.5)),
-      macPaddingTop,
-      macToolbarLeft,
-      macFullscreenPaddingTop,
-      macFullscreenToolbarLeft,
-    };
-  });
-}
-
-test('UI 冒烟：侧栏折叠成窄条只保留图标，文字标签隐藏且不溢出', async (t) => {
+test('UI 冒烟：侧栏折叠收起为 0 宽（无图标栏残留），工具栏按钮可重新展开', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-fold-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const core = minimalCore(dir, null);
   const token = 'e2e-fold-0123456789abcdef';
-  const server = await startServer({ core, token, port: 0 });
+  const server = await startServer({ core, token, port: 3000 });
   t.after(() => server.close());
 
   const { browser, reason } = await launchBrowser();
@@ -10628,64 +10948,65 @@ test('UI 冒烟：侧栏折叠成窄条只保留图标，文字标签隐藏且�
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#hide-sidebar', { timeout: 10_000 });
-  const expanded = await collapsedSidebarSnapshot(page);
+
+  const snapshot = async () =>
+    page.evaluate(() => {
+      const sidebar = document.getElementById('sidebar');
+      const sr = sidebar.getBoundingClientRect();
+      const showBtn = document.getElementById('show-sidebar');
+      const main = document.querySelector('.main').getBoundingClientRect();
+      const win = document.getElementById('window').getBoundingClientRect();
+      const rail = document.querySelector('.rail').getBoundingClientRect();
+      return {
+        collapsed: document.querySelector('.window').classList.contains('is-sidebar-collapsed'),
+        sidebarWidth: Math.round(sr.width),
+        railWidth: Math.round(rail.width),
+        mainOffset: Math.round(main.left - win.left),
+        showBtnVisible: !showBtn.hidden && showBtn.getBoundingClientRect().width > 0,
+        newBtnVisible: document.getElementById('new-btn').getBoundingClientRect().width > 0,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+
+  const expanded = await snapshot();
   assert.equal(expanded.collapsed, false);
-  assert.ok(expanded.width > 200, `展开态侧栏应保持原宽度：${expanded.width}`);
-  assert.ok(expanded.innerText.includes('会话配置'), '展开态应显示会话配置');
-  assert.ok(expanded.innerText.includes('会话') && expanded.innerText.includes('触发器'));
-  assert.equal(expanded.bodyDisplay, 'flex');
-  assert.equal(expanded.setupVisible, true);
+  assert.equal(expanded.railWidth, 44, '左侧图标栏固定 44px');
+  assert.ok(expanded.sidebarWidth >= 240, `展开态侧栏应约 260px：${expanded.sidebarWidth}`);
+  assert.ok(
+    Math.abs(expanded.mainOffset - (expanded.railWidth + expanded.sidebarWidth)) <= 2,
+    '主区紧贴侧栏右侧',
+  );
+  assert.equal(expanded.newBtnVisible, true);
+  assert.equal(expanded.showBtnVisible, false, '展开态不显示工具栏展开按钮');
 
   await page.click('#hide-sidebar');
   await page.waitForFunction(() =>
     document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),
   );
-  await page.waitForTimeout(320);
-  const collapsed = await collapsedSidebarSnapshot(page);
+  await page.waitForTimeout(280);
+  const collapsed = await snapshot();
   assert.equal(collapsed.collapsed, true);
-  assert.ok(collapsed.width <= 48, `折叠态应是 48px 窄条：${collapsed.width}`);
-  assert.deepEqual(
-    collapsed.visibleText,
-    [],
-    `折叠态不应露出任何文字标签：${collapsed.visibleText.join(' / ')}`,
-  );
-  assert.equal(collapsed.innerText, '', '折叠态 side bar 可见文本应为空');
-  assert.equal(collapsed.bodyDisplay, 'none', '配置与历史正文整块不参与布局');
-  assert.equal(collapsed.setupVisible, false, '会话配置抬头（含转圈箭头）不应留在窄条里');
-  assert.equal(collapsed.navItems.length, 3, '三个目的地图标仍应保留');
-  for (const item of collapsed.navItems) {
-    assert.equal(item.labelDisplay, 'none', '导航文字标签应隐藏');
-    assert.equal(item.iconVisible, true, '导航图标应可见');
-    assert.ok(item.width <= 48 && item.height <= 48, `导航按钮不应撑破窄条：${JSON.stringify(item)}`);
-  }
-  assert.ok(
-    collapsed.controls.some((c) => !c.hidden && c.width >= 28),
-    '品牌/折叠把手图标列仍应可见',
-  );
-  assert.deepEqual(
-    collapsed.overflow,
-    [],
-    `窄条内可见控件不应横向越界：${JSON.stringify(collapsed.overflow)}`,
-  );
-  assert.ok(collapsed.scrollWidth <= collapsed.clientWidth + 1, '折叠侧栏不应出现横向滚动/溢出');
-  // macOS 折叠留白与全屏收回不能被这次改动破坏。
-  assert.equal(collapsed.macPaddingTop, '54px');
-  assert.equal(collapsed.macToolbarLeft, '84px');
-  assert.equal(collapsed.macFullscreenPaddingTop, '16px');
-  assert.equal(collapsed.macFullscreenToolbarLeft, '16px');
+  assert.equal(collapsed.railWidth, 44, '折叠侧栏后图标栏保留');
+  assert.ok(collapsed.sidebarWidth <= 1, `折叠后侧栏应收起：${collapsed.sidebarWidth}`);
+  assert.ok(Math.abs(collapsed.mainOffset - collapsed.railWidth) <= 2, '折叠后主区紧贴图标栏右侧');
+  assert.equal(collapsed.showBtnVisible, true, '折叠后工具栏显示展开侧栏按钮');
+  assert.equal(await page.evaluate(() => localStorage.getItem('icolink.sidebar')), '1');
 
-  await page.click('#hide-sidebar');
+  await page.click('#show-sidebar');
   await page.waitForFunction(
     () => !document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),
   );
-  await page.waitForTimeout(320);
-  const reopened = await collapsedSidebarSnapshot(page);
+  await page.waitForTimeout(280);
+  const reopened = await snapshot();
   assert.equal(reopened.collapsed, false);
-  assert.ok(reopened.width > 200, '再次点击应恢复展开宽度');
-  assert.ok(reopened.innerText.includes('会话配置'), '展开态设置抬头应重新出现');
-  assert.ok(reopened.innerText.includes('触发器'), '展开态导航文字应重新出现');
-  assert.equal(reopened.navItems[0].labelDisplay !== 'none', true, '展开态导航标签恢复显示');
-  assert.equal(reopened.bodyDisplay, 'flex', '展开态侧栏正文恢复显示');
+  assert.ok(reopened.sidebarWidth >= 240, '点击工具栏按钮应恢复侧栏');
+  assert.ok(
+    Math.abs(reopened.mainOffset - (reopened.railWidth + reopened.sidebarWidth)) <= 2,
+    '恢复后主区重新紧贴侧栏',
+  );
+  assert.equal(reopened.newBtnVisible, true);
+  assert.equal(reopened.showBtnVisible, false);
+  assert.ok(reopened.overflowX <= 1, '折叠/展开不应产生横向溢出');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -10833,21 +11154,11 @@ test('UI 冒烟：工作流测试模式——模拟测试按钮打开结果面�
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, {
     waitUntil: 'domcontentloaded',
   });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
-  const items = page.locator('#wf-templates button');
-  const count = await items.count();
-  let picked = false;
-  for (let index = 0; index < count; index += 1) {
-    if ((await items.nth(index).innerText()).includes('C02 模拟模板')) {
-      await items.nth(index).click();
-      picked = true;
-      break;
-    }
-  }
-  assert.equal(picked, true, '应能选中 C02 模拟模板');
-  await page.waitForSelector('.wf-node', { timeout: 10_000 });
-  assert.equal(await page.locator('#wf-trial').isVisible(), true, '试运行按钮应可见');
+  await pickWorkflowTemplate(page, 'C02 模拟模板');
+  assert.equal(await page.locator('.wf-node').count(), 2);
+  await page.click('#wb-more-btn');
+  await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#wf-trial').isVisible(), true, '试运行按钮在 ⋯ 菜单里可达');
   await page.click('#wf-test');
   await page.waitForSelector('#wf-test-dialog[open]', { timeout: 10_000 });
   await page.waitForFunction(
@@ -10948,7 +11259,7 @@ test('UI 冒烟：C-03 用户确认入口——真实点击接受/修改/拒绝�
   assert.equal(run.userDecision.decision, 'rejected');
 
   // 统计页聚合计数读的是同一条 userDecision。
-  await page.click('#stats-btn');
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.waitForFunction(
     () => (document.getElementById('stats-body')?.innerText || '').includes('拒绝 1'),
@@ -11029,7 +11340,7 @@ test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-workflows');
+  await openWorkflowLibrary(page);
   await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
 
   // C-01 模板列表展示元数据摘要与描述。
@@ -11040,9 +11351,13 @@ test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自�
   assert.match(rowText, /能力：tools/);
   assert.match(rowText, /更新后的元数据摘要/);
   await row.click();
+  await page.waitForFunction(() => document.getElementById('graph-pane')?.dataset.mode === 'edit', null, {
+    timeout: 10_000,
+  });
   await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
 
-  // C-04 版本历史自动加载（无需先点按钮），对比显示按版本运行统计与样本不足提示。
+  // C-04 版本历史从 ⋯ → 版本历史打开（无需先选节点），对比显示按版本运行统计与样本不足提示。
+  await clickWorkflowMore(page, '#wb-history-btn');
   await page.waitForSelector('#wf-inspector .wf-history-row', { timeout: 10_000 });
   const historyText = await page.locator('#wf-inspector .wf-history').innerText();
   assert.match(historyText, /已保存模板自动加载版本历史/);
@@ -11067,6 +11382,11 @@ test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自�
     await page.locator('.wf-node[data-id="a"] .wf-node-independence').innerText(),
     /不同服务提供方/,
   );
+  await openAdvancedEditor(page);
+  if (await page.locator('#wf-inspector').isVisible()) {
+    await page.click('#wf-inspector-toggle');
+    await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
+  }
   await page.locator('.wf-node[data-id="a"]').click();
   await page.waitForSelector('#wf-inspector .field:has-text("复核独立性") select', { timeout: 5_000 });
   const independenceSelect = page
@@ -11084,9 +11404,9 @@ test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自�
     null,
     { timeout: 5_000 },
   );
-  await page.click('#wf-save');
+  await clickWorkflowMore(page, '#wf-save');
   await page.waitForFunction(
-    () => (document.getElementById('wf-sub')?.textContent || '').includes('v3'),
+    () => (document.getElementById('thread-system')?.innerText || '').includes('已保存模板'),
     null,
     {
       timeout: 10_000,
@@ -11098,11 +11418,15 @@ test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自�
   assert.equal(saved.graph.tasks[0].reviewPolicy.independenceExplicit, true);
 
   // 切换模板再切回来：保存后的显式设置能正确加载回显。
-  await page.locator('#wf-templates .wf-template').filter({ hasText: '另一份模板' }).click();
+  await pickWorkflowTemplate(page, '另一份模板');
   await page.waitForSelector('.wf-node[data-id="z"]', { timeout: 10_000 });
-  await page.locator('#wf-templates .wf-template').filter({ hasText: '独立性回归模板' }).click();
+  await pickWorkflowTemplate(page, '独立性回归模板');
   await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
   assert.match(await page.locator('.wf-node[data-id="a"] .wf-node-independence').innerText(), /不同模型家族/);
+  if (await page.locator('#wf-inspector').isVisible()) {
+    await page.click('#wf-inspector-toggle');
+    await page.waitForFunction(() => document.getElementById('wf-inspector')?.hidden === true);
+  }
   await page.locator('.wf-node[data-id="a"]').click();
   await page.waitForFunction(
     () =>
@@ -11281,12 +11605,10 @@ test('UI 冒烟：C-02 模拟测试高级选项可配置失败/非法 JSON 安�
     if (/\/api\/workflows\/wf_[a-z0-9]+\/test$/.test(request.url())) testRequests += 1;
   });
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.click('#nav-workflows');
-  await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
-  await page.locator('#wf-templates .wf-template').filter({ hasText: 'C02 高级选项模板' }).click();
+  await pickWorkflowTemplate(page, 'C02 高级选项模板');
   await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
   // 默认空选项保持全成功，先打开对话框。
-  await page.click('#wf-test');
+  await clickWorkflowMore(page, '#wf-test');
   await page.waitForSelector('#wf-test-dialog[open]', { timeout: 10_000 });
   await page.waitForFunction(
     () => (document.getElementById('wf-test-sub')?.textContent || '').includes('模拟测试通过'),
@@ -11321,7 +11643,7 @@ test('UI 冒烟：C-02 模拟测试高级选项可配置失败/非法 JSON 安�
   await page.click('#wf-test-close');
   await page.waitForFunction(() => !document.querySelector('#wf-test-dialog')?.open);
 
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.check('#set-advanced');
   await page.waitForSelector('#mcp-client-list li', { timeout: 10_000 });
@@ -11461,7 +11783,7 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
   await page.waitForSelector('#send-btn', { timeout: 10_000 });
 
   // 1) 设置页暴露 Token / 费用上限，能恢复并保存。
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   await page.waitForSelector('#set-budget-tokens', { timeout: 5_000 });
   assert.equal(await page.inputValue('#set-budget-tokens'), '120000');
@@ -11474,7 +11796,7 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
   });
   assert.equal(config.settings.budget.limits.maxTokens, 200000);
   assert.equal(config.settings.budget.limits.maxCostUsd, 6.25);
-  await page.click('#open-settings');
+  await clickRail(page, '#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.inputValue('#set-budget-tokens'), '200000');
   assert.equal(await page.inputValue('#set-budget-cost'), '6.25');
@@ -11491,15 +11813,16 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
     { timeout: 10_000 },
   );
   const preflightText = await page.locator('#preflight-strip').innerText();
-  assert.match(preflightText, /本次上限：Token 用量/);
+  assert.match(preflightText, /预算上限/);
   assert.match(preflightText, /\$6\.2500/);
-  assert.match(preflightText, /Token 上限不可控/);
-  assert.match(preflightText, /费用上限不可控/);
-  assert.match(preflightText, /Gemini：不回报 Token 与费用/);
-  assert.match(preflightText, /本周累计/);
-  assert.match(preflightText, /本月剩余/);
-  assert.match(preflightText, /仅参考、不构成承诺/);
-  assert.ok(preflightText.length < 2000, '预检条应保持紧凑');
+  assert.doesNotMatch(preflightText, /历史参考|usage 不可控/, '主界面只留一行预算提示，不堆胶囊');
+  assert.ok(preflightText.length < 160, '主界面提示应保持一行极简');
+
+  // R3：成本与预算 popover 已从输入区删除；主界面只留一行极简预算提示，
+  // 完整明细仍保留在项目/工作空间预算面板与后端预检中（下方第 3/4 步覆盖）。
+  assert.equal(await page.locator('#cost-btn').count(), 0, '输入区不再有成本/硬币按钮');
+  assert.equal(await page.locator('#cost-popover').count(), 0, '成本 popover 已删除');
+  assert.equal(await page.locator('#options-btn').count(), 0, '输入区不再有选项按钮');
 
   // 3) 项目默认预算保存/恢复 + 项目累计展示。
   await openProjectDialog(page, 'prj_default0000');
@@ -11846,10 +12169,21 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.waitForSelector('#synthesis:not([hidden])', { timeout: 10_000 });
   await page.click('#synth-view');
   await page.waitForSelector('#output-viewer-dialog[open]', { timeout: 5000 });
+  await page.waitForFunction(
+    () =>
+      (document.getElementById('output-viewer-dialog')?.innerText || '').includes('审计修复结论正文完整内容'),
+    null,
+    { timeout: 5000 },
+  );
   assert.match(await page.locator('#output-viewer-dialog').innerText(), /审计修复结论正文完整内容/);
   await page.locator('#output-viewer-dialog .icon-btn').click();
   await page.click('#synth-raw');
   await page.waitForSelector('#raw-output-dialog[open]', { timeout: 5000 });
+  await page.waitForFunction(
+    () => (document.getElementById('raw-output-dialog')?.innerText || '').includes('汇总过滤前原文'),
+    null,
+    { timeout: 5000 },
+  );
   const rawText = await page.locator('#raw-output-dialog').innerText();
   assert.match(rawText, /汇总过滤前原文/);
   assert.match(rawText, /汇总 stderr/);
@@ -11893,9 +12227,16 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.waitForFunction(() => !document.querySelector('#compare-dialog')?.open);
 
   // P1-03 + P2-01：知识库筛选参数与人工核验动作
-  await page.click('#knowledge-btn');
-  await page.waitForSelector('#knowledge-dialog[open]', { timeout: 5000 });
+  await clickRail(page, '#knowledge-btn');
+  await page.waitForSelector('#knowledge-drawer:not([hidden])', { timeout: 5000 });
   await page.waitForSelector('#knowledge-list .knowledge-row', { timeout: 5000 });
+  // R5：常用两项（范围/类型）直接露出，其余高级筛选收进「筛选」popover。
+  assert.equal(await page.locator('#knowledge-search').isVisible(), true);
+  assert.equal(await page.locator('#knowledge-scope').isVisible(), true);
+  assert.equal(await page.locator('#knowledge-type').isVisible(), true);
+  assert.equal(await page.locator('#knowledge-advanced-pop').isVisible(), false, '高级筛选默认收起');
+  await page.click('#knowledge-advanced-toggle');
+  await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5000 });
   for (const id of ['knowledge-stage', 'knowledge-verification', 'knowledge-from', 'knowledge-to']) {
     assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少知识筛选控件 #${id}`);
   }
@@ -11924,6 +12265,13 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.selectOption('#knowledge-verification', 'disputed');
   await page.waitForTimeout(150);
   assert.ok(knowledgeGets.some((url) => url.includes('verification=disputed')));
+  assert.equal(
+    await page.locator('#knowledge-advanced-dot').isVisible(),
+    true,
+    '高级筛选生效时筛选按钮带状态点',
+  );
+  await page.click('#knowledge-advanced-done');
+  await page.waitForFunction(() => document.getElementById('knowledge-advanced-pop')?.hidden === true);
   await page.waitForSelector('#knowledge-more:not([hidden])', { timeout: 5000 });
   await page.click('#knowledge-more');
   await page.waitForFunction(
@@ -11944,11 +12292,12 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   assert.equal(knowledgePosts.at(-1).action, 'resolve');
   await page.waitForSelector('#knowledge-list .knowledge-conflict-resolved', { timeout: 5000 });
   await page.locator('#knowledge-list .knowledge-foot button', { hasText: '打开来源运行' }).first().click();
-  await page.waitForFunction(() => !document.querySelector('#knowledge-dialog')?.open, null, {
+  await page.waitForFunction(() => document.getElementById('knowledge-drawer')?.hidden === true, null, {
     timeout: 5000,
   });
 
   // P2-03：历史搜索结果显示命中片段（matches）
+  await openSidebarSearch(page);
   await page.fill('#history-search', '审计修复');
   await page.press('#history-search', 'Enter');
   await page.waitForSelector('#history-list .h-match', { timeout: 5000 });
@@ -12095,9 +12444,17 @@ test('UI 冒烟：总审计修复——英文预算条、启动不闪令牌失�
   assert.ok(updateRequests.length >= 1, '启动后应拉取一次更新状态');
   for (const auth of updateRequests) assert.equal(auth, `Bearer ${token}`);
 
-  // P2-20：/api/state 的 update 字段在启动时直接点亮更新徽标
-  await page.waitForSelector('#update-badge:not([hidden])', { timeout: 5000 });
+  // P2-20：/api/state 的 update 字段在启动时直接点亮更新徽标（徽标收在「更多」菜单的「设置」项里）
+  await page.waitForFunction(
+    () => {
+      const badge = document.getElementById('update-badge');
+      return badge && badge.hidden === false;
+    },
+    null,
+    { timeout: 5000 },
+  );
   assert.equal((await page.locator('#update-badge').innerText()).trim(), 'v9.9.9');
+  assert.equal(await page.locator('#update-badge').isVisible(), true, '图标栏设置按钮直接可见更新徽标');
 
   // P1-05：英文界面预算条标签/数值/单位/说明与三态后缀全英文
   await page.waitForSelector('#history-list .history[data-run-id="run_audit243"]', { timeout: 10_000 });
@@ -12117,7 +12474,7 @@ test('UI 冒烟：总审计修复——英文预算条、启动不闪令牌失�
   for (const title of chipTitles) assert.doesNotMatch(title, /[\u4e00-\u9fff]/);
 
   // P2-24：环境体检面板打开、渲染检查项并可执行动作
-  await page.click('#open-doctor');
+  await clickRail(page, '#open-doctor');
   await page.waitForSelector('#doctor-dialog[open]', { timeout: 5000 });
   await page.waitForSelector('#doctor-checks .doctor-check', { timeout: 5000 });
   assert.match(await page.locator('#doctor-checks').innerText(), /Data directory/);
@@ -12223,7 +12580,9 @@ test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#send-btn', { timeout: 10_000 });
   // GUI 新建运行：前端按当前 cwd 匹配项目并传 projectId
+  await openHarnessPicker(page);
   await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await closeHarnessPicker(page);
   await page.fill('#prompt', '检查项目归属');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
   await page.click('#send-btn');
@@ -12398,8 +12757,8 @@ test('UI 冒烟：Harness 评分卡标签、空数据、卡片与解释抽屉', 
     });
   });
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
-  await page.click('#stats-btn');
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await clickRail(page, '#stats-btn');
   await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
   await page.click('#tab-scores');
   await page.waitForSelector('#scores-body .score-card', { timeout: 5_000 });

@@ -54,6 +54,8 @@ export function createEditorState() {
     multi: new Set(),
     // 网格步长（U04 尾项）：吸附与背景点阵共用；只影响拖动落点。
     grid: readStoredGrid(),
+    // R2：简化模式默认关闭高级节点面板/完整字段，按需展开。
+    advanced: false,
   };
 
   return state;

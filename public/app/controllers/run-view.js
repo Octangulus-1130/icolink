@@ -37,7 +37,7 @@ let api, toast, errText, runAction;
 let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
-let trackActiveRun, syncActiveRuns, renderActiveRuns;
+let trackActiveRun, syncActiveRuns;
 let decisionController = null;
 // 渲染指纹（R2-16）与恢复条在途标志（C-05）。
 let tasksSig = '',
@@ -73,7 +73,6 @@ export function createRunViewController(ctx) {
   stopBoardRefresh = ctx.stopBoardRefresh;
   trackActiveRun = ctx.trackActiveRun;
   syncActiveRuns = ctx.syncActiveRuns;
-  renderActiveRuns = ctx.renderActiveRuns;
   startIdleHistoryWatch();
   return {
     updateHeader,
@@ -285,17 +284,20 @@ function renderBudget(run) {
   if (!strip) return;
   const budget = run?.budget;
   const rows = Array.isArray(budget?.usage) ? budget.usage : [];
-  // token 与费用即使没设上限也显示：有回报时展示真实用量，没回报时显示「未知」。
-  const shown = rows.filter(
-    (row) =>
-      row.limit != null || row.key === 'maxTokens' || row.key === 'maxCostUsd' || row.source === 'unknown',
-  );
+  // 只有真的配置了预算上限（或正在等待预算授权）才在顶栏显示预算条；
+  // 没设上限时连 Token/费用「未知」与周/月累计都不常驻，明细收进「成本与预算」popover。
+  const configured = rows.some((row) => row.limit != null);
   const usage = state.runBudgetUsage?.forRunId === run?.id ? state.runBudgetUsage : null;
-  if (!shown.length && !usage) {
+  if (!configured && !budget?.paused) {
     strip.hidden = true;
     strip.replaceChildren();
     return;
   }
+  // 已配置预算时，Token/费用即使没有单项上限也显示（有回报显示真实用量，没回报显示「未知」）。
+  const shown = rows.filter(
+    (row) =>
+      row.limit != null || row.key === 'maxTokens' || row.key === 'maxCostUsd' || row.source === 'unknown',
+  );
   strip.hidden = false;
   const frag = document.createDocumentFragment();
   for (const row of shown) {
@@ -328,7 +330,7 @@ function renderBudget(run) {
     box.append(more, stop);
     frag.append(box);
   }
-  if (usage) appendUsageChips(frag, usage, { compact: true });
+  if (usage && configured) appendUsageChips(frag, usage, { compact: true });
   strip.replaceChildren(frag);
 }
 
@@ -697,7 +699,6 @@ function settleRunUI(run, options = {}) {
     state.cancelPendingRuns?.delete(run.id);
     if (state.liveRunId === run.id) state.liveRunId = null;
     if (!state.activeRuns?.size) stopHistoryWatch();
-    renderActiveRuns?.();
   }
   if (state.settled) return;
   state.settled = true;
@@ -764,6 +765,7 @@ async function loadRecovery() {
   }
   state.recoveryEntries = entries;
   renderRecoveryBadge();
+  composerController?.refresh?.();
   if (!entries.length) {
     ui.recoveryBar.hidden = true;
     return;
@@ -940,9 +942,9 @@ function startIdleHistoryWatch() {
 /** 侧栏「会话」上的待恢复计数：别的视图里也能看见有事等着。 */
 function renderRecoveryBadge() {
   const count = (state.recoveryEntries || []).length;
-  if (ui.navRecoveryBadge) {
-    ui.navRecoveryBadge.hidden = count === 0;
-    ui.navRecoveryBadge.textContent = String(count);
-  }
+  if (ui.navRecoveryBadge)
+    Object.assign(ui.navRecoveryBadge, { hidden: count === 0, textContent: String(count) });
+  if (ui.inboxBadge) Object.assign(ui.inboxBadge, { hidden: count === 0, textContent: String(count) });
   ui.navSessions?.classList.toggle('is-alert', count > 0);
+  ui.railInbox?.classList.toggle('is-alert', count > 0);
 }

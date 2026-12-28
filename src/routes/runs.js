@@ -42,16 +42,24 @@ import { parseKnowledgeEntryFilters } from './knowledge.js';
 import { canRecordDecision } from '../decision-gate.js';
 import { queryRunEvents } from '../event-spill.js';
 import { scopedBudgetView } from './budget.js';
+import {
+  boundGraphView,
+  buildGraphView,
+  diffGraphViews,
+  slimRunForStream,
+  splitChunkText,
+} from '../graph-view.js';
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
+const RATE_MAX_READS = 120;
 
 const BRANCH_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/branch$/;
 const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -266,6 +274,21 @@ async function postTurn(req, res, { core, runId, checkRate }) {
   const body = await readJsonBody(req);
   const origin = core.store.get(runId);
   if (origin) assertProjectScope(core, origin.projectId, origin.cwd);
+  // R5：切换工作目录后的追问按当前目录运行；旧轮次记录各自保留原 cwd。
+  // 未传 cwd（旧客户端 / CLI）时保持原语义：沿用话题最新一轮的工作目录。
+  const wantedCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : '';
+  const hasWorkspace = typeof body.workspace === 'string';
+  const hasProjectId = typeof body.projectId === 'string' && body.projectId.trim() !== '';
+  const turnOverride = {};
+  if (wantedCwd) turnOverride.cwd = wantedCwd;
+  if (hasWorkspace) turnOverride.workspace = body.workspace.trim();
+  else if (wantedCwd) turnOverride.workspace = wantedCwd;
+  if (hasProjectId) {
+    turnOverride.projectId = body.projectId.trim();
+  } else if (wantedCwd) {
+    turnOverride.projectId =
+      projectOwnerForCwd(core.projects, wantedCwd, core.config?.settings?.workspaceRoots || [])?.id || '';
+  }
   const run = await core.orchestrator.continueThread(runId, {
     prompt: body.prompt,
     harnessIds: Array.isArray(body.harnessIds)
@@ -278,6 +301,7 @@ async function postTurn(req, res, { core, runId, checkRate }) {
     materials: normalizeMaterials(body.materials),
     fullAccess: body.fullAccess === true,
     acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+    ...turnOverride,
   });
   const prior = threadView(core, run.id, {
     upToTurn: Math.max(0, (Number(run.turn) || 1) - 1),
@@ -635,6 +659,47 @@ async function postEventsPersist(req, res, { core, runId }) {
   return true;
 }
 
+// 统一 GraphView（批次 1a）：只读投影，无正文、无绝对路径、有界。
+function getGraph(req, res, { core, runId, url, checkReadRate }) {
+  checkReadRate(req);
+  const run = readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const asked = url?.searchParams?.get('projectId');
+  if (asked !== null && asked !== undefined && asked !== '') {
+    const projectId = String(asked).trim();
+    if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+      throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
+    }
+    if (!run.projectId || run.projectId !== projectId) {
+      throw new HttpError(403, '这次运行不属于该项目', 'project_scope_denied');
+    }
+  }
+  let knowledge = null;
+  try {
+    knowledge =
+      typeof core.orchestrator?.knowledgeOf === 'function' ? core.orchestrator.knowledgeOf(runId) : null;
+  } catch {
+    knowledge = null;
+  }
+  const graphView = boundGraphView(buildGraphView(run, { knowledge }));
+  const etag = `"${graphView.revision}"`;
+  if (String(req.headers?.['if-none-match'] || '') === etag) {
+    res.writeHead(304, { ...SECURITY_HEADERS, ETag: etag, 'Cache-Control': 'no-store' });
+    res.end();
+    return true;
+  }
+  const body = JSON.stringify({ graphView });
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    ETag: etag,
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+  return true;
+}
+
 function getStream(req, res, { core, runId }) {
   const run = core.store.get(runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -648,6 +713,8 @@ function getStream(req, res, { core, runId }) {
   let closed = false;
   let ping = null;
   let unsubscribe = () => {};
+  let seq = 0;
+  const threadId = typeof run.threadId === 'string' && run.threadId ? run.threadId : runId;
   const cleanup = () => {
     if (closed) return;
     closed = true;
@@ -662,6 +729,15 @@ function getStream(req, res, { core, runId }) {
       /* 客户端已经断开 */
     }
   };
+  // 统一 seq 包络（v2 增量和旧事件共用一条单调递增序号）。
+  const envelope = (fields) => ({
+    ...fields,
+    v: 2,
+    seq: (seq += 1),
+    ts: new Date().toISOString(),
+    threadId,
+    runId,
+  });
   const send = (event) => {
     if (closed) return;
     try {
@@ -675,15 +751,95 @@ function getStream(req, res, { core, runId }) {
     // 往一条已结束的流里发 ping，连接与订阅一起泄漏。
     if (event.t === 'end') finish();
   };
+  const readRaw = () => {
+    try {
+      return core.store.get?.(runId) || run;
+    } catch {
+      return run;
+    }
+  };
+  const knowledgeOf = () => {
+    try {
+      return typeof core.orchestrator?.knowledgeOf === 'function'
+        ? core.orchestrator.knowledgeOf(runId)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const viewOf = (raw) => boundGraphView(buildGraphView(raw || run, { knowledge: knowledgeOf() }));
+  const sendRun = (raw, kind) => {
+    send(
+      envelope({
+        t: kind,
+        type: kind === 'end' ? 'run.end' : 'run.snapshot',
+        run: slimRunForStream(raw || run) || {},
+      }),
+    );
+  };
+  let currentView = viewOf(run);
+  const sendGraphSnapshot = (view) => {
+    send(envelope({ type: 'graph.snapshot', payload: { graphView: view } }));
+  };
+  const emitGraphDelta = (raw) => {
+    const next = viewOf(raw);
+    const delta = diffGraphViews(currentView, next);
+    currentView = next;
+    if (delta.structural) {
+      sendGraphSnapshot(next);
+      return;
+    }
+    if (!delta.nodes.length) return;
+    // 单条事件最多带 12 个节点增量，超出或结构变化时改发整份 snapshot。
+    if (delta.nodes.length > 12) {
+      sendGraphSnapshot(next);
+      return;
+    }
+    for (const node of delta.nodes) {
+      send(
+        envelope({
+          type: 'graph.node',
+          payload: { nodeId: node.id, node, revision: next.revision },
+        }),
+      );
+    }
+  };
 
-  send({ t: 'run', run: publicRun(run) });
+  sendRun(run, 'run');
+  sendGraphSnapshot(currentView);
   if (isTerminal(run.state)) {
-    send({ t: 'end', run: publicRun(run) });
+    send(envelope({ t: 'end', type: 'run.end', run: slimRunForStream(run) || {} }));
     return true;
   }
 
-  unsubscribe = core.store.subscribe(runId, send);
-  ping = setInterval(() => send({ t: 'ping' }), 15_000);
+  unsubscribe = core.store.subscribe(runId, (event) => {
+    if (!event || typeof event !== 'object' || closed) return;
+    if (event.t === 'run') {
+      const raw = readRaw();
+      sendRun(raw, 'run');
+      emitGraphDelta(raw);
+      return;
+    }
+    if (event.t === 'chunk') {
+      const pieces = splitChunkText(String(event.d || ''), 8192);
+      for (const piece of pieces) {
+        send(envelope({ ...event, d: piece, type: 'step.delta' }));
+      }
+      return;
+    }
+    if (event.t === 'state') {
+      send(envelope({ ...event, type: 'step.state' }));
+      return;
+    }
+    if (event.t === 'end') {
+      const raw = readRaw();
+      emitGraphDelta(raw);
+      sendRun(raw, 'end');
+      return;
+    }
+    send(envelope({ ...event }));
+  });
+  ping = setInterval(() => send(envelope({ t: 'ping' })), 15_000);
   req.on('close', cleanup);
   res.on('close', cleanup);
   return true;
@@ -1121,6 +1277,7 @@ function deleteRun(req, res, { core, runId }) {
 // 由 server 统一 404——不要在这里兜底，否则新增动作会被悄悄接住。
 const RUN_ACTIONS = {
   '': { GET: getRun, DELETE: deleteRun },
+  '/graph': { GET: getGraph },
   '/archive': { POST: postArchiveRun },
   '/events': { GET: getEvents },
   '/events/persist': { POST: postEventsPersist },
@@ -1164,6 +1321,11 @@ export function createRunRoutes({ core }) {
   function checkRate(req) {
     const key = req.socket.remoteAddress || 'local';
     const now = Date.now();
+    if (rateBuckets.size > 64) {
+      for (const [bucketKey, times] of rateBuckets) {
+        if (!times.length || now - times[times.length - 1] >= RATE_WINDOW_MS) rateBuckets.delete(bucketKey);
+      }
+    }
     const bucket = (rateBuckets.get(key) || []).filter((time) => now - time < RATE_WINDOW_MS);
     if (bucket.length >= RATE_MAX_RUNS) {
       throw new HttpError(429, '请求过于频繁，请稍后再试', 'rate_limited');
@@ -1171,9 +1333,26 @@ export function createRunRoutes({ core }) {
     bucket.push(now);
     rateBuckets.set(key, bucket);
   }
+  // 只读 GraphView 单独限频：不和写操作共享桶，也不改变既有写限频。
+  const readBuckets = new Map();
+  function checkReadRate(req) {
+    const key = req.socket.remoteAddress || 'local';
+    const now = Date.now();
+    if (readBuckets.size > 64) {
+      for (const [bucketKey, times] of readBuckets) {
+        if (!times.length || now - times[times.length - 1] >= RATE_WINDOW_MS) readBuckets.delete(bucketKey);
+      }
+    }
+    const bucket = (readBuckets.get(key) || []).filter((time) => now - time < RATE_WINDOW_MS);
+    if (bucket.length >= RATE_MAX_READS) {
+      throw new HttpError(429, '请求过于频繁，请稍后再试', 'rate_limited');
+    }
+    bucket.push(now);
+    readBuckets.set(key, bucket);
+  }
 
   return async function handleRuns(req, res, ctx) {
-    const scope = { ...ctx, core, checkRate };
+    const scope = { ...ctx, core, checkRate, checkReadRate };
     for (const route of TABLE) {
       if (route.method && route.method !== ctx.method) continue;
       const match = route.pattern.exec(ctx.pathname);

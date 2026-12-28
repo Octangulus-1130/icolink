@@ -38,8 +38,9 @@ import { createRunStreamController } from './controllers/run-stream.js';
 import { createDoctorController } from './controllers/doctor.js';
 import { createThreadContextController } from './controllers/thread-context.js';
 import { createSessionList } from './session-list.js';
+import { createWorkbench } from './controllers/workbench.js';
 
-let ui, state, prefs;
+let ui, state, store, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
 let RUN_TEXT, STEP_TEXT, ROLE_TEXT;
 let MAX_RENDER, RESTORE_LIMIT;
@@ -73,16 +74,26 @@ let guideController = null,
   knowledgeController = null;
 let runViewController = null,
   runStreamController = null,
+  workbenchController = null,
   doctorController = null,
   threadContextController = null,
   sessionList = null;
 let currentView = '',
   switchingView = false;
 
+/** 工作目录切换后同步所有读取 state.cwd 的组件（composer 标签 / 侧栏状态分组 / Workbench / 预检）。 */
+function syncCwdChrome() {
+  composerController?.refresh?.();
+  sessionList?.refreshCwd?.();
+  workbenchController?.refreshCwd?.();
+  projectsController?.render?.();
+}
+
 export function createShell(ctx) {
   ({
     ui,
     state,
+    store,
     prefs,
     PROJECT_KEY,
     CWD_KEY,
@@ -137,8 +148,7 @@ export function createShell(ctx) {
 }
 
 const VIEW_KEY = 'icolink.view';
-const SESSION_SETUP_KEY = 'icolink.session.setup';
-const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
+let railThemeSeq = 0;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 
 /**
@@ -150,37 +160,36 @@ const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
 function bindGlobalKeys() {
   document.addEventListener('keydown', (event) => {
     if (document.querySelector('dialog[open]')) return;
-    // ⌘1/2/3 切目的地。输入框里也认：这三个键在任何应用里都不该输入数字。
+    // ⌘1/2/3 切目的地：会话 / 右侧工作流模板抽屉 / 自动化总览。
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       const target = { 1: 'sessions', 2: 'workflows', 3: 'triggers' }[event.key];
-      if (target) {
+      if (target === 'sessions') {
+        event.preventDefault();
+        activateSessions().catch((error) => toast(errText(error), 'error'));
+      } else if (target === 'triggers') {
+        event.preventDefault();
+        if (triggersView?.isOpen?.()) {
+          triggersView.requestClose().catch((error) => toast(errText(error), 'error'));
+        } else {
+          openAutomationDrawer().catch((error) => toast(errText(error), 'error'));
+        }
+      } else if (target) {
         event.preventDefault();
         setView(target);
       }
-    }
-    // 在工作流里按 Esc = 返回会话（先问未保存的改动）。
-    if (event.key === 'Escape' && document.body.dataset.view === 'workflows') {
-      const target = event.target;
-      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
-      if (workflowEditor?.close()) event.preventDefault();
     }
   });
 }
 
 /* ── 侧边栏 ─────────────────────────────────────────────── */
 
-/** 窄屏下侧栏是压在主区上的浮层；宽屏下它只是收成窄条。两种折叠形态要靠它区分。 */
-function isNarrowViewport() {
-  return window.matchMedia('(max-width: 900px)').matches;
-}
-
 function toggleSidebar(force, persist = true) {
   const collapsed =
     typeof force === 'boolean' ? force : !ui.window.classList.contains('is-sidebar-collapsed');
   ui.window.classList.toggle('is-sidebar-collapsed', collapsed);
-  // 宽屏折叠后侧栏还在，把手就留在窄条顶上，工具栏再放一个按钮是重复的；
-  // 窄屏折叠是整块移出画面，没这个按钮就再也叫不出来了。
-  ui.showSidebar.hidden = !(collapsed && isNarrowViewport());
+  // 窄屏折叠是整块移出画面，没这个按钮就再也叫不出来了；宽屏折叠后侧栏也收起，
+  // 只留最左图标栏，同样需要这个按钮把它展开回来。
+  ui.showSidebar.hidden = !collapsed;
   // 这个按钮折叠后动作变成「展开」，标签和 aria 状态要跟着换，
   // 否则读屏和 tooltip 会一直说「折叠侧边栏」——说的和做的是反的。
   const label = collapsed ? '展开侧边栏' : '折叠侧边栏';
@@ -191,6 +200,12 @@ function toggleSidebar(force, persist = true) {
   ui.hideSidebar.setAttribute('aria-expanded', String(!collapsed));
   // 窄屏因为放不下而自动收起时不该写成用户偏好，否则宽屏打开也会莫名其妙地收起。
   if (persist) prefs.set(SIDEBAR_KEY, collapsed ? '1' : '0');
+  // 侧栏收起后里面的菜单/弹层不可见也不可点：一并收掉，避免残留打开状态与越界元素。
+  if (collapsed) {
+    setNewMenu(false);
+    closeInbox();
+    closeComposerPopovers();
+  }
 }
 
 /** 空状态不再放说明或首次使用卡片：内容统一在 ? 使用指南里。 */
@@ -200,8 +215,7 @@ function renderEmpty() {
 
 /** 当前视图的「未保存守卫」。没有守卫或没有改动就返回 null。 */
 function dirtyGuard() {
-  if (currentView === 'workflows') return workflowEditor;
-  if (currentView === 'triggers') return triggersView;
+  if (currentView === 'sessions') return workbenchController?.dirtyGuard?.() || null;
   return null;
 }
 
@@ -222,19 +236,15 @@ async function confirmLeaveCurrentView() {
 function applyViewChrome(next) {
   const panes = [
     [ui.stage, 'sessions'],
-    [ui.viewWorkflows, 'workflows'],
-    [ui.viewTriggers, 'triggers'],
-    [ui.sideSessions, 'sessions'],
-    [ui.sideWorkflows, 'workflows'],
-    [ui.sideTriggers, 'triggers'],
+    [ui.composer, 'sessions'],
+    [ui.graphPane, 'sessions'],
+    [ui.workbenchSplitter, 'sessions'],
   ];
   for (const [element, view] of panes) {
     if (element) element.hidden = view !== next;
   }
   const buttons = {
     sessions: ui.navSessions,
-    workflows: ui.navWorkflows,
-    triggers: ui.navTriggers,
   };
   for (const [key, button] of Object.entries(buttons)) {
     if (!button) continue;
@@ -242,50 +252,77 @@ function applyViewChrome(next) {
     else button.removeAttribute('aria-current');
   }
   prefs.set(VIEW_KEY, next);
-  // 跳到主内容的目标跟着当前视图走（A-04）：工作流/触发器的 <section> 也能接住焦点。
-  const skipTarget = { workflows: '#view-workflows', triggers: '#view-triggers' }[next] || '#stage';
-  ui.skipLink?.setAttribute('href', skipTarget);
+  // 会话是唯一主视图；自动化总览与知识库都是覆盖在其上的低层级抽屉。
+  ui.skipLink?.setAttribute('href', '#stage');
 }
 
 function enterView(next) {
-  if (next === 'workflows') workflowEditor?.open();
-  if (next === 'triggers') triggersView?.open();
-  // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
-  // 一直挂着，回来再开一路，久了会叠出多个。
-  else triggersView?.stop();
-  // 工作流 / 触发器在背后新建了运行时，切回会话要立刻把侧栏更新到最新（R2-12）。
   if (next === 'sessions') {
     composerController.refresh();
     runViewController.refreshHistory();
   }
+  workbenchController?.onView?.(next);
 }
 
 /**
- * 切换目的地。
- *
- * 三个区域互斥：同一时刻只有一个视图、一份侧栏正文。选中态写在
- * `aria-current="page"`（读屏能报「当前页面」），键盘 ⌘1/2/3 直达。
+ * 切换目的地。会话是唯一主视图：右侧工作台承载工作流运行图/草稿/模板库，
+ * 自动化总览与知识库是覆盖在会话上方的低层级抽屉（不换页）。
+ * 旧 `workflows` 深链重定向到会话 + 右侧模板库；旧 `triggers` 深链打开总览抽屉。
  */
 async function setView(name) {
-  const next = VIEW_NAMES.includes(name) ? name : 'sessions';
-  if (switchingView || next === currentView) return;
+  const legacyWorkflows = name === 'workflows';
+  const legacyTriggers = name === 'triggers';
+  const next = 'sessions';
+  if (switchingView) return;
+  if (legacyTriggers) {
+    if (currentView && currentView !== 'sessions') await setView('sessions');
+    triggersView?.open();
+    return;
+  }
+  if (!legacyWorkflows && next === currentView) return;
   // 未保存询问与随后的保存/放弃都算「正在切换」：否则在询问或保存返回前再点一次导航，
   // 会叠出第二个守卫并重复保存（R2-13）。
   switchingView = true;
   try {
-    if (!(await confirmLeaveCurrentView())) return;
+    if (currentView !== next && !(await confirmLeaveCurrentView())) return;
     // 真正离开工作流时再收手势与轮询：取消切换不能把编辑器停掉。
-    if (currentView === 'workflows' && next !== 'workflows') workflowEditor?.suspend?.();
+    if (currentView === 'sessions' && next !== 'sessions') workflowEditor?.suspend?.();
     currentView = next;
     document.body.dataset.view = next;
     applyViewChrome(next);
     enterView(next);
+    if (legacyWorkflows) {
+      await workbenchController?.openLibrary?.(true);
+    }
   } catch (error) {
     // 放弃修改（重新拉模板）等步骤失败：留在原视图、保留草稿，把原因说出来（R2-13）。
     toast(errText(error), 'error');
   } finally {
     switchingView = false;
   }
+}
+
+async function activateSessions() {
+  if (triggersView?.isOpen?.()) {
+    const closed = await triggersView.requestClose();
+    if (!closed) return;
+  }
+  knowledgeController?.close?.();
+  closeInbox();
+  setNewMenu(false);
+  closeComposerPopovers();
+  await setView('sessions');
+}
+
+async function openAutomationDrawer() {
+  knowledgeController?.close?.();
+  closeInbox();
+  setNewMenu(false);
+  closeComposerPopovers();
+  if (document.body.dataset.view && document.body.dataset.view !== 'sessions') {
+    await setView('sessions');
+  }
+  triggersView?.open();
 }
 
 function createSessionControllers() {
@@ -313,6 +350,7 @@ function createSessionControllers() {
     getSettingsController: () => settingsController,
     getRunStreamController: () => runStreamController,
     getRunViewController: () => runViewController,
+    getWorkbenchController: () => workbenchController,
   });
 
   ui.sendBtn.addEventListener('click', () => runStreamController.send());
@@ -323,13 +361,22 @@ function createSessionControllers() {
   workflowEditor = createWorkflowEditor({
     request: api,
     notify: toast,
-    onClose: () => setView('sessions'),
-    onRunStarted: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    onClose: () => workbenchController?.enterRunMode?.(),
+    onRunStarted: (runId, run) => {
+      sessionList.adoptLiveRun(runId, run);
+      workbenchController?.onWorkflowRunStarted?.(runId, run);
+    },
+    onEvent: (type, payload) => workbenchController?.wbEdit?.handleEditorEvent?.(type, payload),
+    onChange: (snapshot) => workbenchController?.wbEdit?.handleEditorChange?.(snapshot),
+    onSelection: (nodeId, node) => workbenchController?.wbEdit?.handleEditorSelection?.(nodeId, node),
   });
   triggersView = createTriggersView({
     request: api,
     notify: toast,
     onRunStarted: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    // 抽屉覆盖工作台时暂停编辑器轮询（运行本身不停），关闭后恢复。
+    onOpen: () => workflowEditor?.suspend?.(),
+    onClose: () => workflowEditor?.resumePolling?.(),
   });
   /* Batch 4a：三个控制器接管自己的入口与事件，主入口不再逐个绑。 */
   /* Batch 4c：输入区控制器（附件 / 环境摘要 / composer 刷新）。 */
@@ -414,7 +461,7 @@ function createSessionControllers() {
     cwdKey: CWD_KEY,
     insidePath,
     autosizePrompt,
-    refreshComposer: () => composerController.refresh(),
+    refreshComposer: () => syncCwdChrome(),
     renderHarnesses: sessionList.renderHarnesses,
     pruneSelection: sessionList.pruneSelection,
     hideSheet,
@@ -422,6 +469,7 @@ function createSessionControllers() {
   guideController.bind();
 }
 
+// eslint-disable-next-line max-lines-per-function -- 控制器装配集中在一处保持接线一致。
 function createViewControllers() {
   artifactsController = createArtifactsController({
     request: api,
@@ -542,7 +590,6 @@ function createViewControllers() {
     stopBoardRefresh: () => runStreamController.stopBoardRefresh(),
     trackActiveRun: sessionList.trackActiveRun,
     syncActiveRuns: sessionList.syncActiveRunsFromList,
-    renderActiveRuns: sessionList.renderActiveRuns,
     showSheet,
     evidenceController,
     refreshStats: () => {
@@ -570,10 +617,27 @@ function createViewControllers() {
     showBoot,
     syncRunControls: sessionList.syncRunControls,
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
-    renderActiveRuns: sessionList.renderActiveRuns,
     syncThreadContext: (run) => threadContextController?.sync(run),
     confirmBudgetDetail: () => budgetController?.confirmDetail?.() || '',
     refreshRunScope: (run) => budgetController?.refreshRunScope?.(run),
+    onStreamEvent: (event) => workbenchController?.handleStreamEvent?.(event),
+    onRunShown: (run) => workbenchController?.onRunShown?.(run),
+    onRunCleared: () => workbenchController?.onRunCleared?.(),
+    onStreamStart: (runId) => workbenchController?.onStreamStart?.(runId),
+    tryDraftCommand: (text) => workbenchController?.wbEdit?.tryDraftCommand?.(text) || { handled: false },
+  });
+  workbenchController = createWorkbench({
+    store,
+    state,
+    ui,
+    prefs,
+    api,
+    apiBlob,
+    toast,
+    errText,
+    getRunStream: () => runStreamController,
+    getWorkflowEditor: () => workflowEditor,
+    loadRun: (id) => runStreamController.loadRun(id),
   });
   threadContextController = createThreadContextController({
     request: api,
@@ -603,6 +667,8 @@ function createViewControllers() {
     ui,
     showSheet,
     hideSheet,
+    closeAutomation: async () =>
+      triggersView?.isOpen?.() ? triggersView.requestClose({ restoreFocus: false }) : true,
     loadRun: (id) => runStreamController.loadRun(id),
   });
   knowledgeController.bind();
@@ -645,6 +711,7 @@ function createHarnessAndProjectControllers() {
     applyTheme,
     renderHistory: sessionList.renderHistory,
     refreshComposer: () => composerController.refresh(),
+    refreshWorkspace: () => syncCwdChrome(),
     showSheet,
     hideSheet,
     localeKey: LOCALE_KEY,
@@ -669,9 +736,16 @@ function createHarnessAndProjectControllers() {
 }
 
 function bindNavigationEvents() {
-  ui.navSessions?.addEventListener('click', () => setView('sessions'));
-  ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
-  ui.navTriggers?.addEventListener('click', () => setView('triggers'));
+  ui.navSessions?.addEventListener('click', () => {
+    activateSessions().catch((error) => toast(errText(error), 'error'));
+  });
+  ui.navTriggers?.addEventListener('click', () => {
+    if (triggersView?.isOpen?.()) {
+      triggersView.requestClose().catch((error) => toast(errText(error), 'error'));
+      return;
+    }
+    openAutomationDrawer().catch((error) => toast(errText(error), 'error'));
+  });
   ui.qualityBtn?.addEventListener('click', () => runViewController.openQuality());
   // 输入材料（A-408）
   ui.materialsBtn?.addEventListener('click', () => materialsController.open());
@@ -688,6 +762,259 @@ function bindNavigationEvents() {
   });
 }
 
+/* ── 新外壳：极窄图标栏 / 侧栏搜索与筛选 / 输入区弹出层 ── */
+
+function setPopover(button, panel, open) {
+  if (!panel) return;
+  panel.hidden = !open;
+  button?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  button?.classList.toggle('is-open', open);
+}
+
+function closeComposerPopovers(except = null) {
+  if (except !== ui.harnessPopover) setPopover(ui.harnessPickerBtn, ui.harnessPopover, false);
+}
+
+function setNewMenu(open) {
+  const menu = ui.newMenu;
+  if (!menu) return;
+  menu.hidden = !open;
+  ui.newBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  ui.newBtn?.classList.toggle('is-open', open);
+  if (open) {
+    const first = menu.querySelector('button:not([hidden]):not([disabled])');
+    first?.focus();
+  }
+}
+
+function closeInbox() {
+  const hadFocus = ui.inboxPanel?.contains(document.activeElement);
+  if (ui.inboxPanel) ui.inboxPanel.hidden = true;
+  ui.railInbox?.setAttribute('aria-expanded', 'false');
+  if (hadFocus) ui.railInbox?.focus();
+}
+
+function renderInbox() {
+  if (!ui.inboxBody) return;
+  const entries = Array.isArray(state.recoveryEntries) ? state.recoveryEntries : [];
+  const frag = document.createDocumentFragment();
+  if (!entries.length) {
+    frag.append(elem('p', 'popover-empty', t('暂无待处理事项')));
+  } else {
+    frag.append(elem('p', 'inbox-lead', t('有 {n} 个会话可以恢复继续执行。', { n: entries.length })));
+    const first = entries[0];
+    const title = firstLine(first?.prompt || first?.title || '') || t('未命名会话');
+    frag.append(elem('p', 'inbox-item', title));
+    const actions = elem('div', 'inbox-actions');
+    const apply = elem('button', 'btn btn-primary btn-sm', t('继续执行'));
+    apply.type = 'button';
+    apply.addEventListener('click', () => {
+      closeInbox();
+      ui.recoveryApply?.click();
+    });
+    const drop = elem('button', 'btn btn-quiet btn-sm', t('忽略'));
+    drop.type = 'button';
+    drop.addEventListener('click', () => {
+      closeInbox();
+      ui.recoveryDrop?.click();
+    });
+    actions.append(apply, drop);
+    frag.append(actions);
+  }
+  ui.inboxBody.replaceChildren(frag);
+}
+
+function setInbox(open) {
+  if (!ui.inboxPanel) return;
+  if (open) renderInbox();
+  ui.inboxPanel.hidden = !open;
+  ui.railInbox?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    const target = ui.inboxClose || ui.inboxBody?.querySelector('button');
+    target?.focus?.();
+  }
+}
+
+function setSidebarFilter(open) {
+  if (!ui.historyFilterPop) return;
+  ui.historyFilterPop.hidden = !open;
+  ui.historyFilterToggle?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  ui.historyFilterToggle?.classList.toggle('is-open', open);
+}
+
+function clearSidebarFilters() {
+  const hadSearch = Boolean(
+    (state.historySearch?.active && state.historySearch.query) || ui.historySearch?.value.trim(),
+  );
+  if (hadSearch && ui.historySearch) {
+    ui.historySearch.value = '';
+    ui.historySearch.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  if (ui.modeFilter) ui.modeFilter.value = '';
+  if (ui.historyProject) ui.historyProject.value = '';
+  if (ui.historyFrom) ui.historyFrom.value = '';
+  if (ui.historyTo) ui.historyTo.value = '';
+  // 值全部归零后只触发一次变更：有搜索时按清空后的条件重查，否则直接重绘（含筛选圆点）。
+  if (ui.modeFilter) ui.modeFilter.dispatchEvent(new Event('change', { bubbles: true }));
+  else sessionList?.renderHistory?.();
+}
+
+async function toggleRailTheme() {
+  const root = document.documentElement;
+  const previous = state.settings?.theme || 'system';
+  const resolved =
+    root.dataset.theme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const next = resolved === 'dark' ? 'light' : 'dark';
+  const applyLocal = (theme) => {
+    applyTheme(theme === 'system' ? '' : theme);
+    if (state.settings) state.settings = { ...state.settings, theme };
+    if (ui.setTheme) ui.setTheme.value = theme;
+  };
+  const seq = ++railThemeSeq;
+  applyLocal(next);
+  try {
+    const data = await api('/api/settings', { method: 'PATCH', body: { theme: next } });
+    // 连续快速切换时只认最后一次响应，避免旧响应把主题改回去。
+    if (seq !== railThemeSeq) return;
+    if (data?.settings && state.settings) {
+      applyLocal(['light', 'dark'].includes(data.settings.theme) ? data.settings.theme : next);
+    }
+  } catch (error) {
+    if (seq !== railThemeSeq) return;
+    if (error?.code !== 'unauthorized') {
+      applyLocal(['light', 'dark'].includes(previous) ? previous : 'system');
+      toast(errText(error), 'error');
+    }
+  }
+}
+
+function bindShellChromeEvents() {
+  // 主区顶部「＋ 新建」：新建会话 / 空白流程 / 从模板开始（唯一新建入口）。
+  ui.newBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = ui.newMenu?.hidden !== false;
+    closeComposerPopovers();
+    closeInbox();
+    setNewMenu(open);
+  });
+  ui.newMenu?.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') {
+      window.setTimeout(() => {
+        if (document.querySelector('dialog[open]')) return;
+        if (ui.newMenu.contains(document.activeElement)) return;
+        if (document.activeElement === ui.newBtn) return;
+        setNewMenu(false);
+      }, 0);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const list = [...ui.newMenu.querySelectorAll('button:not([hidden]):not([disabled])')];
+    if (!list.length) return;
+    event.preventDefault();
+    const current = list.indexOf(document.activeElement);
+    let next = current;
+    if (event.key === 'ArrowDown') next = (current + 1) % list.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + list.length) % list.length;
+    else if (event.key === 'Home') next = 0;
+    else next = list.length - 1;
+    list[next].focus();
+  });
+  ui.newMenu?.addEventListener('click', (event) => {
+    const item = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!item) return;
+    setNewMenu(false);
+    if (item.id === 'new-session-item') {
+      sessionList.startNewSession('');
+    } else if (item.id === 'new-blank-item') {
+      sessionList.startNewSession('');
+      workbenchController?.openBlankFlow?.();
+    } else if (item.id === 'new-template-item') {
+      sessionList.startNewSession('');
+      workbenchController?.openTemplates?.();
+    }
+  });
+
+  // 主题切换（左侧图标栏底部，单一入口；设置里仍可选具体主题）。
+  ui.railTheme?.addEventListener('click', () => {
+    void toggleRailTheme();
+  });
+
+  // 收件箱（左侧图标栏，角标 = 可恢复会话数）。
+  ui.railInbox?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeComposerPopovers();
+    setNewMenu(false);
+    setInbox(ui.inboxPanel?.hidden !== false);
+  });
+  ui.inboxClose?.addEventListener('click', () => closeInbox());
+
+  // 侧栏：常驻搜索框 + 筛选 popover。
+  ui.historyFilterToggle?.addEventListener('click', () => {
+    const open = ui.historyFilterPop?.hidden !== false;
+    setSidebarFilter(open);
+  });
+  ui.historyFilterClear?.addEventListener('click', () => clearSidebarFilters());
+
+  // 输入区模型选择弹层。
+  ui.harnessPickerBtn?.addEventListener('click', () => {
+    const open = ui.harnessPopover?.hidden !== false;
+    closeComposerPopovers(ui.harnessPopover);
+    setPopover(ui.harnessPickerBtn, ui.harnessPopover, open);
+  });
+
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    // 弹窗内点击（含关闭按钮）不改外壳弹出层状态：关闭弹窗后焦点/菜单要能回到触发项。
+    if (target.closest('dialog')) return;
+    // 从弹层点开某个 Harness 的详情后收起弹层：配置弹窗关闭时不会残留遮挡输入区。
+    if (target.closest('.harness-popover .harness-main') || target.closest('.harness-popover #add-harness')) {
+      window.setTimeout(() => setPopover(ui.harnessPickerBtn, ui.harnessPopover, false), 0);
+    }
+    if (
+      ui.newMenu &&
+      ui.newMenu.hidden === false &&
+      !target.closest('#new-menu') &&
+      !target.closest('#new-btn')
+    ) {
+      setNewMenu(false);
+    }
+    if (
+      ui.inboxPanel &&
+      ui.inboxPanel.hidden === false &&
+      !target.closest('#inbox-panel') &&
+      !target.closest('#rail-inbox')
+    ) {
+      closeInbox();
+    }
+    if (
+      ui.historyFilterPop &&
+      ui.historyFilterPop.hidden === false &&
+      !target.closest('#history-filter-pop') &&
+      !target.closest('#history-filter-toggle')
+    ) {
+      setSidebarFilter(false);
+    }
+    const anchor = target.closest('.popover-anchor');
+    if (!anchor) closeComposerPopovers();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+    if (ui.harnessPopover?.hidden === false) {
+      closeComposerPopovers();
+      ui.harnessPickerBtn?.focus();
+    } else if (ui.newMenu?.hidden === false) {
+      setNewMenu(false);
+      ui.newBtn?.focus();
+    } else if (ui.inboxPanel?.hidden === false) {
+      closeInbox();
+      ui.railInbox?.focus();
+    } else if (ui.historyFilterPop?.hidden === false) {
+      setSidebarFilter(false);
+      ui.historyFilterToggle?.focus();
+    }
+  });
+}
 function bindInteractionEvents() {
   /* 项目与共享（P-309 / C02）：项目控制器接管入口与事件。 */
   // 未保存修改（UI-01）：三选一的按钮与 Esc 统一在 unsaved.js 里绑一次。
@@ -719,11 +1046,6 @@ function bindInteractionEvents() {
     const text = ui.boardBody.textContent.trim();
     if (text) copyText(text, ui.copyBoard);
   });
-  ui.newBtn.addEventListener('click', () => {
-    // 不预设工作空间（置空）：没指定目录的会话归入「无归属会话」。
-    sessionList.startNewSession('');
-  });
-
   ui.prompt.addEventListener('input', () => {
     autosizePrompt();
     composerController.refresh();
@@ -747,41 +1069,6 @@ function bindInteractionEvents() {
     runStreamController.send();
   });
 
-  ui.roundsInput.addEventListener('change', () => {
-    const raw = ui.roundsInput.value.trim();
-    const parsed = Number.parseInt(raw, 10);
-    // 非法输入不再静默回到 4：保留上一次合法值，并把范围提示标红一会儿。
-    const valid = Number.isFinite(parsed) && parsed >= 1 && parsed <= 12 && String(parsed) === raw;
-    if (!valid) {
-      ui.roundsInput.value = String(state.rounds);
-      ui.roundsInput.setAttribute('aria-invalid', 'true');
-      ui.roundsHint?.classList.add('is-error');
-      window.setTimeout(() => {
-        ui.roundsInput.removeAttribute('aria-invalid');
-        ui.roundsHint?.classList.remove('is-error');
-      }, 1600);
-      return;
-    }
-    state.rounds = parsed;
-    ui.roundsInput.value = String(parsed);
-    composerController.refresh();
-  });
-
-  ui.synthToggle.addEventListener('change', () => {
-    state.synthesize = ui.synthToggle.checked;
-    composerController.refresh();
-  });
-
-  ui.synthBy.addEventListener('change', () => {
-    state.synthesizerId = ui.synthBy.value;
-  });
-
-  // 完全访问不再写设置：这里只记录「本次」的意图，发送前还会再确认一次。
-  // 不发请求、不重新探测，也就不会出现「勾一下就把全局权限打开了」。
-  ui.fullAccessToggle.addEventListener('change', () => {
-    state.fullAccess = ui.fullAccessToggle.checked;
-  });
-
   /* 设置与工作目录：由 settings 控制器接管（事件在它自己的 bind 里）。 */
 
   /* 使用指南（含快速开始）：由 guide 控制器接管。 */
@@ -796,15 +1083,8 @@ function bindInteractionEvents() {
     composerController.refresh();
   });
 
-  // 这个按钮现在是「折叠/展开」的切换开关：宽屏折叠后侧栏收成窄条，
-  // 把手还是它自己，只能靠它展开回来。窄屏下另有一个工具栏按钮兜底。
-  // 会话配置折叠：记住用户的选择；「新建会话」从属于这一栏，随之一起收起/展开。
-  if (ui.sessionSetup) {
-    ui.sessionSetup.open = prefs.get(SESSION_SETUP_KEY, '1') !== '0';
-    ui.sessionSetup.addEventListener('toggle', () =>
-      prefs.set(SESSION_SETUP_KEY, ui.sessionSetup.open ? '1' : '0'),
-    );
-  }
+  // 新外壳：极窄图标栏 / 侧栏搜索与筛选 / 输入区弹出层。
+  bindShellChromeEvents();
   ui.hideSidebar.addEventListener('click', () => toggleSidebar());
   ui.showSidebar.addEventListener('click', () => toggleSidebar(false));
   // 工作流 / 触发器在窄屏不显示公共工具栏，页头各有一个只在窄屏露面的
@@ -859,11 +1139,6 @@ function bindGlobalEvents() {
       event.preventDefault();
       toggleSidebar();
       return;
-    }
-    if (meta && event.key.toLowerCase() === 'k') {
-      event.preventDefault();
-      ui.prompt.focus();
-      ui.prompt.select();
     }
   });
 
@@ -977,9 +1252,16 @@ async function boot() {
     // P2-19/P2-20：启动完成、token 就绪后再拉更新状态并低频轮询；徽标已由
     // /api/state 的 update 字段初始化。
     settingsController?.startUpdateWatch?.();
-    // 上次停在哪个目的地就回到哪里。放在遮罩撤掉之后：编辑器会自己拉模板，
-    // 让它跟首屏并行，而不是先把窗口挡住再加载。
-    setView(prefs.get(VIEW_KEY, 'sessions'));
+    // 上次停在哪个目的地就回到哪里；旧 `workflows` 深链兼容映射到会话 + 右侧模板库。
+    const savedView = prefs.get(VIEW_KEY, 'sessions');
+    if (savedView === 'workflows') {
+      await setView('sessions');
+      await workbenchController?.openLibrary?.(true);
+    } else {
+      await setView('sessions');
+      // 旧 `icolink.view='triggers'` 深链兼容：回到会话并打开自动化总览抽屉，不再有独立页。
+      if (savedView === 'triggers') triggersView?.open();
+    }
     // 恢复提示不挡住启动：慢一点出现也比让用户盯着遮罩强。
     runViewController.loadRecovery().catch((error) => noteBackgroundError('恢复提示加载', error));
     composerController.refresh();
@@ -989,12 +1271,10 @@ async function boot() {
     toggleSidebar(narrow.matches ? true : savedSidebar === '1', false);
     narrow.addEventListener('change', (event) => {
       if (event.matches) toggleSidebar(true, false);
-      // 宽屏折叠后侧栏是窄条、把手就在里面，这个工具栏按钮永远多余；
-      // 从窄屏拖回宽屏时也要把它收掉，否则会一直挂在标题左边。
-      else ui.showSidebar.hidden = true;
+      else ui.showSidebar.hidden = !ui.window.classList.contains('is-sidebar-collapsed');
     });
     autosizePrompt();
-    ui.prompt.focus();
+    if (!document.querySelector('.r5-drawer:not([hidden])')) ui.prompt.focus();
 
     // 窗口变窄时列数要跟着收敛，否则卡片会横向溢出被切掉。
     let resizeTimer = 0;

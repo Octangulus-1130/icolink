@@ -88,20 +88,26 @@ function quickRoots() {
 // 就退到导航入口或侧栏把手；都没有就回到居中卡片（只有蒙版虚化，不画框）。
 const TOUR_TARGETS = {
   1: [],
-  2: ['#session-setup', '#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  2: ['#side-sessions', '#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
   3: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  4: ['.section-history', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  5: ['.wf-toolbar', '#nav-workflows', '#show-sidebar', '.nav-drawer-btn'],
-  6: ['.trg-head', '#nav-triggers', '#show-sidebar', '.nav-drawer-btn'],
-  7: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
-  8: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
-  9: ['#harness-list', '#session-setup', '#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  4: ['.section-history', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
+  5: ['.wf-toolbar', '#wb-more-btn', '#new-btn', '#graph-pane', '#show-sidebar', '.nav-drawer-btn'],
+  6: ['.automation-toolbar', '#nav-triggers', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
+  7: ['#open-settings', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
+  8: ['#open-doctor', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
+  9: ['#harness-picker-btn', '#harness-popover', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
   10: [],
   11: [],
 };
-// 卡片优先贴在哪边：底部输入区放上面，页头工具条放下面，侧栏 / 品牌行 / 导航入口放右边。
+// 卡片优先贴在哪边：底部输入区放上面，页头工具条 / 侧栏按钮放下面或右侧。
 // 放不下就按 右 → 下 → 上 → 左 换边；没有列出的目标默认先试右边。
-const TOUR_PLACE_BY_TARGET = { '#composer': 'top', '.wf-toolbar': 'bottom', '.trg-head': 'bottom' };
+const TOUR_PLACE_BY_TARGET = {
+  '#composer': 'top',
+  '#new-btn': 'bottom',
+  '#wb-more-btn': 'bottom',
+  '.wf-toolbar': 'bottom',
+  '.automation-toolbar': 'bottom',
+};
 const TOUR_SIDES = ['right', 'bottom', 'top', 'left'];
 const TOUR_EDGE = 12; // 卡片离视口边缘
 const TOUR_GAP = 16; // 卡片离高亮框
@@ -177,7 +183,7 @@ function visibleTourBox(node) {
   const width = box.right - box.left;
   const height = box.bottom - box.top;
   if (width < 24 || height < 14) return null;
-  // 宽屏收起侧栏时，里面的整块内容只剩 48px 窄条：不把被裁掉大半的区域当成目标。
+  // 宽屏收起侧栏时，里面的整块内容只剩窄条：不把被裁掉大半的区域当成目标。
   if (width < rect.width * 0.6 && width < 160) return null;
   // 图标按钮可以很小；但表单 / 列表 / 面板类的容器若只剩窄条，框出来没有意义。
   if (!node.matches('button') && width < 120) return null;
@@ -356,8 +362,8 @@ function applyTourLayout() {
   let width = baseWidth;
   if (place === 'right') {
     width = Math.min(baseWidth, space.right);
-    // 桌面无边框窗口的右上角是系统按钮：贴着顶部摆右侧时，把卡片右缘收在按钮区左边。
-    if (document.body.classList.contains('is-app') && hole.top < 60) {
+    // 桌面无边框窗口的右上角是系统按钮：卡片会压到按钮区时，把右缘收在按钮区左边。
+    if (document.body.classList.contains('is-app') && hole.right + TOUR_GAP + width > vw - 152) {
       const room = vw - 152 - (hole.right + TOUR_GAP);
       if (room >= 300 && width > room) width = room;
     }
@@ -527,7 +533,7 @@ function renderQuickCwdNote() {
   const value = String(ui.tourCwd?.value || '').trim();
   const roots = quickRoots();
   if (!value) {
-    ui.tourCwdNote.textContent = t('留空表示沿用当前工作目录；之后可以在输入框左侧的目录按钮里随时更换。');
+    ui.tourCwdNote.textContent = t('留空表示沿用当前工作目录；之后可以在输入框下方的当前目录里随时更换。');
     return;
   }
   ui.tourCwdNote.textContent = roots.some((root) => insidePath(value, root))
@@ -579,7 +585,7 @@ async function finishQuick() {
   const roots = [...quickRoots()];
   const { nextRoots, tooMany } = quickRootsWith(cwd, roots);
   if (tooMany) {
-    ui.tourCwdNote.textContent = t('最多保存 8 个工作目录，先在输入区左侧的「工作目录」里移除一个。');
+    ui.tourCwdNote.textContent = t('最多保存 8 个工作目录，先在输入框下方的目录选择弹窗里移除一个。');
     return false;
   }
   const patch = quickSettingsPatch(roots, nextRoots);

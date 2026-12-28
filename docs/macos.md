@@ -101,8 +101,9 @@ ELECTRON_RUN_AS_NODE=1 /Applications/iColink.app/Contents/MacOS/iColink \
     原生红黄绿交通灯；隐藏 Windows 风格的自绘最小化/最大化/关闭按钮
     （`body.is-mac .win-controls { display: none }`）；
   - Windows / Linux：仍是无边框窗口 + 自绘按钮，行为不变。
-- 顶部留白：`public/styles.css` 的 `body.is-mac` 规则为左侧品牌行留 82px；
-  侧栏折叠时给主工具栏让位；原生全屏（`is-fullscreen`）时收回留白。
+- 顶部留白：R3 单一侧栏（无 48px 图标栏）由 `public/styles/redesign.css` 与 `public/styles/r3.css` 的 `body.is-mac` 规则让出原生交通灯区
+  （侧栏头部左缩进 34px 对齐原 82px 起点，`is-fullscreen` 时收回 14px）；原有 `.brand` 规则保留作历史兼容；
+  侧栏折叠时工具栏恢复常规左内边距；原生全屏（`is-fullscreen`）时收回留白。
 - 原生菜单（`desktop/menu.js`）：macOS 始终挂应用 / 编辑 / 窗口菜单，
   Cmd+Q 退出、Cmd+W 关闭窗口（收进隐藏窗口，Dock 图标 / 托盘可唤起同一窗口）、
   Cmd+C/V/X/A/Z 走系统 role，窗口菜单带缩放 role（Cmd+Plus / Cmd+- / Cmd+0 的

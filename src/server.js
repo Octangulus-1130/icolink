@@ -28,6 +28,7 @@ import { createShareRoutes } from './routes/shares.js';
 import { createUpdateRoutes } from './routes/updates.js';
 import { createUploadRoutes } from './routes/uploads.js';
 import { createRunRoutes } from './routes/runs.js';
+import { createThreadRoutes } from './routes/threads.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createDoctorRoutes } from './routes/doctor.js';
@@ -132,7 +133,6 @@ export const STATIC_FILES = new Map([
   ['/triggers-controller.js', ['triggers-controller.js', 'text/javascript; charset=utf-8']],
   // Batch 6：触发器视图拆出的格式化、向导与测试结果三个模块。
   ['/triggers-format.js', ['triggers-format.js', 'text/javascript; charset=utf-8']],
-  ['/triggers-wizard.js', ['triggers-wizard.js', 'text/javascript; charset=utf-8']],
   ['/trigger-test-view.js', ['trigger-test-view.js', 'text/javascript; charset=utf-8']],
   ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
   ['/node-explain.js', ['node-explain.js', 'text/javascript; charset=utf-8']],
@@ -154,6 +154,30 @@ export const STATIC_FILES = new Map([
   ['/confirm.js', ['confirm.js', 'text/javascript; charset=utf-8']],
   // 全语言：服务端错误码的英文文案。
   ['/error-i18n.js', ['error-i18n.js', 'text/javascript; charset=utf-8']],
+  // 批次 1a：常驻双视窗 / store / 只读运行画布 / 检查器 / 命令面板。
+  ['/styles/workbench.css', ['styles/workbench.css', 'text/css; charset=utf-8']],
+  ['/styles/workbench-inspector.css', ['styles/workbench-inspector.css', 'text/css; charset=utf-8']],
+  ['/styles/redesign.css', ['styles/redesign.css', 'text/css; charset=utf-8']],
+  ['/styles/wb-workflow.css', ['styles/wb-workflow.css', 'text/css; charset=utf-8']],
+  ['/styles/r3.css', ['styles/r3.css', 'text/css; charset=utf-8']],
+  ['/styles/r4.css', ['styles/r4.css', 'text/css; charset=utf-8']],
+  ['/styles/r5.css', ['styles/r5.css', 'text/css; charset=utf-8']],
+  ['/styles/r5-drawers.css', ['styles/r5-drawers.css', 'text/css; charset=utf-8']],
+  ['/styles/r5-knowledge.css', ['styles/r5-knowledge.css', 'text/css; charset=utf-8']],
+  ['/app/drawer.js', ['app/drawer.js', 'text/javascript; charset=utf-8']],
+  ['/app/store/store.js', ['app/store/store.js', 'text/javascript; charset=utf-8']],
+  ['/app/store/entities.js', ['app/store/entities.js', 'text/javascript; charset=utf-8']],
+  ['/app/store/selectors.js', ['app/store/selectors.js', 'text/javascript; charset=utf-8']],
+  ['/app/store/sync.js', ['app/store/sync.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/workbench.js', ['app/controllers/workbench.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/wb-edit.js', ['app/controllers/wb-edit.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph-patch.js', ['app/graph-patch.js', 'text/javascript; charset=utf-8']],
+  ['/workflows/operators.js', ['workflows/operators.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph/model.js', ['app/graph/model.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph/graph-canvas.js', ['app/graph/graph-canvas.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph/node-inspector.js', ['app/graph/node-inspector.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph/command-palette.js', ['app/graph/command-palette.js', 'text/javascript; charset=utf-8']],
+  ['/app/graph/palette-actions.js', ['app/graph/palette-actions.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
@@ -703,6 +727,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const updateRoutes = createUpdateRoutes({ appRuntime, getChecker: getUpdateChecker });
   const uploadRoutes = createUploadRoutes({ core });
   const runRoutes = createRunRoutes({ core });
+  const threadRoutes = createThreadRoutes({ core });
   const historyRoutes = createHistoryRoutes({ core });
   const knowledgeRoutes = createKnowledgeRoutes({ core });
   const doctorRoutes = createDoctorRoutes({ core });
@@ -745,6 +770,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     doctorRoutes,
     diagnosticsRoutes,
     budgetRoutes,
+    threadRoutes,
     runRoutes,
     mcpClientRoutes,
     projectRoutes,

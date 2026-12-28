@@ -26,7 +26,7 @@ function defaultHarnesses(ctx) {
     .slice(0, 2);
 }
 
-function newDraft(ctx) {
+function newDraft(ctx, { silent = false } = {}) {
   const { state, t, cancelPointerGestures, stopPolling, render } = ctx;
   // 新建草稿也要作废在途的模板切换（R2-10）。
   state.templateSeq = (state.templateSeq || 0) + 1;
@@ -36,6 +36,10 @@ function newDraft(ctx) {
   const first = createNode('agent', { x: 80, y: 80 });
   first.id = nextNodeId([]);
   first.title = t('任务 1');
+  // R2 简化默认值：空白画布的第一个任务带可运行说明与自动分配的执行者，
+  // 用户只需改必要的地方就能直接运行（步骤压缩目标）。
+  first.description = t('完成这一步任务并说明结果。');
+  first.assignedHarness = defaultHarnesses(ctx)[0] || null;
   state.current = {
     id: '',
     name: t('未命名工作流'),
@@ -77,9 +81,10 @@ function newDraft(ctx) {
   state.pan = { x: 24, y: 24 };
   ctx.view.clearFitNotice?.();
   render();
+  ctx.onEvent?.('draft:new', { silent });
 }
 
-async function selectTemplate(ctx, id) {
+async function selectTemplate(ctx, id, { silent = false } = {}) {
   const { state, request, cancelPointerGestures, stopPolling, render } = ctx;
   const { fitView } = ctx.view;
   const seq = (state.templateSeq = (state.templateSeq || 0) + 1);
@@ -116,8 +121,14 @@ async function selectTemplate(ctx, id) {
     /* 隐私模式下写不了，不影响使用 */
   }
   render();
-  // 打开模板先看全貌：7 个节点在 1080px 宽里默认会有一半在视野外。
-  fitView();
+  // 打开模板先看全貌：允许略低于手动适配的可读下限，避免节点被左右裁切。
+  fitView({ contain: true });
+  ctx.onEvent?.('template:open', {
+    id: state.current?.id || '',
+    name: state.current?.name || '',
+    version: state.current?.version || 1,
+    silent,
+  });
 }
 
 function fillSelect(select, entries, current) {
@@ -555,8 +566,8 @@ function closeExamples(ctx) {
 export function createWorkflowTemplates(ctx) {
   return {
     renderTemplateList: () => renderTemplateList(ctx),
-    newDraft: () => newDraft(ctx),
-    selectTemplate: (id) => selectTemplate(ctx, id),
+    newDraft: (opts) => newDraft(ctx, opts),
+    selectTemplate: (id, opts) => selectTemplate(ctx, id, opts),
     switchTemplate: (id) => switchTemplate(ctx, id),
     confirmDiscard: (message) => confirmDiscard(ctx, message),
     openExamples: () => openExamples(ctx),

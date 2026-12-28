@@ -1,9 +1,10 @@
-/* icolink · 知识库（P1-1）
+/* icolink · 知识库（R5：右侧低层级抽屉）
    读持久化的知识条目：按范围（项目 / 工作区 / 当前运行）隔离，支持关键词、
-   类型筛选与分页；每条可跳回来源运行。不提供无范围全库查询。 */
+   类型筛选与常用高级筛选；每条可跳回来源运行。不提供无范围全库查询。 */
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { closeDrawer, openDrawer, trapFocus } from '../drawer.js';
 
 const TYPE_TEXT = {
   fact: '事实',
@@ -70,6 +71,16 @@ function runTitle(run) {
     run.id ||
     ''
   );
+}
+
+function shortTime(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const at = Date.parse(text);
+  if (!Number.isFinite(at)) return text.slice(0, 16);
+  const date = new Date(at);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 // eslint-disable-next-line complexity -- 范围选项按项目/工作空间/话题/运行合并去重，线性分支集中一处
@@ -164,21 +175,49 @@ function buildParams(ui, cursor, reset) {
   return params;
 }
 
+function hasAdvancedFilters(ui) {
+  return Boolean(
+    ui.knowledgeKind?.value ||
+    ui.knowledgeStatus?.value ||
+    ui.knowledgeConflict?.value ||
+    ui.knowledgeStage?.value ||
+    ui.knowledgeVerification?.value ||
+    ui.knowledgeFrom?.value ||
+    ui.knowledgeTo?.value,
+  );
+}
+
+function syncAdvancedDot(ui) {
+  if (!ui.knowledgeAdvancedDot) return;
+  ui.knowledgeAdvancedDot.hidden = !hasAdvancedFilters(ui);
+  ui.knowledgeAdvancedToggle?.classList.toggle('is-active', hasAdvancedFilters(ui));
+}
+
 // eslint-disable-next-line complexity -- 条目徽标/证据/关联/人工裁决按钮逐项组装，线性分支集中一处
 function entryRow(entry, deps) {
-  const { ui, hideSheet, loadRun, notify, errorText, request, reload } = deps;
+  const { close, loadRun, notify, errorText, request, reload } = deps;
   const li = elem('li', 'knowledge-row knowledge-handoff-row');
+  if (entry.id) li.dataset.entryId = String(entry.id);
   const kind = kindOf(entry);
   const status = statusOf(entry);
   const conflictState = entry.conflictState || 'none';
   const head = elem('div', 'knowledge-head');
-  head.append(
-    elem('span', 'knowledge-kind knowledge-handoff-kind', t(KIND_TEXT[kind] || entry.type || '事实')),
-    elem('span', 'knowledge-status-badge', t(STATUS_TEXT[status] || status || '待处理')),
-    elem('span', 'knowledge-type', t(TYPE_TEXT[entry.type] || entry.type || '事实')),
-    elem('span', 'knowledge-stage', t(STAGE_TEXT[entry.stage] || entry.stage || '草稿')),
-    elem('span', 'knowledge-verify', t(VERIFY_TEXT[entry.verification] || entry.verification || '待验证')),
+  const typeLabel = t(TYPE_TEXT[entry.type] || entry.type || '事实');
+  const kindLabel = t(KIND_TEXT[kind] || entry.type || '事实');
+  head.append(elem('span', 'knowledge-type-badge', typeLabel));
+  if (kindLabel !== typeLabel) {
+    head.append(elem('span', 'knowledge-kind knowledge-handoff-kind', kindLabel));
+  }
+  head.append(elem('span', 'knowledge-status-badge', t(STATUS_TEXT[status] || status || '待处理')));
+  const verify = elem(
+    'span',
+    `knowledge-verify knowledge-verify-${entry.verification || 'pending'}`,
+    t(VERIFY_TEXT[entry.verification] || entry.verification || '待验证'),
   );
+  head.append(verify);
+  if (entry.stage === 'confirmed') {
+    head.append(elem('span', 'knowledge-stage', t(STAGE_TEXT[entry.stage])));
+  }
   if (conflictState === 'open' || conflictState === 'resolved') {
     const badge = elem(
       'span',
@@ -188,23 +227,20 @@ function entryRow(entry, deps) {
     head.append(badge);
   }
   const origin = entry.origin || {};
-  const meta = [
-    entry.authorRole ? t('角色：{role}', { role: entry.authorRole }) : '',
-    entry.taskId ? t('任务：{task}', { task: entry.taskId }) : '',
-    Number.isFinite(Number(entry.round)) && entry.round !== null
-      ? t('第 {round} 轮', { round: entry.round })
-      : '',
+  const metaParts = [
     entry.sourceHarness ? t('来自 {name}', { name: entry.sourceHarness }) : '',
-    entry.updatedAt || entry.createdAt || '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  head.append(elem('span', 'knowledge-meta', meta));
+    shortTime(entry.updatedAt || entry.createdAt),
+  ].filter(Boolean);
+  if (metaParts.length) head.append(elem('span', 'knowledge-meta', metaParts.join(' · ')));
   li.append(head);
-  li.append(elem('p', 'knowledge-content', entry.content || ''));
+
+  const content = elem('p', 'knowledge-content', entry.content || '');
+  content.title = entry.content || '';
+  li.append(content);
+
   if (Array.isArray(entry.evidence) && entry.evidence.length) {
     const evidence = elem('ul', 'knowledge-evidence');
-    for (const item of entry.evidence.slice(0, 6)) {
+    for (const item of entry.evidence.slice(0, 3)) {
       if (!item || typeof item !== 'object') continue;
       const text = [
         `${item.kind || 'ref'}:${item.ref || ''}`,
@@ -236,20 +272,20 @@ function entryRow(entry, deps) {
   }
   if (links.length) li.append(elem('p', 'knowledge-relations', links.join(' · ')));
   const foot = elem('div', 'knowledge-foot');
-  const idText = [entry.id, origin.runTitle || '', origin.runId || ''].filter(Boolean).join(' · ');
-  foot.append(elem('span', 'knowledge-origin', idText));
+  const originLabel = [origin.runTitle || '', origin.runId || ''].filter(Boolean).join(' · ');
+  const originEl = elem('span', 'knowledge-origin', originLabel);
+  originEl.title = entry.id || '';
+  foot.append(originEl);
   if (origin.runId) {
     const open = elem('button', 'btn btn-quiet btn-sm', t('打开来源运行'));
     open.type = 'button';
     open.addEventListener('click', () => {
-      hideSheet(ui.knowledgeDialog);
+      close();
       Promise.resolve(loadRun(origin.runId)).catch((error) => notify(errorText(error), 'error'));
     });
     foot.append(open);
   }
   // P1-03 / C1：人工核验与冲突裁决动作（POST /api/runs/:id/knowledge）。
-  // Agent 提交的条目默认是草稿/待验证，这里提供确认、存疑、改判、解决冲突、
-  // 关闭与作废；已作废条目为终态，不再给出修改入口。
   if (origin.runId && typeof request === 'function' && status !== 'superseded') {
     const actions = elem('div', 'knowledge-actions');
     const buttons = [];
@@ -273,8 +309,8 @@ function entryRow(entry, deps) {
         if (button.isConnected) setButtonsBusy(false);
       }
     };
-    const addAction = (label, body) => {
-      const button = elem('button', 'btn btn-quiet btn-sm', t(label));
+    const addAction = (label, body, extraClass = '') => {
+      const button = elem('button', `btn btn-quiet btn-sm ${extraClass}`.trim(), t(label));
       button.type = 'button';
       button.addEventListener('click', () => {
         runAction(button, body);
@@ -289,7 +325,7 @@ function entryRow(entry, deps) {
     if (entry.verification !== 'disputed') addAction('存疑', { action: 'dispute' });
     if (conflictState === 'open') addAction('解决冲突', { action: 'resolve' });
     if (status !== 'resolved') addAction('关闭条目', { action: 'close' });
-    addAction('作废条目', { action: 'supersede' });
+    addAction('作废条目', { action: 'supersede' }, 'btn-danger-quiet');
     const editBtn = elem('button', 'btn btn-quiet btn-sm', t('改判'));
     editBtn.type = 'button';
     buttons.push(editBtn);
@@ -328,6 +364,8 @@ function entryRow(entry, deps) {
     li.append(editor);
   }
   li.append(foot);
+  // 旧测试读取 .knowledge-conflict-resolved 的已裁决徽标；保留 li 级状态类便于样式/测试。
+  if (conflictState === 'resolved') li.classList.add('knowledge-conflict-resolved');
   return li;
 }
 
@@ -335,15 +373,16 @@ function renderLoaded(ui, data, reset, deps) {
   const entries = Array.isArray(data.entries) ? data.entries : [];
   if (reset) ui.knowledgeList.replaceChildren();
   if (!entries.length && reset) {
-    const empty = ui.knowledgeSearch.value.trim()
-      ? t('没有匹配的知识条目。')
-      : t('这个范围内还没有知识条目。');
-    ui.knowledgeList.replaceChildren(elem('li', 'hint', empty));
+    const empty =
+      ui.knowledgeSearch.value.trim() || hasAdvancedFilters(ui)
+        ? t('没有匹配的知识条目。')
+        : t('这个范围内还没有知识条目。');
+    const li = elem('li', 'knowledge-empty', empty);
+    ui.knowledgeList.replaceChildren(li);
   } else {
-    if (!reset) ui.knowledgeList.querySelector('.hint')?.remove();
+    if (!reset) ui.knowledgeList.querySelector('.knowledge-empty')?.remove();
     for (const entry of entries) ui.knowledgeList.append(entryRow(entry, deps));
   }
-  const retention = data.retention || {};
   const openConflicts = entries.filter((entry) => entry.conflictState === 'open').length;
   if (ui.knowledgeConflicts) {
     ui.knowledgeConflicts.hidden = openConflicts === 0;
@@ -351,26 +390,34 @@ function renderLoaded(ui, data, reset, deps) {
       ? t('发现 {n} 条未决冲突，需要人工裁决。', { n: openConflicts })
       : '';
   }
-  const summary = t('共 {total} 条（扫描 {scanned} 次运行）', {
-    total: Number(data.total) || 0,
-    scanned: Number(data.scanned) || 0,
-  });
-  ui.knowledgeSummary.textContent = summary + (data.truncated ? t('；扫描已到上限') : '');
-  ui.knowledgeNote.textContent = retention.note
-    ? t('知识默认保留最近 {runs} 次运行；黑板保留最近 {board} 次。', {
-        runs: Number(retention.knowledgeRuns) || 200,
-        board: Number(retention.boardRuns) || 20,
-      })
-    : '';
-  ui.knowledgeSub.textContent = t('只显示所选范围（项目 / 工作空间 / 话题 / 运行）内的知识，不跨项目合并。');
+  const total = Number(data.total) || 0;
+  ui.knowledgeSummary.textContent = data.truncated ? t('{n} 条+', { n: total }) : t('{n} 条', { n: total });
+  ui.knowledgeNote.textContent = '';
+  if (ui.knowledgeSub) ui.knowledgeSub.textContent = '';
+  syncAdvancedDot(ui);
 }
 
+// eslint-disable-next-line max-lines-per-function -- 知识库抽屉控制器集中处理抽屉开关/筛选/分页/焦点归还。
 export function createKnowledgeController(ctx) {
-  const { request, errorText, state, ui, showSheet, hideSheet, loadRun, notify } = ctx;
-  const rowDeps = { ui, hideSheet, loadRun, notify, errorText, request, reload: () => load(true) };
+  const { request, errorText, state, ui, loadRun, notify } = ctx;
   let seq = 0;
   let cursor = '';
   let loading = false;
+
+  function close() {
+    if (ui.knowledgeAdvancedPop) ui.knowledgeAdvancedPop.hidden = true;
+    ui.knowledgeAdvancedToggle?.setAttribute('aria-expanded', 'false');
+    closeDrawer(ui.knowledgeDrawer, ui.knowledgeOverlay, { restoreFocus: true });
+  }
+  const rowDeps = {
+    ui,
+    close,
+    loadRun,
+    notify,
+    errorText,
+    request,
+    reload: () => load(true),
+  };
 
   function refreshScopeOptions() {
     const choices = scopeChoices(state);
@@ -381,17 +428,24 @@ export function createKnowledgeController(ctx) {
     return choices.length > 0;
   }
 
+  // eslint-disable-next-line complexity -- 重置/追加加载共用一套请求与失败保留逻辑。
   async function load(reset = true) {
     if ((loading && !reset) || !ui.knowledgeScope.value) return;
     const mine = (seq += 1);
+    const focusedInList = reset && Boolean(ui.knowledgeList?.contains(document.activeElement));
+    const focusText = focusedInList ? document.activeElement?.textContent || '' : '';
+    const focusEntry = focusedInList
+      ? document.activeElement?.closest?.('.knowledge-row')?.dataset?.entryId || ''
+      : '';
     loading = true;
     ui.knowledgeMore.disabled = true;
     cursor = reset ? '' : cursor;
     if (reset) {
-      ui.knowledgeList.replaceChildren(elem('li', 'hint', t('正在读取知识条目…')));
+      ui.knowledgeList.replaceChildren(elem('li', 'knowledge-empty is-loading', t('正在读取知识条目…')));
       ui.knowledgeMore.hidden = true;
       ui.knowledgeNote.textContent = '';
     } else {
+      ui.knowledgeNote.textContent = '';
       ui.knowledgeMore.textContent = t('正在加载…');
     }
     try {
@@ -400,11 +454,30 @@ export function createKnowledgeController(ctx) {
       renderLoaded(ui, data, reset, rowDeps);
       cursor = typeof data.nextCursor === 'string' ? data.nextCursor : '';
       ui.knowledgeMore.hidden = !cursor;
+      if (focusedInList) {
+        const buttons = [...ui.knowledgeList.querySelectorAll('.knowledge-actions button')];
+        const match =
+          buttons.find(
+            (button) =>
+              button.textContent === focusText &&
+              (!focusEntry || button.closest('.knowledge-row')?.dataset.entryId === focusEntry),
+          ) ||
+          buttons[0] ||
+          ui.knowledgeList.querySelector('.knowledge-foot button') ||
+          ui.closeKnowledge;
+        match?.focus({ preventScroll: true });
+      }
     } catch (error) {
       if (mine !== seq) return;
-      ui.knowledgeList.replaceChildren(elem('li', 'hint', errorText(error)));
-      ui.knowledgeSummary.textContent = '';
-      ui.knowledgeMore.hidden = true;
+      if (reset) {
+        ui.knowledgeList.replaceChildren(elem('li', 'knowledge-empty is-error', errorText(error)));
+        ui.knowledgeSummary.textContent = '';
+        ui.knowledgeMore.hidden = true;
+      } else {
+        // 加载更多失败不清掉已加载的条目与游标：保留重试入口与已读内容。
+        ui.knowledgeNote.textContent = errorText(error);
+        ui.knowledgeMore.hidden = !cursor;
+      }
     } finally {
       if (mine === seq) {
         loading = false;
@@ -415,6 +488,10 @@ export function createKnowledgeController(ctx) {
   }
 
   async function open() {
+    if (typeof ctx.closeAutomation === 'function') {
+      const canOpen = await ctx.closeAutomation();
+      if (!canOpen) return;
+    }
     ui.knowledgeSearch.value = '';
     ui.knowledgeType.value = '';
     if (ui.knowledgeKind) ui.knowledgeKind.value = '';
@@ -426,36 +503,89 @@ export function createKnowledgeController(ctx) {
     if (ui.knowledgeTo) ui.knowledgeTo.value = '';
     ui.knowledgeSummary.textContent = '';
     ui.knowledgeNote.textContent = '';
-    ui.knowledgeSub.textContent = '';
+    if (ui.knowledgeSub) ui.knowledgeSub.textContent = '';
     if (ui.knowledgeConflicts) {
       ui.knowledgeConflicts.hidden = true;
       ui.knowledgeConflicts.textContent = '';
     }
+    if (ui.knowledgeAdvancedPop) ui.knowledgeAdvancedPop.hidden = true;
+    ui.knowledgeAdvancedToggle?.setAttribute('aria-expanded', 'false');
+    syncAdvancedDot(ui);
     ui.knowledgeList.replaceChildren();
     const hasScope = refreshScopeOptions();
-    showSheet(ui.knowledgeDialog);
+    openDrawer(ui.knowledgeDrawer, ui.knowledgeOverlay, { trigger: ui.knowledgeBtn });
+    ui.knowledgeSearch.focus();
     if (!hasScope) {
-      ui.knowledgeSummary.textContent = t('先打开或运行一次会话，或先创建项目，再查看知识。');
+      ui.knowledgeList.replaceChildren(
+        elem('li', 'knowledge-empty', t('先打开或运行一次会话，或先创建项目，再查看知识。')),
+      );
       ui.knowledgeMore.hidden = true;
       return;
     }
     await load(true);
   }
 
+  function setAdvancedOpen(openState) {
+    if (!ui.knowledgeAdvancedPop) return;
+    ui.knowledgeAdvancedPop.hidden = !openState;
+    ui.knowledgeAdvancedToggle?.setAttribute('aria-expanded', openState ? 'true' : 'false');
+    if (openState) {
+      ui.knowledgeAdvancedPop.querySelector('select, input')?.focus();
+    }
+  }
+
+  function clearAdvanced() {
+    for (const key of [
+      'knowledgeKind',
+      'knowledgeStatus',
+      'knowledgeConflict',
+      'knowledgeStage',
+      'knowledgeVerification',
+      'knowledgeFrom',
+      'knowledgeTo',
+    ]) {
+      if (ui[key]) ui[key].value = '';
+    }
+    syncAdvancedDot(ui);
+    load(true).catch((error) => notify(errorText(error), 'error'));
+  }
+
   function bind() {
     const reload = () => load(true).catch((error) => notify(errorText(error), 'error'));
     ui.knowledgeBtn?.addEventListener('click', () => {
+      if (ui.knowledgeDrawer && !ui.knowledgeDrawer.hidden) {
+        close();
+        return;
+      }
       open().catch((error) => notify(errorText(error), 'error'));
     });
+    ui.closeKnowledge?.addEventListener('click', () => close());
+    ui.knowledgeOverlay?.addEventListener('click', () => close());
     ui.knowledgeScope?.addEventListener('change', reload);
     ui.knowledgeType?.addEventListener('change', reload);
-    ui.knowledgeKind?.addEventListener('change', reload);
-    ui.knowledgeStatus?.addEventListener('change', reload);
-    ui.knowledgeConflict?.addEventListener('change', reload);
-    ui.knowledgeStage?.addEventListener('change', reload);
-    ui.knowledgeVerification?.addEventListener('change', reload);
-    ui.knowledgeFrom?.addEventListener('change', reload);
-    ui.knowledgeTo?.addEventListener('change', reload);
+    for (const key of [
+      'knowledgeKind',
+      'knowledgeStatus',
+      'knowledgeConflict',
+      'knowledgeStage',
+      'knowledgeVerification',
+      'knowledgeFrom',
+      'knowledgeTo',
+    ]) {
+      ui[key]?.addEventListener('change', () => {
+        syncAdvancedDot(ui);
+        reload();
+      });
+    }
+    ui.knowledgeAdvancedToggle?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setAdvancedOpen(ui.knowledgeAdvancedPop?.hidden !== false);
+    });
+    ui.knowledgeAdvancedClear?.addEventListener('click', () => clearAdvanced());
+    ui.knowledgeAdvancedDone?.addEventListener('click', () => {
+      setAdvancedOpen(false);
+      ui.knowledgeAdvancedToggle?.focus();
+    });
     ui.knowledgeSearch?.addEventListener('change', reload);
     ui.knowledgeSearch?.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
@@ -465,9 +595,51 @@ export function createKnowledgeController(ctx) {
     ui.knowledgeMore?.addEventListener('click', () => {
       load(false).catch((error) => notify(errorText(error), 'error'));
     });
-    ui.closeKnowledge?.addEventListener('click', () => hideSheet(ui.knowledgeDialog));
-    ui.knowledgeDone?.addEventListener('click', () => hideSheet(ui.knowledgeDialog));
+    document.addEventListener('keydown', (event) => {
+      if (!ui.knowledgeDrawer || ui.knowledgeDrawer.hidden) return;
+      // 抽屉上方弹出的模态（确认/未保存/指南等）不能被抽屉的焦点陷阱抢走 Tab；
+      // 原生 <dialog> 只做 inert 不循环焦点，抽屉打开时由这里把 Tab 留在模态内。
+      const modal = document.querySelector('dialog[open]');
+      if (modal) {
+        if (event.key === 'Tab') trapFocus(event, modal);
+        return;
+      }
+      if (event.key === 'Tab' && !ui.knowledgeDrawer.contains(document.activeElement)) {
+        trapFocus(event, ui.knowledgeDrawer);
+        return;
+      }
+      if (event.key !== 'Escape') return;
+      if (ui.knowledgeDrawer.contains(document.activeElement)) return;
+      event.preventDefault();
+      if (ui.knowledgeAdvancedPop && !ui.knowledgeAdvancedPop.hidden) {
+        setAdvancedOpen(false);
+        ui.knowledgeAdvancedToggle?.focus();
+      } else {
+        close();
+      }
+    });
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || !ui.knowledgeAdvancedPop || ui.knowledgeAdvancedPop.hidden) return;
+      if (target.closest('#knowledge-advanced-pop') || target.closest('#knowledge-advanced-toggle')) return;
+      setAdvancedOpen(false);
+    });
+    ui.knowledgeDrawer?.addEventListener('keydown', (event) => {
+      if (document.querySelector('dialog[open]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (ui.knowledgeAdvancedPop && !ui.knowledgeAdvancedPop.hidden) {
+          setAdvancedOpen(false);
+          ui.knowledgeAdvancedToggle?.focus();
+        } else {
+          close();
+        }
+        return;
+      }
+      trapFocus(event, ui.knowledgeDrawer);
+    });
   }
 
-  return { open, bind };
+  return { open, close, bind };
 }

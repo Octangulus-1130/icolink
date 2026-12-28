@@ -71,7 +71,7 @@ function renderAddButtons(ctx) {
 }
 
 function bindToolbar(ctx) {
-  const { dom, state, notify, errorText, confirmDiscard, newDraft, save } = ctx;
+  const { dom, state, notify, errorText, save } = ctx;
   const {
     openExamples,
     closeExamples,
@@ -86,13 +86,6 @@ function bindToolbar(ctx) {
   const { locateFailed, rerunSelected, pushHistory, render } = ctx;
   const { fitView, zoomBy, applyGrid } = ctx.view;
 
-  dom.newBtn.addEventListener('click', () => {
-    confirmDiscard(t('当前修改还没保存，新建会丢失。'))
-      .then((ok) => {
-        if (ok) newDraft();
-      })
-      .catch((error) => notify(errorText(error), 'error'));
-  });
   dom.examplesBtn?.addEventListener('click', openExamples);
   dom.exampleClose?.addEventListener('click', closeExamples);
   dom.save.addEventListener('click', () => save());
@@ -140,12 +133,15 @@ function bindToolbar(ctx) {
   // 配置面板可收起：画布在 1080 宽窗口里不再只剩一半；收起后自动适应一次。
   dom.inspectorToggle?.addEventListener('click', () => {
     const nextHidden = !dom.inspector.hidden;
-    dom.inspector.hidden = nextHidden;
-    dom.view?.classList.toggle('is-inspector-hidden', nextHidden);
-    const label = nextHidden ? t('展开配置面板') : t('收起配置面板');
-    dom.inspectorToggle.setAttribute('aria-expanded', String(!nextHidden));
-    dom.inspectorToggle.setAttribute('aria-label', label);
-    dom.inspectorToggle.title = label;
+    if (typeof ctx.setInspectorHidden === 'function') ctx.setInspectorHidden(nextHidden);
+    else {
+      dom.inspector.hidden = nextHidden;
+      dom.view?.classList.toggle('is-inspector-hidden', nextHidden);
+      const label = nextHidden ? t('展开配置面板') : t('收起配置面板');
+      dom.inspectorToggle.setAttribute('aria-expanded', String(!nextHidden));
+      dom.inspectorToggle.setAttribute('aria-label', label);
+      dom.inspectorToggle.title = label;
+    }
     if (nextHidden && state.nodes.length) {
       window.requestAnimationFrame(() => fitView());
     }

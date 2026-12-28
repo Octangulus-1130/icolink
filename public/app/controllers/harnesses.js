@@ -74,7 +74,10 @@ async function addCustomHarness(ctx) {
       body: { name, command, args, timeoutMs },
     });
     await refreshState();
-    if (data.harness && data.harness.id) state.selected.add(data.harness.id);
+    if (data.harness && data.harness.id) {
+      state.selected.add(data.harness.id);
+      state.selectionManual = true;
+    }
     renderHarnesses();
     refreshComposer();
     closeAdd(ctx);
@@ -862,6 +865,7 @@ async function removeHarnessFromDetail(ctx) {
   try {
     await request(`/api/harnesses/${encodeURIComponent(harness.id)}`, { method: 'DELETE' });
     state.selected.delete(harness.id);
+    state.selectionManual = true;
     closeDetail(ctx);
     await refreshState();
     renderHarnesses();
