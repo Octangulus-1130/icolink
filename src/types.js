@@ -488,7 +488,7 @@ export {};
  * @property {string} id `trg_` 前缀
  * @property {string} name
  * @property {string} workflowId
- * @property {'schedule'|'file'|'webhook'|'manual'} type 只取一种，不叠加
+ * @property {'schedule'|'file'|'webhook'|'manual'|'runComplete'|'mcp'|'github'} type 只取一种，不叠加
  * @property {boolean} enabled
  * @property {Object<string, string|number|boolean>} params 只收标量
  * @property {string} projectId
@@ -499,7 +499,10 @@ export {};
  * @property {{minIntervalSec: number, maxRunsPerHour: number}} limits
  * @property {{policy: string, limits: object}|null} budget
  * @property {string} secret Webhook 口令；不落对外摘要
+ * @property {{fullAccess: false, sandboxMode: 'inherit'|'off'|'prefer'|'required'}} permissions 自动化权限（fullAccess 永远 false）
+ * @property {{approvalTimeoutMs?: number, onApprovalTimeout: 'cancel'|'complete', notifyOnFailure: boolean}} inboxPolicy 收件箱策略
+ * @property {'pinned'|'latest'} graphPin 模板版本绑定策略（默认 pinned）
  * @property {string} createdAt
  * @property {string} updatedAt
- * @property {{lastRunAt: string, lastRunId: string, lastReason: string, lastState: string, lastError: string, runs: object[], failures: object[], runTimes: number[]}} stats
+ * @property {{lastRunAt: string, lastRunId: string, lastThreadId: string, threadIds: string[], eventKeys: string[], lastReason: string, lastState: string, lastError: string, runs: object[], failures: object[], runTimes: number[]}} stats
  */

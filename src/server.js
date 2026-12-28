@@ -16,6 +16,7 @@ import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
 import { createGitRoutes } from './routes/git.js';
 import { createTriggerRoutes } from './routes/triggers.js';
+import { createInboxRoutes } from './routes/inbox.js';
 import { createRecoveryRoutes } from './routes/recovery.js';
 import { createWorkflowRoutes } from './routes/workflows.js';
 import { createStatsRoutes } from './routes/stats.js';
@@ -719,6 +720,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const exportRoutes = createExportRoutes({ core, withExportLock });
   const gitRoutes = createGitRoutes({ core });
   const triggerRoutes = createTriggerRoutes({ core });
+  const inboxRoutes = createInboxRoutes({ core });
   const recoveryRoutes = createRecoveryRoutes({ core });
   const workflowRoutes = createWorkflowRoutes({ core });
   const statsRoutes = createStatsRoutes({ core });
@@ -759,6 +761,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     exportRoutes,
     gitRoutes,
     triggerRoutes,
+    inboxRoutes,
     recoveryRoutes,
     workflowRoutes,
     statsRoutes,

@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError, isInsideRoot } from '../security.js';
+import { nextRunAtOf, TRIGGER_TYPE_LABEL } from './schema.js';
+import { probeSandbox } from '../sandbox/probe.js';
+import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { isTerminal } from '../status.js';
-import { TRIGGER_TYPE_LABEL } from './schema.js';
 import { createPathWatcher } from './watch.js';
 import { knownHarnessIds, launchWorkflow, previewWorkflowRun } from '../workflows/launch.js';
 import { templateFingerprint } from '../workflows/fingerprint.js';
@@ -39,13 +41,31 @@ export class TriggerManager {
   /** 定期检查配置文件是否被别的进程改过（CLI 停用/删除要能生效）。 */
   #storeWatcher = null;
 
-  constructor({ core, store, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval }) {
+  #offEvents = null;
+
+  constructor({
+    core,
+    store,
+    setIntervalImpl = setInterval,
+    clearIntervalImpl = clearInterval,
+    sandboxProbe = null,
+  }) {
     this.#core = core;
     this.#store = store;
     // 可注入定时器：定时触发用「计划时刻」当锚点这条行为，只有能拿到 tick
     // 回调才测得了（真实 setInterval 要等 60 秒）。
     this.interval = setIntervalImpl;
     this.clear = clearIntervalImpl;
+    this.sandboxProbe = sandboxProbe || (() => this.#probeSandbox());
+  }
+
+  #probeSandbox() {
+    try {
+      if (typeof this.#core?.sandboxProbe === 'function') return this.#core.sandboxProbe();
+    } catch {
+      /* ignore */
+    }
+    return probeSandbox();
   }
 
   get running() {
@@ -56,6 +76,27 @@ export class TriggerManager {
     if (this.#running) return;
     this.#running = true;
     this.refresh();
+    // Phase 4：订阅运行终态事件，驱动 runComplete 触发器。
+    if (typeof this.#core?.store?.onEvent === 'function') {
+      this.#offEvents = this.#core.store.onEvent((runId, event) => {
+        if (event?.t !== 'end' && event?.t !== 'run') return;
+        const run = this.#core.store.get(runId);
+        if (!run || !isTerminal(run.state)) return;
+        setImmediate(() => {
+          this.#handleRunComplete(runId).catch(() => {
+            /* 触发失败自行记录 */
+          });
+        });
+      });
+      for (const run of this.#core.store.list?.(20) || []) {
+        if (run && isTerminal(run.state)) {
+          const id = run.id;
+          setImmediate(() => {
+            this.#handleRunComplete(id).catch(() => {});
+          });
+        }
+      }
+    }
     // 上次进程退出时，触发器可能还停在 RUNNING / 指向一个已经被
     // adoptOrphanRuns 收敛成终态的父运行。启动时先对账，否则列表会一直
     // 显示“运行中”，cancel 入口也指着一条不存在的活运行。
@@ -74,6 +115,14 @@ export class TriggerManager {
 
   stop() {
     this.#running = false;
+    if (typeof this.#offEvents === 'function') {
+      try {
+        this.#offEvents();
+      } catch {
+        /* ignore */
+      }
+      this.#offEvents = null;
+    }
     if (this.#storeWatcher) this.clear(this.#storeWatcher);
     this.#storeWatcher = null;
     for (const timer of this.#timers.values()) this.clear(timer);
@@ -289,6 +338,7 @@ export class TriggerManager {
     }
   }
 
+  // eslint-disable-next-line complexity, max-lines-per-function -- 触发入口集中去重/限频/授权/沙箱/审计顺序
   async #fireUnlocked(
     id,
     {
@@ -299,14 +349,45 @@ export class TriggerManager {
       dedupeSec = 60,
       at = '',
       manual = false,
+      chainDepth = 0,
+      upstreamRunId = '',
+      eventId = '',
+      eventSummary = '',
     } = {},
   ) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
+    if (trigger.type === 'github') {
+      const why = 'GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）';
+      this.#store.recordSkip(trigger.id, { reason: why, code: 'trigger_type_phase_gated' });
+      return {
+        skipped: true,
+        reason: why,
+        reasonCode: 'trigger_type_phase_gated',
+        code: 'trigger_type_phase_gated',
+        status: 400,
+      };
+    }
     // 停用挡住的是**自动**入口（定时 / 文件 / 外部事件）。桌面端点「立即触发」
     // 是一次显式的人工操作，允许跑一次，但不会因此重新启用自动触发。
     if (!trigger.enabled && !manual) {
       return { skipped: true, reason: '触发器已停用', reasonCode: 'trigger_disabled' };
+    }
+    // Phase 4：防环深度上限（runComplete 链最多 3 层）。
+    if (Number(chainDepth) > 3) {
+      const why = 'runComplete 自动触发链深度超过上限（3 层），已停止以防环';
+      this.#store.recordSkip(trigger.id, { reason: why, code: 'automation_chain_depth' });
+      return { skipped: true, reason: why, code: 'automation_chain_depth', status: 409 };
+    }
+    // 同一上游 run / MCP eventId 的持久化去重：重启后也不会重复触发。
+    // 文件/定时/Webhook 事件使用时间窗去重（#seen），不能写入持久键，否则同一文件 forever 被跳过。
+    const persistentDedup = trigger.type === 'runComplete' || trigger.type === 'mcp';
+    if (persistentDedup && eventKey && (trigger.stats.eventKeys || []).includes(eventKey)) {
+      return {
+        skipped: true,
+        reason: '同一事件已在去抖窗口内触发过（已持久去重）',
+        reasonCode: 'trigger_deduped',
+      };
     }
 
     // 1) 去重：同一事件在窗口内只跑一次。放在最前面，因为它最省事也最该先判。
@@ -369,6 +450,19 @@ export class TriggerManager {
       };
     }
 
+    // Phase 4：沙箱策略只能继承全局或更严；required 无可用机制时 fail-closed 跳过。
+    const sandboxMode = this.#effectiveSandboxMode(trigger.permissions?.sandboxMode);
+    if (sandboxMode === 'required') {
+      const resolved = resolveSandboxPolicy({ requested: { mode: 'required' }, probe: this.sandboxProbe() });
+      if (!resolved.ok) {
+        const why = `要求沙箱但本机无法提供：${resolved.reason || '没有可用机制'}`;
+        this.#store.recordSkip(trigger.id, { reason: why, code: 'automation_sandbox_unavailable' });
+        this.#auditSkipped(trigger, 'automation_sandbox_unavailable');
+        releaseKey?.();
+        return { skipped: true, reason: why, code: 'automation_sandbox_unavailable', status: 409 };
+      }
+    }
+
     // 3) 权限与模板校验：与 HTTP 路由同一个入口（launchWorkflow）。
     //    模板不存在、Harness 被卸掉、项目归档、目录越界都在这里挡住。
     const template = this.#core.workflows?.get?.(trigger.workflowId);
@@ -414,14 +508,18 @@ export class TriggerManager {
 
     let launched = null;
     try {
-      if (trigger.workflowVersion && Number(trigger.workflowVersion) !== Number(template.version)) {
+      if (
+        trigger.graphPin !== 'latest' &&
+        trigger.workflowVersion &&
+        Number(trigger.workflowVersion) !== Number(template.version)
+      ) {
         throw new HttpError(
           409,
           '模板已更新为新版本，自动化需要重新授权',
           'automation_reauthorization_required',
         );
       }
-      if (trigger.workflowFingerprint) {
+      if (trigger.graphPin !== 'latest' && trigger.workflowFingerprint) {
         const currentFingerprint = templateFingerprint(template);
         if (currentFingerprint && currentFingerprint !== trigger.workflowFingerprint) {
           throw new HttpError(
@@ -441,7 +539,18 @@ export class TriggerManager {
           harnesses: trigger.harnesses.length ? trigger.harnesses : undefined,
           budget: trigger.budget || undefined,
         },
-        { automation: { ...trigger, reasonCode: manual ? 'manual_fire' : '' } },
+        {
+          automation: {
+            ...trigger,
+            reasonCode: manual ? 'manual_fire' : reasonCode || '',
+            chainDepth: Number(chainDepth) || 0,
+            eventId: eventId ? String(eventId).slice(0, 80) : '',
+            eventSummary: eventSummary ? String(eventSummary).slice(0, 120) : '',
+            eventParams: { ...reasonParams },
+            effectiveSandboxMode: sandboxMode,
+            permissions: { fullAccess: false, sandboxMode },
+          },
+        },
       );
     } catch (error) {
       const why = error?.message || String(error);
@@ -464,9 +573,11 @@ export class TriggerManager {
 
     this.#store.recordRun(trigger.id, {
       runId: launched.run.id,
+      threadId: launched.run.threadId || launched.run.id,
       reason,
       code: reasonCode,
       params: reasonParams,
+      eventKey: persistentDedup ? eventKey : '',
       // 定时触发用计划时刻：用启动完成时刻当锚点，会让「每 60 秒 + 最小间隔 60 秒」
       // 每次都差几毫秒，于是隔一拍被限频，实际频率减半。
       ...(at ? { at } : {}),
@@ -482,7 +593,12 @@ export class TriggerManager {
           automationId: trigger.id,
           workflowId: trigger.workflowId,
           workflowVersion: template.version,
+          triggerType: trigger.type,
           manual: manual === true,
+          threadId: launched.run.threadId || '',
+          chainDepth: Number(chainDepth) || 0,
+          sandboxMode,
+          ...(upstreamRunId ? { upstreamRunId } : {}),
         },
       });
     } catch {
@@ -636,8 +752,99 @@ export class TriggerManager {
         everySec: trigger.schedule.everySec,
       });
     }
+    if (trigger.type === 'runComplete') {
+      add(
+        'info',
+        '运行完成触发',
+        '上游运行进入指定终态时触发，受深度/去重/限频约束',
+        'trg_test_run_complete',
+        {
+          onStates: trigger.runComplete?.onStates || [],
+        },
+      );
+    }
+    if (trigger.type === 'mcp') {
+      add('info', 'MCP 触发', '只通过已授权 MCP 客户端调用触发（带幂等键）', 'trg_test_mcp');
+    }
+    const sandboxMode = this.#effectiveSandboxMode(trigger.permissions?.sandboxMode);
+    if (sandboxMode === 'required') {
+      const resolved = resolveSandboxPolicy({ requested: { mode: 'required' }, probe: this.sandboxProbe() });
+      add(
+        resolved.ok ? 'ok' : 'error',
+        '沙箱策略',
+        resolved.ok ? resolved.reason || '沙箱可用' : `要求沙箱但本机无法提供：${resolved.reason || ''}`,
+        resolved.ok ? 'trg_test_sandbox_ok' : 'trg_test_sandbox_failed',
+      );
+    } else {
+      add('info', '沙箱策略', `自动化沙箱：${sandboxMode}`, 'trg_test_sandbox_mode', { sandboxMode });
+    }
 
     return { ok: checks.every((item) => item.level !== 'error'), checks, plan };
+  }
+
+  /** 沙箱策略：继承全局或取更严的一档（off < prefer < required）。 */
+  #effectiveSandboxMode(declared) {
+    const rank = { off: 0, prefer: 1, required: 2 };
+    const globalRaw = this.#core?.config?.settings?.sandbox;
+    const globalMode = typeof globalRaw === 'string' ? globalRaw : globalRaw?.mode || 'off';
+    const base = rank[globalMode] === undefined ? 0 : rank[globalMode];
+    const asked =
+      declared === 'off' || declared === 'prefer' || declared === 'required' ? rank[declared] : base;
+    const effective = Math.max(base, asked);
+    return effective === 2 ? 'required' : effective === 1 ? 'prefer' : 'off';
+  }
+
+  #auditSkipped(trigger, code) {
+    try {
+      this.#core.audit?.append?.({
+        type: 'automation',
+        event: 'automation.skipped',
+        actor: { kind: 'trigger', id: trigger.id },
+        scope: { projectId: trigger.projectId || '', triggerId: trigger.id },
+        outcome: 'ok',
+        detail: { automationId: trigger.id, workflowId: trigger.workflowId, code },
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** runComplete：某条运行终态时匹配带 runComplete 触发器的自动化。 */
+  // eslint-disable-next-line complexity -- 目标/状态/深度/去重匹配逐项判断
+  async #handleRunComplete(runId) {
+    const store = this.#core?.store;
+    if (!store || typeof store.get !== 'function') return;
+    const run = store.get(runId);
+    if (!run || !isTerminal(run.state)) return;
+    const triggers = (this.#store.all?.() || []).filter((t) => t.type === 'runComplete' && t.enabled);
+    for (const trigger of triggers) {
+      // 不把授权之前的历史终态运行当成新事件回放（避免重启时为旧运行批量触发）。
+      const authorizedMs = Date.parse(trigger.authorizedAt || trigger.createdAt || '');
+      const endedMs = Date.parse(run.endedAt || run.updatedAt || run.createdAt || '');
+      if (Number.isFinite(authorizedMs) && Number.isFinite(endedMs) && endedMs < authorizedMs) continue;
+      const cfg = trigger.runComplete || {};
+      const target = cfg.target || {};
+      if (target.runId && target.runId !== run.id) continue;
+      if (target.threadId && target.threadId !== (run.threadId || run.id)) continue;
+      const ownerAutomation = run.origin?.automationId || run.automation?.id || '';
+      if (target.automationId && target.automationId !== ownerAutomation) continue;
+      if (!(cfg.onStates || ['COMPLETED', 'FAILED', 'TIMED_OUT']).includes(run.state)) continue;
+      const eventKey = `runComplete:${trigger.id}:${run.id}`;
+      const prevDepth = run.origin?.triggerType === 'runComplete' ? Number(run.origin.chainDepth) || 1 : 0;
+      const depth = prevDepth + 1;
+      await this.fire(trigger.id, {
+        reason: `运行 ${run.id} ${run.state}`,
+        reasonCode: 'trigger_reason_run_complete',
+        reasonParams: { runId: run.id, state: run.state },
+        eventKey,
+        dedupeSec: 86_400,
+        manual: false,
+        chainDepth: depth,
+        upstreamRunId: run.id,
+        eventId: run.id,
+        eventSummary: run.state,
+      });
+    }
   }
 
   /**
@@ -733,6 +940,7 @@ export class TriggerManager {
   }
 
   /** 给界面用：每条触发器现在能不能跑（模板还在不在、执行者还在不在）。 */
+  // eslint-disable-next-line complexity -- 状态摘要按模板/版本/执行者/权限逐项投影
   statusOf(trigger) {
     const template = this.#core.workflows?.get?.(trigger.workflowId);
     const harnessIds = (() => {
@@ -743,11 +951,38 @@ export class TriggerManager {
       }
     })();
     const missingHarness = trigger.harnesses.filter((id) => !harnessIds.includes(id));
+    const templateVersionPinned = Number(trigger.workflowVersion) || 0;
+    const templateVersionCurrent = Number(template?.version) || 0;
     return {
       armed: this.#running && trigger.enabled,
+      paused: trigger.enabled === false,
       templateMissing: !template,
       missingHarness,
       label: TRIGGER_TYPE_LABEL[trigger.type] || trigger.type,
+      kind: 'automation',
+      triggerType: trigger.type,
+      enabled: trigger.enabled !== false,
+      nextRunAt: nextRunAtOf(trigger),
+      lastRunAt: trigger.stats?.lastRunAt || '',
+      lastRunId: trigger.stats?.lastRunId || '',
+      lastThreadId: trigger.stats?.lastThreadId || '',
+      lastState: trigger.stats?.lastState || '',
+      lastError: trigger.stats?.lastError || '',
+      lastSkipCode: trigger.stats?.lastSkipCode || '',
+      graphPin: trigger.graphPin === 'latest' ? 'latest' : 'pinned',
+      templateVersionPinned,
+      templateVersionCurrent,
+      needsReauthorization:
+        trigger.graphPin !== 'latest' &&
+        Boolean(template) &&
+        templateVersionPinned > 0 &&
+        templateVersionPinned !== templateVersionCurrent,
+      permissions: { fullAccess: false, sandboxMode: trigger.permissions?.sandboxMode || 'inherit' },
+      graphSummary: {
+        workflowId: trigger.workflowId,
+        workflowName: template?.name || '',
+        taskCount: Array.isArray(template?.graph?.tasks) ? template.graph.tasks.length : 0,
+      },
     };
   }
 }

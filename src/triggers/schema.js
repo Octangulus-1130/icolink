@@ -26,18 +26,75 @@ export const TRIGGER_LIMITS = Object.freeze({
   maxFailuresKept: 5,
   maxFilePaths: 8,
   maxParamCount: 12,
+  maxThreadIds: 20,
+  maxEventKeys: 50,
   scheduleMinSec: 60,
   scheduleMaxSec: 7 * 24 * 3600,
 });
 
-export const TRIGGER_TYPES = Object.freeze(['schedule', 'file', 'webhook', 'manual']);
+export const TRIGGER_TYPES = Object.freeze([
+  'schedule',
+  'file',
+  'webhook',
+  'manual',
+  'runComplete',
+  'mcp',
+  'github',
+]);
+export const PHASE4_TRIGGER_TYPES = Object.freeze([
+  'manual',
+  'schedule',
+  'file',
+  'webhook',
+  'runComplete',
+  'mcp',
+]);
+export const TRIGGER_SANDBOX_MODES = Object.freeze(['inherit', 'off', 'prefer', 'required']);
 export const TRIGGER_ID_RE = /^trg_[a-z0-9]{8,16}$/;
 export const TRIGGER_TYPE_LABEL = Object.freeze({
   schedule: '定时',
   file: '文件变化',
   webhook: '外部事件',
   manual: '仅手动',
+  runComplete: '运行完成',
+  mcp: 'MCP 调用',
+  github: 'GitHub（默认关闭）',
 });
+
+export function normalizeTriggerPermissions(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    fullAccess: false,
+    sandboxMode: TRIGGER_SANDBOX_MODES.includes(source.sandboxMode) ? source.sandboxMode : 'inherit',
+  };
+}
+
+export function normalizeRunCompleteConfig(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const targetRaw = source.target && typeof source.target === 'object' ? source.target : {};
+  const pick = (value, re) => (typeof value === 'string' && re.test(value.trim()) ? value.trim() : '');
+  const target = {};
+  const runId = pick(targetRaw.runId, /^run_[A-Za-z0-9_-]{4,40}$/);
+  const threadId = pick(targetRaw.threadId, /^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/);
+  const automationId = pick(targetRaw.automationId, /^(?:trg_|aut_)[a-z0-9]{8,16}$/);
+  if (runId) target.runId = runId;
+  if (threadId) target.threadId = threadId;
+  if (automationId) target.automationId = automationId;
+  const states = Array.isArray(source.onStates)
+    ? source.onStates.filter((s) => ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(s)).slice(0, 4)
+    : [];
+  return {
+    target,
+    onStates: states.length ? [...new Set(states)] : ['COMPLETED', 'FAILED', 'TIMED_OUT'],
+  };
+}
+
+/** 下一次计划触发时间（仅 schedule 且启用时有意义）；按时间桶对齐。 */
+export function nextRunAtOf(trigger, now = Date.now()) {
+  if (!trigger || trigger.type !== 'schedule' || !trigger.enabled) return '';
+  const everyMs = Math.max(1, Number(trigger.schedule?.everySec) || 900) * 1000;
+  return new Date((Math.floor(now / everyMs) + 1) * everyMs).toISOString();
+}
 
 const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
@@ -136,6 +193,22 @@ function normalizeStats(raw) {
   return {
     lastRunAt: text(source.lastRunAt, 40),
     lastRunId: text(source.lastRunId, 40),
+    lastThreadId: text(source.lastThreadId, 60),
+    threadIds: Array.isArray(source.threadIds)
+      ? [
+          ...new Set(
+            source.threadIds.filter((v) => typeof v === 'string' && v.trim()).map((v) => text(v, 60)),
+          ),
+        ]
+          .filter(Boolean)
+          .slice(-TRIGGER_LIMITS.maxThreadIds)
+      : [],
+    eventKeys: Array.isArray(source.eventKeys)
+      ? source.eventKeys
+          .filter((v) => typeof v === 'string' && v.trim())
+          .map((v) => text(v, 120))
+          .slice(-TRIGGER_LIMITS.maxEventKeys)
+      : [],
     lastReason: text(source.lastReason, 120),
     // 触发原因 / 跳过原因的稳定 code + 参数（A-10 收尾）：界面按语言拼句。
     lastReasonCode: text(source.lastReasonCode, 60),
@@ -184,6 +257,24 @@ export function normalizeTrigger(raw, { id = '' } = {}) {
     files: normalizeFiles(source.files),
     limits: normalizeTriggerLimits(source.limits),
     budget: normalizeBudget(source.budget),
+    // Phase 4：权限/沙箱策略（fullAccess 永远 false）、收件箱策略与运行完成触发配置。
+    permissions: normalizeTriggerPermissions(source.permissions),
+    inboxPolicy: {
+      ...(Number.isFinite(Number(source.inboxPolicy?.approvalTimeoutMs))
+        ? {
+            approvalTimeoutMs: Math.max(
+              60000,
+              Math.min(604800000, Math.trunc(Number(source.inboxPolicy.approvalTimeoutMs))),
+            ),
+          }
+        : {}),
+      onApprovalTimeout: source.inboxPolicy?.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
+      notifyOnFailure: source.inboxPolicy?.notifyOnFailure !== false,
+    },
+    graphPin: source.graphPin === 'latest' ? 'latest' : 'pinned',
+    ...(source.type === 'runComplete' || source.runComplete
+      ? { runComplete: normalizeRunCompleteConfig(source.runComplete) }
+      : {}),
     // 外部事件的口令：设了就必须带对，防止「知道地址就能触发」。
     secret: text(source.secret, 64),
     // Phase 1：自动化授权/版本绑定扩展字段（旧记录缺省不写，读取时按默认处理）。
@@ -193,30 +284,6 @@ export function normalizeTrigger(raw, { id = '' } = {}) {
       : {}),
     ...(typeof source.workflowFingerprint === 'string' && source.workflowFingerprint
       ? { workflowFingerprint: text(source.workflowFingerprint, 64) }
-      : {}),
-    ...(source.permissions && typeof source.permissions === 'object'
-      ? {
-          permissions: {
-            fullAccess: false,
-            sandboxMode: source.permissions.sandboxMode === 'inherit' ? 'inherit' : 'inherit',
-          },
-        }
-      : {}),
-    ...(source.inboxPolicy && typeof source.inboxPolicy === 'object'
-      ? {
-          inboxPolicy: {
-            ...(Number.isFinite(Number(source.inboxPolicy.approvalTimeoutMs))
-              ? {
-                  approvalTimeoutMs: Math.max(
-                    60000,
-                    Math.min(604800000, Math.trunc(Number(source.inboxPolicy.approvalTimeoutMs))),
-                  ),
-                }
-              : {}),
-            onApprovalTimeout: source.inboxPolicy.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
-            notifyOnFailure: source.inboxPolicy.notifyOnFailure !== false,
-          },
-        }
       : {}),
     ...(typeof source.authorizedBy === 'string' && source.authorizedBy
       ? { authorizedBy: text(source.authorizedBy, 40), authorizedAt: text(source.authorizedAt, 40) }
@@ -245,6 +312,14 @@ export function validateTrigger(trigger, { workflow = null, harnessIds = [] } = 
   if (trigger.type === 'file' && !trigger.files.paths.length) {
     problems.push('文件变化触发需要至少一个路径');
   }
+  if (trigger.type === 'github') {
+    problems.push('GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准），请使用本地桥接器调用事件入口');
+  }
+  for (const target of trigger.type === 'file' ? trigger.files.paths : []) {
+    if (/[\u0000-\u001f\u007f]/.test(target)) {
+      problems.push('监听路径包含非法控制字符');
+    }
+  }
 
   if (trigger.projectId && !/^prj_[a-z0-9]{8,20}$/.test(trigger.projectId)) {
     problems.push('项目 ID 格式不正确');
@@ -260,9 +335,10 @@ export function validateTrigger(trigger, { workflow = null, harnessIds = [] } = 
 }
 
 /** 列表摘要：不带参数与预算细节。 */
-export function triggerSummary(trigger, workflowName = '') {
+export function triggerSummary(trigger, workflowName = '', now = Date.now()) {
   return {
     id: trigger.id,
+    kind: 'automation',
     name: trigger.name,
     workflowId: trigger.workflowId,
     workflowName,
@@ -276,6 +352,15 @@ export function triggerSummary(trigger, workflowName = '') {
     schedule: trigger.type === 'schedule' ? trigger.schedule : null,
     files: trigger.type === 'file' ? trigger.files : null,
     limits: trigger.limits,
+    permissions: normalizeTriggerPermissions(trigger.permissions),
+    inboxPolicy: trigger.inboxPolicy || { onApprovalTimeout: 'cancel', notifyOnFailure: true },
+    graphPin: trigger.graphPin === 'latest' ? 'latest' : 'pinned',
+    ...(trigger.type === 'runComplete' || trigger.runComplete
+      ? { runComplete: normalizeRunCompleteConfig(trigger.runComplete) }
+      : {}),
+    nextRunAt: nextRunAtOf(trigger, now),
+    lastThreadId: trigger.stats?.lastThreadId || '',
+    threadIds: Array.isArray(trigger.stats?.threadIds) ? [...trigger.stats.threadIds] : [],
     updatedAt: trigger.updatedAt,
     // 口令是「只写」字段：摘要只回答「有没有设」，不返回明文。
     // 返回明文会让列表接口变成凭据泄露面；返回空串又会让编辑表单把口令清掉。

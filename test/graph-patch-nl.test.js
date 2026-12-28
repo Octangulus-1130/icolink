@@ -358,9 +358,15 @@ test('NL 预算/超时/触发器/条件/标题提示词/参与者/部署', () =>
   assert.equal(enable.ops[0].trigger.enabled, true);
   applyAndValidate(withTrigger.candidate, enable);
   const scheduled = compile('触发器改成定时任务', draft);
-  assert.equal(scheduled.ok, false);
-  assert.equal(scheduled.code, 'patch_invalid');
-  assert.equal(scheduled.reason, 'trigger_type_phase_gated');
+  assert.equal(scheduled.ok, true, JSON.stringify(scheduled));
+  assert.equal(scheduled.ops[0].trigger.type, 'schedule');
+  const scheduledDraft = applyAndValidate(draft, scheduled);
+  assert.equal(
+    scheduledDraft.candidate.graph.tasks.find((t) => t.kind === 'trigger').trigger.type,
+    'schedule',
+  );
+  const github = compile('触发器改成 GitHub 自动触发', draft);
+  assert.equal(github.ok, false);
 
   const cond = compile('在 n2 后面加个条件 包含 PASS', draft);
   assert.equal(cond.ok, true, JSON.stringify(cond));

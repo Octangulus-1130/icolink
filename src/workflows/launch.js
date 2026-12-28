@@ -154,10 +154,71 @@ export function prepareWorkflowRun(core, template, body = {}) {
   };
 }
 
+/* eslint-disable complexity -- 白名单占位符替换按字段分支集中一处 */
+/** 触发事件变量：白名单 key + 值剥控制字符/折叠换行/限长，只作为数据插入文本。 */
+function eventVarValue(raw, max = 200) {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\{\{|\}\}/g, '')
+    .trim()
+    .slice(0, max);
+}
+
+function applyAutomationEventVars(input, automation, template) {
+  if (!automation) return input;
+  const firedAt = new Date().toISOString();
+  const p =
+    automation.eventParams && typeof automation.eventParams === 'object' ? automation.eventParams : {};
+  const relPath = typeof p.relative === 'string' ? p.relative : '';
+  const baseName = relPath ? relPath.split(/[\\/]/).pop() : '';
+  const vars = {
+    'trigger.name': eventVarValue(automation.name || '', 60),
+    'trigger.type': eventVarValue(automation.type || 'manual', 20),
+    'trigger.id': eventVarValue(automation.id || '', 40),
+    'event.at': firedAt,
+    'event.id': eventVarValue(automation.eventId || p.eventId || '', 80),
+    'event.state': eventVarValue(p.state || automation.eventSummary || '', 20),
+    'event.runId': eventVarValue(p.runId || automation.eventId || '', 40),
+    'event.path': eventVarValue(relPath || p.path || '', 200),
+    'event.name': eventVarValue(baseName || p.name || template?.name || '', 120),
+    'event.reason': eventVarValue(automation.eventSummary || p.reason || '', 120),
+  };
+  const replace = (text) =>
+    typeof text === 'string'
+      ? text.replace(/\{\{\s*([a-zA-Z.]+)\s*\}\}/g, (whole, key) =>
+          Object.hasOwn(vars, key) ? vars[key] : whole,
+        )
+      : text;
+  input.prompt = replace(input.prompt);
+  if (input.graph?.tasks) {
+    input.graph = {
+      ...input.graph,
+      tasks: input.graph.tasks.map((task) =>
+        task && typeof task === 'object'
+          ? { ...task, title: replace(task.title), description: replace(task.description) }
+          : task,
+      ),
+    };
+  }
+  if (input.design?.tasks) {
+    input.design = {
+      ...input.design,
+      tasks: input.design.tasks.map((task) =>
+        task && typeof task === 'object'
+          ? { ...task, title: replace(task.title), description: replace(task.description) }
+          : task,
+      ),
+    };
+  }
+  return input;
+}
+
 /** 校验 + 启动。HTTP 路由与触发器共用。`trial` 标记为真实 Harness 试运行。 */
-// eslint-disable-next-line complexity -- 自动化谱系/确认来源与旧运行入口兼容集中在一个启动入口。
+// eslint-disable-next-line max-lines-per-function -- 自动化谱系/确认来源与旧运行入口兼容集中在一个启动入口。
 export async function launchWorkflow(core, template, body = {}, { trial = false, automation = null } = {}) {
   const { meta, ...input } = prepareWorkflowRun(core, template, body);
+  if (automation) applyAutomationEventVars(input, automation, template);
   const originAutomation = automation
     ? {
         kind: 'automation',
@@ -165,10 +226,23 @@ export async function launchWorkflow(core, template, body = {}, { trial = false,
         automationName: automation.name || '',
         triggerId: automation.id,
         triggerType: automation.type || 'manual',
+        ...(Number(automation.chainDepth) > 0
+          ? { chainDepth: Math.min(3, Number(automation.chainDepth)) }
+          : {}),
+        ...(automation.eventId ? { eventId: String(automation.eventId).slice(0, 80) } : {}),
+        ...(automation.eventSummary ? { eventSummary: String(automation.eventSummary).slice(0, 120) } : {}),
       }
     : null;
+  // 自动化声明的沙箱模式只能继承全局或更严；传给编排层强制生效。
+  let automationSandbox = null;
+  if (automation?.effectiveSandboxMode) {
+    const globalRaw = core?.config?.settings?.sandbox;
+    const globalAllow = typeof globalRaw === 'object' ? globalRaw?.allowNetwork !== false : true;
+    automationSandbox = { mode: automation.effectiveSandboxMode, allowNetwork: globalAllow };
+  }
   const started = {
     ...input,
+    ...(automationSandbox ? { sandbox: automationSandbox } : {}),
     ...(trial ? { kind: 'trial' } : {}),
     ...(automation
       ? {

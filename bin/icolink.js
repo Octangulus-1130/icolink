@@ -7,6 +7,9 @@ import { startMcpServer } from '../src/mcp.js';
 import { commandBudget } from './commands/budget.js';
 import { commandRecover } from './commands/recover.js';
 import { commandTriggers } from './commands/triggers.js';
+import { commandAutomations } from './commands/automations.js';
+import { commandInbox } from './commands/inbox.js';
+import { commandNodes } from './commands/nodes.js';
 import { commandAudit } from './commands/audit.js';
 import { commandMcpClients } from './commands/mcp-clients.js';
 import { commandWorkflows } from './commands/workflows.js';
@@ -104,6 +107,23 @@ const VALUE_FLAGS = new Set([
   'rev',
   'plan-mode',
   'module',
+  // Phase 4 自动化/收件箱/节点
+  'sandbox',
+  'action',
+  'decision',
+  'item',
+  'node',
+  'event-id',
+  'harness',
+  'kind',
+  'state',
+  'limits',
+  'content',
+  'automation',
+  'states',
+  'budget',
+  'filter',
+  'workflow',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -133,6 +153,11 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink triggers enable|disable <id>      启用 / 停用
   icolink triggers fire <id> [--reason 原因] 立刻触发一次并等它跑完
   icolink triggers rm <id>                  删除触发器
+  icolink automations list|show|add|enable|disable|pause|resume|run|test|history|rm
+                                            自动化总览与操作（triggers 兼容别名保留）
+  icolink inbox list [--kind ...] [--state pending|all] [--json]
+  icolink inbox resolve <itemId> --action ... [--note ...] --yes
+  icolink nodes approve|reject|rerun|reassign|steer <runId> <nodeId> --confirm [--note ...] [--json]
   icolink recover list                      列出被打断、可以恢复的运行
   icolink recover apply <runId> [--force]   恢复一次被打断的运行（--force 表示已确认）
   icolink recover drop <runId>              放弃恢复，保留失败记录
@@ -256,7 +281,16 @@ async function main() {
   if (command === 'audit') return commandAudit(argv, { parseArgs });
   if (command === 'backup') return commandBackup(argv, { parseArgs });
   if (command === 'restore') return commandRestore(argv, { parseArgs });
-  if (command === 'triggers') return commandTriggers(argv, { parseArgs, waitForRun });
+  if (command === 'triggers') {
+    const sub = argv[0] || 'list';
+    if (['show', 'pause', 'resume', 'test', 'history', 'run', 'cancel-last', 'update'].includes(sub)) {
+      return commandAutomations(argv, { parseArgs, waitForRun });
+    }
+    return commandTriggers(argv, { parseArgs, waitForRun });
+  }
+  if (command === 'automations') return commandAutomations(argv, { parseArgs, waitForRun });
+  if (command === 'inbox') return commandInbox(argv, { parseArgs });
+  if (command === 'nodes') return commandNodes(argv, { parseArgs });
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
     // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`

@@ -265,7 +265,7 @@ test('草稿校验错误码：未知 kind、复合/逻辑节点参数边界、�
     [{ id: 'a', kind: 'approval', approval: { timeoutMs: 1 } }, 'approval_timeout_invalid'],
     [{ id: 'a', kind: 'fan-out' }, 'fanout_item_invalid'],
     [{ id: 'a', kind: 'transform' }, 'transform_template_invalid'],
-    [{ id: 'a', kind: 'trigger', trigger: { type: 'schedule' } }, 'trigger_type_phase_gated'],
+    [{ id: 'a', kind: 'trigger', trigger: { type: 'github' } }, 'trigger_type_phase_gated'],
     [{ id: '__start', kind: 'agent', description: 'x' }, 'draft_id_reserved'],
     [{ id: 'bad id', kind: 'agent', description: 'x' }, 'draft_id_invalid'],
     [{ id: 'a', kind: 'agent', description: 'x', dependencies: ['missing'] }, 'draft_dangling_ref'],

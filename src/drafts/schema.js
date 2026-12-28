@@ -402,6 +402,69 @@ function normalizeTrigger(raw) {
       minIntervalSec: intOr(limits.minIntervalSec, 0, 3600, 60),
       maxRunsPerHour: intOr(limits.maxRunsPerHour, 1, 240, 6),
     },
+    permissions: {
+      fullAccess: false,
+      sandboxMode: ['inherit', 'off', 'prefer', 'required'].includes(source.permissions?.sandboxMode)
+        ? source.permissions.sandboxMode
+        : 'inherit',
+    },
+    ...(source.budget && typeof source.budget === 'object'
+      ? {
+          budget: {
+            policy: ['stop', 'ask', 'degrade'].includes(source.budget.policy) ? source.budget.policy : 'stop',
+            limits:
+              source.budget.limits && typeof source.budget.limits === 'object'
+                ? { ...source.budget.limits }
+                : {},
+          },
+        }
+      : {}),
+    ...(source.inboxPolicy && typeof source.inboxPolicy === 'object'
+      ? {
+          inboxPolicy: {
+            onApprovalTimeout: source.inboxPolicy.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
+            notifyOnFailure: source.inboxPolicy.notifyOnFailure !== false,
+            ...(Number.isFinite(Number(source.inboxPolicy.approvalTimeoutMs))
+              ? {
+                  approvalTimeoutMs: Math.max(
+                    60000,
+                    Math.min(604800000, Math.trunc(Number(source.inboxPolicy.approvalTimeoutMs))),
+                  ),
+                }
+              : {}),
+          },
+        }
+      : {}),
+    graphPin: source.graphPin === 'latest' ? 'latest' : 'pinned',
+    ...(source.runComplete && typeof source.runComplete === 'object'
+      ? {
+          runComplete: {
+            target: {
+              ...(typeof source.runComplete.target?.runId === 'string' &&
+              /^run_[A-Za-z0-9_-]{4,40}$/.test(source.runComplete.target.runId)
+                ? { runId: source.runComplete.target.runId }
+                : {}),
+              ...(typeof source.runComplete.target?.threadId === 'string' &&
+              /^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/.test(source.runComplete.target.threadId)
+                ? { threadId: source.runComplete.target.threadId }
+                : {}),
+              ...(typeof source.runComplete.target?.automationId === 'string' &&
+              /^(?:trg_|aut_)[a-z0-9]{8,16}$/.test(source.runComplete.target.automationId)
+                ? { automationId: source.runComplete.target.automationId }
+                : {}),
+            },
+            onStates: Array.isArray(source.runComplete.onStates)
+              ? [
+                  ...new Set(
+                    source.runComplete.onStates.filter((s) =>
+                      ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(s),
+                    ),
+                  ),
+                ].slice(0, 4)
+              : ['COMPLETED', 'FAILED', 'TIMED_OUT'],
+          },
+        }
+      : {}),
     params,
   };
 }

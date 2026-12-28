@@ -38,6 +38,7 @@ import {
   sanitizeRunLineage,
   sanitizeApprovals,
   clearOrphanApprovals,
+  sanitizeSteerLog,
 } from './store/sanitizers.js';
 import { normalizeStepUsage } from './usage-normalize.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
@@ -187,6 +188,9 @@ export class Store {
     this.observer = null;
     // 观察者最近一次抛出的异常。审计是旁路，但它坏了必须能被发现。
     this.observerError = '';
+    // Phase 4：跨运行的终态事件监听（runComplete 触发器）。集合有界且调用方
+    // 自己负责退订；监听器抛错不影响状态机与持久化。
+    this.eventListeners = new Set();
     // C3：事件按需落盘（默认关闭）；每个开启的运行持有小缓冲写入器。
     this.eventsSettingsProvider =
       typeof options.eventsSettings === 'function' ? options.eventsSettings : null;
@@ -407,6 +411,22 @@ export class Store {
   #emit(runId, event) {
     const run = this.runs.get(runId);
     if (run) this.bus.emit(runId, event);
+    if (this.eventListeners.size) {
+      for (const listener of this.eventListeners) {
+        try {
+          listener(runId, event);
+        } catch {
+          /* 监听器异常不阻断运行状态机 */
+        }
+      }
+    }
+  }
+
+  /** Phase 4：监听全部运行事件（runComplete 触发器使用）；返回退订函数。 */
+  onEvent(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
   }
 
   /**
@@ -522,6 +542,7 @@ export class Store {
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
       ...lineage,
+      steerLog: sanitizeSteerLog(run.steerLog),
       userDecision: sanitizeUserDecision(run.userDecision),
       decisionGate: sanitizeDecisionGate(run.decisionGate),
       approvals: sanitizeApprovals(run.approvals, {
@@ -668,6 +689,7 @@ export class Store {
    * @param {object} input
    * @returns {import('./types.js').RunRecord}
    */
+  // eslint-disable-next-line complexity -- 新建运行记录按字段白名单归一化
   createRun(input, options = {}) {
     const askedId =
       typeof options?.id === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(options.id) ? options.id : '';
@@ -702,6 +724,7 @@ export class Store {
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
       ...lineage,
+      ...(input.steerLog ? { steerLog: sanitizeSteerLog(input.steerLog) } : {}),
       userDecision: sanitizeUserDecision(input.userDecision),
       ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
       approvals: sanitizeApprovals(input.approvals, { terminal: false }),
@@ -1491,6 +1514,7 @@ export class Store {
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
     if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
+    if (patch.steerLog !== undefined) run.steerLog = sanitizeSteerLog(patch.steerLog);
     if (patch.approvals !== undefined) {
       run.approvals = sanitizeApprovals(patch.approvals, { terminal: isTerminal(run.state) });
     }

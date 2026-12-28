@@ -54,6 +54,8 @@ export function sanitizeRunLineage(raw, { legacyGraphVersion = null } = {}) {
       if (eventId) origin.eventId = eventId;
       const eventSummary = clean(originRaw.eventSummary, 120);
       if (eventSummary) origin.eventSummary = eventSummary;
+      const depth = Number(originRaw.chainDepth);
+      if (Number.isInteger(depth) && depth >= 1 && depth <= 3) origin.chainDepth = depth;
     }
     if (
       originRaw.kind === 'legacy' &&

@@ -8,13 +8,16 @@ import { validateTrigger } from '../../src/triggers/schema.js';
 import { templateFingerprint } from '../../src/workflows/fingerprint.js';
 import { withWrite } from './lease.js';
 
-function authPin(template, now = new Date().toISOString()) {
+function authPin(template, now = new Date().toISOString(), sandboxMode = 'inherit') {
   const fingerprint = template ? template.fingerprint || templateFingerprint(template) : '';
   return {
     automationVersion: 2,
     ...(template ? { workflowVersion: template.version || 1 } : {}),
     ...(fingerprint ? { workflowFingerprint: fingerprint } : {}),
-    permissions: { fullAccess: false, sandboxMode: 'inherit' },
+    permissions: {
+      fullAccess: false,
+      sandboxMode: ['inherit', 'off', 'prefer', 'required'].includes(sandboxMode) ? sandboxMode : 'inherit',
+    },
     authorizedBy: 'local-user',
     authorizedAt: now,
   };
@@ -97,7 +100,7 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
       const template = core.workflows.get(existing.workflowId);
       const result = core.triggers.update(
         id,
-        { enabled: true, ...authPin(template) },
+        { enabled: true, ...authPin(template, undefined, existing.permissions?.sandboxMode) },
         {
           workflow: template,
           harnessIds: harnessIds(),
@@ -137,6 +140,7 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
       await core.config.listHarnessesAsync().catch(() => {});
       const result = await core.triggerManager.fire(id, {
         reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
+        manual: true,
       });
       if (result.skipped) {
         console.error(`这次没有启动：${result.reason}`);

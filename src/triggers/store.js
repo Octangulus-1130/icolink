@@ -77,10 +77,12 @@ function withAuthorizationPin(trigger, workflow) {
         /* ignore */
       }
     }
+    const prior = out.permissions && typeof out.permissions === 'object' ? out.permissions : {};
     out.permissions = {
-      ...(out.permissions && typeof out.permissions === 'object' ? out.permissions : {}),
       fullAccess: false,
-      sandboxMode: 'inherit',
+      sandboxMode: ['inherit', 'off', 'prefer', 'required'].includes(prior.sandboxMode)
+        ? prior.sandboxMode
+        : 'inherit',
     };
     if (!out.authorizedBy) out.authorizedBy = 'local-user';
     if (!out.authorizedAt) out.authorizedAt = new Date().toISOString();
@@ -381,11 +383,17 @@ export class TriggerStore {
   }
 
   /** 记一次「真的启动了运行」。频率限制读的就是这份记录。 */
-  recordRun(id, { runId, reason, code = '', params = {}, at = new Date().toISOString() }) {
-    return this.#withLock(() => this.#recordRun(id, { runId, reason, code, params, at }));
+  recordRun(
+    id,
+    { runId, threadId = '', reason, code = '', params = {}, at = new Date().toISOString(), eventKey = '' },
+  ) {
+    return this.#withLock(() => this.#recordRun(id, { runId, threadId, reason, code, params, at, eventKey }));
   }
 
-  #recordRun(id, { runId, reason, code = '', params = {}, at = new Date().toISOString() }) {
+  #recordRun(
+    id,
+    { runId, threadId = '', reason, code = '', params = {}, at = new Date().toISOString(), eventKey = '' },
+  ) {
     // 结算类写入最容易复活别人的改动（运行结束回写整表）：先对齐磁盘。
     this.reloadIfChanged();
     const trigger = this.get(id);
@@ -393,6 +401,19 @@ export class TriggerStore {
     const stamp = Date.parse(at);
     trigger.stats.lastRunAt = at;
     trigger.stats.lastRunId = runId;
+    if (threadId) {
+      trigger.stats.lastThreadId = String(threadId).slice(0, 60);
+      trigger.stats.threadIds = [
+        ...(trigger.stats.threadIds || []).filter((v) => v !== trigger.stats.lastThreadId),
+        trigger.stats.lastThreadId,
+      ].slice(-TRIGGER_LIMITS.maxThreadIds);
+    }
+    if (eventKey) {
+      trigger.stats.eventKeys = [
+        ...(trigger.stats.eventKeys || []).filter((v) => v !== eventKey),
+        String(eventKey).slice(0, 120),
+      ].slice(-TRIGGER_LIMITS.maxEventKeys);
+    }
     trigger.stats.lastReason = String(reason || '').slice(0, 120);
     trigger.stats.lastReasonCode = String(code || '').slice(0, 60);
     trigger.stats.lastReasonParams = sanitizeNoteParams(params);

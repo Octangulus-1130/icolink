@@ -2970,13 +2970,48 @@ export async function saveAutomation(core, id, body = {}) {
   if (body.confirm !== true && !activeConfirmed) {
     throw new HttpError(400, '保存自动化需要先确认草稿，或在本次请求带 confirm:true', 'confirm_required');
   }
-  const trigger = body.trigger && typeof body.trigger === 'object' ? body.trigger : {};
-  const type = trigger.type || 'manual';
-  if (!['manual', 'schedule'].includes(type)) {
-    throw new HttpError(400, 'Phase 1 自动化仅支持 manual / schedule 触发器', 'trigger_type_phase_gated');
+  const triggerBody = body.trigger && typeof body.trigger === 'object' ? body.trigger : {};
+  const draftTriggerNode = (draft.graph?.tasks || []).find((n) => n && n.kind === 'trigger') || null;
+  const nodeTrigger =
+    draftTriggerNode?.trigger && typeof draftTriggerNode.trigger === 'object' ? draftTriggerNode.trigger : {};
+  const trigger =
+    draftTriggerNode || triggerBody.type ? { ...nodeTrigger, ...triggerBody } : { ...triggerBody };
+  if (
+    [
+      nodeTrigger.permissions?.sandboxMode,
+      triggerBody.permissions?.sandboxMode,
+      body.permissions?.sandboxMode,
+    ].some((m) => m !== undefined && !['inherit', 'off', 'prefer', 'required'].includes(m))
+  ) {
+    throw new HttpError(400, '沙箱模式只能是 inherit/off/prefer/required', 'automation_sandbox_invalid');
   }
-  if (body.fullAccess === true) {
+  const type = trigger.type || 'manual';
+  if (type === 'github') {
+    throw new HttpError(
+      400,
+      'GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）',
+      'trigger_type_phase_gated',
+    );
+  }
+  if (!['manual', 'schedule', 'file', 'webhook', 'runComplete', 'mcp'].includes(type)) {
+    throw new HttpError(400, '未知触发器类型', 'trigger_type_invalid');
+  }
+  if (
+    body.fullAccess === true ||
+    body.permissions?.fullAccess === true ||
+    trigger.permissions?.fullAccess === true ||
+    nodeTrigger.permissions?.fullAccess === true
+  ) {
     throw new HttpError(409, '自动化不允许完全访问权限', 'automation_full_access_forbidden');
+  }
+  if (trigger.secret !== undefined) {
+    throw new HttpError(400, '密钥不允许写入草稿或模板；请通过触发器接口只写配置', 'trigger_secret_invalid');
+  }
+  if (type === 'file') {
+    const paths = Array.isArray(trigger.files?.paths) ? trigger.files.paths : [];
+    if (!paths.length) {
+      throw new HttpError(400, '文件触发器至少需要一个监听路径', 'trigger_files_invalid');
+    }
   }
   const name =
     typeof body.name === 'string' && body.name.trim()
@@ -3016,31 +3051,52 @@ export async function saveAutomation(core, id, body = {}) {
     });
   }
   const workflow = saved.workflow;
-  const budget =
-    body.budget && typeof body.budget === 'object'
-      ? clampBudgetToCeiling(core?.config?.settings?.budget || {}, body.budget)
-      : draft.defaults.budget || null;
+  const bodyBudget = body.budget && typeof body.budget === 'object' ? body.budget : null;
+  const draftBudget =
+    draft.defaults?.budget && typeof draft.defaults.budget === 'object' ? draft.defaults.budget : null;
+  const nodeBudget = nodeTrigger.budget && typeof nodeTrigger.budget === 'object' ? nodeTrigger.budget : null;
+  const askedBudget = bodyBudget || nodeBudget || draftBudget;
+  const budget = askedBudget ? clampBudgetToCeiling(core?.config?.settings?.budget || {}, askedBudget) : null;
   const now = nowIso();
+  const sandboxMode =
+    body.permissions?.sandboxMode ||
+    triggerBody.permissions?.sandboxMode ||
+    nodeTrigger.permissions?.sandboxMode ||
+    trigger.permissions?.sandboxMode ||
+    'inherit';
+  const inboxPolicySource =
+    body.inboxPolicy && typeof body.inboxPolicy === 'object'
+      ? body.inboxPolicy
+      : trigger.inboxPolicy && typeof trigger.inboxPolicy === 'object'
+        ? trigger.inboxPolicy
+        : { notifyOnFailure: true };
   const rawTrigger = {
     name: name.slice(0, 60),
     workflowId: workflow.id,
     type,
     enabled: body.enabled !== false && trigger.enabled !== false,
     schedule: trigger.schedule && typeof trigger.schedule === 'object' ? trigger.schedule : { everySec: 900 },
+    files: trigger.files && typeof trigger.files === 'object' ? trigger.files : { paths: [] },
     limits:
       trigger.limits && typeof trigger.limits === 'object'
         ? trigger.limits
         : { minIntervalSec: 60, maxRunsPerHour: 6 },
-    params: body.params && typeof body.params === 'object' ? body.params : {},
+    params: body.params && typeof body.params === 'object' ? body.params : trigger.params || {},
     projectId: draft.target?.projectId || '',
     cwd: draft.target?.cwd || '',
     budget,
     automationVersion: 2,
     workflowVersion: workflow.version,
     workflowFingerprint: workflow.fingerprint || templateFingerprint(workflow),
-    permissions: { fullAccess: false, sandboxMode: 'inherit' },
-    inboxPolicy:
-      body.inboxPolicy && typeof body.inboxPolicy === 'object' ? body.inboxPolicy : { notifyOnFailure: true },
+    permissions: { fullAccess: false, sandboxMode },
+    inboxPolicy: inboxPolicySource,
+    graphPin: trigger.graphPin === 'latest' ? 'latest' : 'pinned',
+    ...(type === 'runComplete' || trigger.runComplete
+      ? {
+          runComplete:
+            trigger.runComplete && typeof trigger.runComplete === 'object' ? trigger.runComplete : {},
+        }
+      : {}),
     authorizedBy: 'local-user',
     authorizedAt: now,
   };
@@ -3050,6 +3106,8 @@ export async function saveAutomation(core, id, body = {}) {
     validate: (t, ctx) => {
       if (!t.name) return { ok: false, problems: ['触发器需要名字'] };
       if (!ctx.workflow) return { ok: false, problems: ['模板不存在'] };
+      if (t.type === 'file' && !t.files.paths.length)
+        return { ok: false, problems: ['文件触发器至少一个路径'] };
       return { ok: true, problems: [] };
     },
   });

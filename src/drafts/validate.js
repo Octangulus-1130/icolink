@@ -125,16 +125,45 @@ function validateRawCompositeBounds(rawTasks, problems) {
     }
     if (raw.kind === 'trigger') {
       const type = raw.trigger?.type || 'manual';
-      if (type !== 'manual') {
-        add(
-          problems,
-          'trigger_type_phase_gated',
-          `非 manual 触发器（${String(type).slice(0, 20)}）留待 Phase 4 自动化启用`,
-          id,
-        );
+      // Phase 4：支持 manual/schedule/file/webhook/runComplete/mcp；github 保持门控。
+      if (type === 'github') {
+        add(problems, 'trigger_type_phase_gated', 'GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）', id);
+      } else if (!['manual', 'schedule', 'file', 'webhook', 'runComplete', 'mcp'].includes(type)) {
+        add(problems, 'draft_invalid', `未知触发器类型：${String(type).slice(0, 20)}`, id);
       }
       if (raw.trigger?.secret !== undefined) {
         add(problems, 'draft_invalid', '密钥不允许写入草稿', id);
+      }
+      if (raw.trigger?.permissions?.fullAccess === true) {
+        add(problems, 'automation_full_access_forbidden', '自动化不允许完全访问权限', id);
+      }
+      if (
+        raw.trigger?.permissions?.sandboxMode !== undefined &&
+        !['inherit', 'off', 'prefer', 'required'].includes(raw.trigger.permissions.sandboxMode)
+      ) {
+        add(problems, 'automation_sandbox_invalid', '沙箱模式只能是 inherit/off/prefer/required', id);
+      }
+      if (type === 'file') {
+        const paths = Array.isArray(raw.trigger?.files?.paths) ? raw.trigger.files.paths : [];
+        if (!paths.length) add(problems, 'trigger_files_invalid', '文件触发器至少需要一个路径', id);
+        if (paths.length > 8) add(problems, 'trigger_files_invalid', '文件触发器最多 8 个路径', id);
+        for (const p of paths) {
+          if (
+            typeof p !== 'string' ||
+            !p ||
+            p.length > 300 ||
+            p.includes('..') ||
+            /[\u0000-\u001f]/.test(p)
+          ) {
+            add(problems, 'trigger_files_invalid', '文件触发路径不合法', id);
+          }
+        }
+      }
+      if (type === 'schedule') {
+        const every = Number(raw.trigger?.schedule?.everySec ?? 900);
+        if (!Number.isFinite(every) || every < 60 || every > 604800) {
+          add(problems, 'trigger_schedule_invalid', '定时触发器间隔必须在 60–604800 秒之间', id);
+        }
       }
     }
     if (raw.kind === 'approval' || raw.approval) {
@@ -279,8 +308,11 @@ export function validateDraftGraph(tasks, { harnessIds = [], rawTasks = null, sk
     if (!KNOWN_KINDS_SET.has(kind)) {
       add(problems, 'draft_node_kind_invalid', `未知节点类型：${String(kind).slice(0, 24)}`, id);
     }
-    if (kind === 'trigger' && node.trigger?.type && node.trigger.type !== 'manual') {
-      add(problems, 'trigger_type_phase_gated', '非 manual 触发器留待 Phase 4 自动化启用', id);
+    if (kind === 'trigger' && node.trigger?.type === 'github') {
+      add(problems, 'trigger_type_phase_gated', 'GitHub 触发器在 Phase 4 保持关闭', id);
+    }
+    if (kind === 'trigger' && node.trigger?.permissions?.fullAccess === true) {
+      add(problems, 'automation_full_access_forbidden', '自动化不允许完全访问权限', id);
     }
   }
   const approvals = list.filter((n) => n.kind === 'approval');

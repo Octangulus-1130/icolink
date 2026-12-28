@@ -12,6 +12,7 @@ import { maskReportText } from '../path-redact.js';
 import { publicRun } from '../store/public-shape.js';
 import { publicDraft, publicThread, deriveDraftStatus } from '../drafts/sanitize.js';
 import { draftGraphView } from '../drafts/compile.js';
+import { listInbox } from '../inbox/service.js';
 import {
   ensureThreadBus,
   slimDraftForEvent,
@@ -29,6 +30,16 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_READS = 240;
 
 const turnOf = (run) => (Number.isInteger(Number(run?.turn)) && Number(run?.turn) > 0 ? Number(run.turn) : 1);
+
+function inboxCountForThread(core, threadId) {
+  try {
+    const id = String(threadId || '');
+    if (!id) return 0;
+    return listInbox(core, { limit: 100, threadId: id }).items.length;
+  } catch {
+    return 0;
+  }
+}
 
 function textOf(value, max = 120) {
   return typeof value === 'string' ? maskReportText(value, { max }) : '';
@@ -266,7 +277,7 @@ function getNewThread(core, res, { threadId, url }) {
         ? textOf(selectedRun.state, 20)
         : selected.status,
     activeRun,
-    inboxCount: 0,
+    inboxCount: inboxCountForThread(core, threadId || threadView?.id),
   };
   sendJson(res, 200, body);
   return true;
@@ -323,7 +334,7 @@ function getThread(req, res, { core, threadId, url, checkReadRate }) {
     draft: null,
     drafts: [],
     status: textOf(selected.state, 20),
-    inboxCount: 0,
+    inboxCount: inboxCountForThread(core, resolvedThreadId),
   };
   sendJson(res, 200, body);
   return true;
@@ -385,7 +396,7 @@ function buildStreamSnapshot(core, threadId) {
       draft: slimDraftForEvent(publicDraftFor(core, activeDraftRaw)),
       activeRun,
       graphView,
-      inboxCount: 0,
+      inboxCount: inboxCountForThread(core, thread.id),
     };
   }
   const runs = findRuns(core, threadId);
@@ -437,7 +448,7 @@ function buildStreamSnapshot(core, threadId) {
     draft: null,
     activeRun,
     graphView,
-    inboxCount: 0,
+    inboxCount: inboxCountForThread(core, resolvedThreadId),
   };
 }
 

@@ -153,32 +153,71 @@ export function compileTimeoutClause(text, draft) {
 
 export function compileTriggerClause(text, draft) {
   if (!/(触发器|trigger)/i.test(text)) return null;
-  if (/(定时|每天|每日|每周|schedule|cron)/i.test(text)) {
-    return fail(
-      'patch_invalid',
-      'trigger_type_phase_gated：当前阶段只支持 manual 触发器，定时/文件/Webhook 触发器将在后续阶段启用',
-      { reason: 'trigger_type_phase_gated' },
-    );
-  }
   const hasTrigger = (draft?.graph?.tasks || []).some((t) => t.kind === 'trigger');
+  if (/github/i.test(text)) {
+    return fail('patch_invalid', 'GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）', {
+      reason: 'trigger_type_phase_gated',
+    });
+  }
   if (/(关闭|停用|禁用|disable)/i.test(text)) {
     if (!hasTrigger) {
       return fail('patch_unsupported', '当前草稿还没有触发器，请先说“加一个手动触发器”');
     }
-    return ok(
-      [{ op: 'updateTrigger', trigger: { type: 'manual', enabled: false } }],
-      '关闭触发器',
-      'trigger_disable',
-    );
+    return ok([{ op: 'updateTrigger', trigger: { enabled: false } }], '关闭触发器', 'trigger_disable');
   }
   if (/(开启|启用|打开|enable)/i.test(text)) {
     if (!hasTrigger) {
       return fail('patch_unsupported', '当前草稿还没有触发器，请先说“加一个手动触发器”');
     }
+    return ok([{ op: 'updateTrigger', trigger: { enabled: true } }], '开启触发器', 'trigger_enable');
+  }
+  if (/(定时|每天|每日|每周|每\s*\d+|schedule|cron)/i.test(text)) {
+    const everySec = parseTriggerEverySec(text);
     return ok(
-      [{ op: 'updateTrigger', trigger: { type: 'manual', enabled: true } }],
-      '开启触发器',
-      'trigger_enable',
+      [
+        {
+          op: 'updateTrigger',
+          trigger: {
+            type: 'schedule',
+            enabled: true,
+            schedule: { everySec: everySec || 900 },
+          },
+        },
+      ],
+      `设置定时触发器（每 ${everySec || 900} 秒）`,
+      'trigger_schedule',
+    );
+  }
+  if (/(文件|file)/i.test(text) && /(触发|监听|变化)/.test(text)) {
+    const paths = [...text.matchAll(/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}/g)].map((m) => m[0]).slice(0, 8);
+    if (!paths.length) {
+      return fail('patch_unsupported', '文件触发器需要写清监听路径，例如“监听 a.txt 变化触发”');
+    }
+    return ok(
+      [{ op: 'updateTrigger', trigger: { type: 'file', enabled: true, files: { paths } } }],
+      `设置文件触发器（${paths.join('、')}）`,
+      'trigger_file',
+    );
+  }
+  if (/(webhook|外部事件)/i.test(text)) {
+    return ok(
+      [{ op: 'updateTrigger', trigger: { type: 'webhook', enabled: true } }],
+      '设置外部事件触发器',
+      'trigger_webhook',
+    );
+  }
+  if (/(运行完成|runcomplete|run_complete)/i.test(text)) {
+    return ok(
+      [{ op: 'updateTrigger', trigger: { type: 'runComplete', enabled: true } }],
+      '设置运行完成触发器',
+      'trigger_run_complete',
+    );
+  }
+  if (/\bmcp\b/i.test(text) && /(触发|自动化)/i.test(text)) {
+    return ok(
+      [{ op: 'updateTrigger', trigger: { type: 'mcp', enabled: true } }],
+      '设置 MCP 触发器',
+      'trigger_mcp',
     );
   }
   if (/(加|添加|新增|增加|占位|add|设为主?动|手动触发)/i.test(text)) {
@@ -189,6 +228,16 @@ export function compileTriggerClause(text, draft) {
     );
   }
   return null;
+}
+
+function parseTriggerEverySec(text) {
+  const minute = /每\s*(\d+)\s*分钟/.exec(text);
+  if (minute) return Math.max(60, Math.min(604800, Number(minute[1]) * 60));
+  const hour = /每\s*(\d+)\s*小时/.exec(text);
+  if (hour) return Math.max(60, Math.min(604800, Number(hour[1]) * 3600));
+  const second = /每\s*(\d+)\s*秒/.exec(text) || /every\s*(\d+)/i.exec(text);
+  if (second) return Math.max(60, Math.min(604800, Number(second[1])));
+  return 0;
 }
 
 export function compileReviewClause(text, draft, ctx) {

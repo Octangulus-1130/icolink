@@ -65,16 +65,9 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 与触发器限制见 [`docs/operations.md`](docs/operations.md)。第一次使用先跑
 `icolink doctor`，再 `icolink backup` 生成第一份备份。
 
-## 四种协作模式
+## 协作模板与预设（旧四模式已退场）
 
-| 模式 | 行为 | 适合 |
-|---|---|---|
-| **广播** broadcast | 同一指令并发给所有人，各自独立作答，可选汇总并指定由谁收口 | 想要多个独立视角 |
-| **接力** relay | 按侧栏顺序依次传递，后一棒读到前一棒的产出，最后一棒即成品 | 任务有先后依赖 |
-| **圆桌** roundtable | 每人先答一轮，之后每轮逐点回应别人上一轮的发言、补遗漏，最后写 `[共识]` 或 `[待议]`；**忽略末尾 `knowledge` 提交块与 CLI 噪声后只看最后一行**，且本轮所有参与者都有效产出、全部 `[共识]` 才提前结束，可设 1–12 轮（默认 4） | 需要互相挑错、收敛共识 |
-| **主管** lead | 第一位当主管，把任务拆成子任务派给其余人，最后统一汇总；分工 JSON 逐项校验执行者（缺字段、重名、查无此人都算无效），失败会自动退化成广播并在会话里说明原因 | 任务大、需要分工 |
-
-> 早先单列过一个「讨论」模式 `discuss`，行为与圆桌几乎一致，已并入圆桌。传 `--mode discuss` 仍可用，会自动归一化为 `roundtable`。
+旧的四种刚性协作模式（广播 / 接力 / 圆桌 / 主管）**不再有外部模式选择入口**，也不再是专用运行时；它们只作为后端旧 `mode` 请求的兼容映射和旧运行只读投影存在（`broadcast→mod_broadcast`、`relay→mod_relay`、`roundtable`/兼容别名 `discuss`→`mod_panel_discuss`、`lead→mod_plan_execute_summary`）。旧 `/api/run`、`/api/runs/:id/turns` 仍接受 `mode` 字段但只把它映射成内置**普通模组 DraftGraph**，并继续要求确认门（无 `confirm:true` 返回 202 草稿不运行）；旧运行/旧模板只读兼容，不迁移、不重写。内置预设模组与预设模板都是普通图/普通模板，可在模板库查看、编辑、复制、删除，没有特殊类型或专用运行时。所有新需求统一走「需求 → Draft/Planner → 确认并运行」。
 
 ## Phase 1：草稿、确认门与计划卡
 
@@ -116,9 +109,19 @@ Phase 3 按后端优先解除 Phase 1/2 阶段门控并补齐能力（不做 Pha
 - **GraphPatch NL / CLI / MCP**：NL 解除 `approval/switch/fan-out/transform/module-call` 门控并支持常见说法（歧义候选、注入/安全表达式拒绝、非 manual trigger 仍门控）；CLI `icolink drafts modules [id] --json`；MCP `icolink_modules_list`（read）。
 - **已知限制**：非 manual trigger 与自动化/收件箱仍留 Phase 4；运行期原生 loop 未启用（展开式等价实现）；前端只做最小标签/映射兼容，未做审批卡/收件箱/大规模 UI。
 
+## Phase 4（后端收尾）：trigger 节点/自动化、收件箱、旧模式退场与 CLI/MCP 对齐
+
+Phase 4 完成后端 Phase 1–4 的全部收尾能力（不做 Phase F 大规模前端 UI；详见 `docs/architecture/phase4-backend.md`）：
+
+- **trigger 节点与自动化融合**：DraftGraph 支持 `trigger` 起点节点（`manual/schedule/file/webhook/runComplete/mcp`；`github` 保持门控/默认关闭，无新增外网监听与出站请求），属性含参数/权限/预算/收件箱策略/启用/版本 pin；GraphPatch/NL 可创建编辑非 manual trigger（仍拒绝 `secret`/`fullAccess`/禁止字段）。自动化 = 带启用 trigger 的模板版本 + 参数/权限/预算/收件箱策略，沿用 `triggers.json` 原地 schema 扩展并兼容旧记录；`save-automation` 绑定固定模板版本+指纹、强制 `fullAccess:false`、预算按全局上限夹紧、`sandboxMode` 继承或更严；模板新版本默认不自动跟随，需要重新授权。`/api/automations`（新旧 `/api/triggers` 别名/概览 API，旧路径带 deprecation 头）支持列表状态/上次/下次/暂停/恢复/立即运行/停止最近/测试/删除/运行历史（含 threadIds）；每次触发生成普通 Thread/Turn/内部 Draft + GraphRun（`origin.kind='automation'`），记录 `lastThreadId/threadIds/nextRunAt`。`runComplete` 在运行终态触发，持久去重同上游 run、自动链深度≤3 防环；`mcp` 通过 MCP 工具触发并复用权限/配额/幂等；`manual` 立即运行是显式用户动作，暂停状态可跑一次但不重新启用；所有自动化路径仍受预算/审批/限频/项目/工作区校验。`sandboxMode=required` 且本机无可用机制时 fail-closed 跳过并记录/通知，绝不降级运行；触发事件变量仅白名单替换（去控制字符/花括号/限长），密钥只写不回显。
+- **收件箱（Inbox）后端**：`GET /api/inbox` / `GET /api/inbox/count` / `POST /api/inbox/:itemId/resolve` / `POST /api/inbox/read`；从运行/决定闸门/预算暂停/审批/待人工复核/知识冲突/自动化失败派生六类条目（不成为第二套 run 状态，有界分页、无敏感正文），统一处置分发到既有决定/预算/审批/知识裁决服务；同动作幂等重放、不同动作 409、过期 409、伪造 itemId 拒绝、阻塞项不可忽略、审计 `inbox.resolved`、不自动批准不伪造 `userDecision`；已读/忽略/处置记录落在有界 `inbox-state.json`（≤500 条）。
+- **旧四模式清理与退场**：外部 UI 无模式入口；旧 `mode` 请求映射为内置普通模组 DraftGraph 并继续走确认门；旧策略只保留兼容/旧运行投影（deprecated），不成为新功能载体；内置预设模板只是普通模板可查看/编辑/删除；旧运行/旧触发器/旧数据只读兼容不重写。
+- **CLI/MCP 全量对齐**：CLI 新增 `threads list|show`、`drafts create|show|edit`、`automations list|show|add|enable|disable|pause|resume|update|run|fire|test|history|cancel-last|rm`（`triggers` 保留兼容并转发新子动作）、`inbox list|count|resolve`（resolve 需 `--yes`）、`nodes approve|reject|rerun|reassign|steer`（需 `--confirm`）；全部写操作走写入租约、`--json` 纯 JSON。MCP 新增只读 `icolink_threads_list|thread_get|automations_list|inbox_list` 与高权限 `icolink_draft_update|draft_run|automations_fire|inbox_resolve|nodes_decide|nodes_rerun|nodes_reassign|nodes_steer`，与 HTTP/CLI 共用 service 层校验（权限动作、`confirm:true`、项目/工作区/Harness 范围、配额、幂等、审计）。
+- **已知限制**：前端大规模 UI（Phase F：线程视图/计划卡完整编辑/对话改图 UI/Workbench 草稿编辑/黑板 finding/收件箱与自动化总览 UI/trigger 节点 UI）未做，当前保持最小前端兼容；`nodes steer` 目前只写有界 `steerLog` 并审计，运行期自动注入模型上下文留后续；`nodes reassign` 仅改派 PENDING/QUEUED 节点的任务图执行者；GitHub 只读轮询未启用（需网络台账与批准）；工作区隔离合并、auto 派活/探索、真实 Harness 真机验证不在本批。
+
 ## 同一话题继续多轮对话
 
-一次协作结束后，输入框里**再发一条会接着当前话题往下讲**（第 N+1 轮），不再一输入就另开话题；四种协作模式（广播 / 圆桌 / 接力 / 主管）都支持。
+一次协作结束后，输入框里**再发一条会接着当前话题往下讲**（第 N+1 轮），不再一输入就另开话题；新流程把每一轮作为普通 Thread Turn/Draft 管理，旧四模式兼容运行也支持同话题续轮（由旧模式策略/旧运行投影只读兼容）。
 
 - **每轮都是独立的运行记录**：同一话题共享 `threadId`，`turn` 从 1 递增，`continuedFrom` 指回上一轮。原来的运行保持只读，仍可单独回看、取消或导出，话题只追加不重开。
 - **接续什么**：第 2 轮起，发布出去的指令会在本轮消息前带上「同一话题的历史对话」——此前各轮的用户问题与协作结论（有汇总取汇总正文，没汇总取参与者的最终发言；圆桌每人只取最后一轮）。注入有 16,000 字上限：超长回答留头留尾并注明原文在哪，更早的轮次装不下时会明说省略了几轮；它与本轮指令、材料正文还共用单条命令行的字符预算，本轮写得很长或材料很多时携带的历史会相应缩短（一点都放不下时明说未注入）。本轮要求与历史结论冲突时以本轮为准。
@@ -592,18 +595,22 @@ icolink diagnostics [--out 文件] [--json]
 
 ## 自动触发器
 
-一条触发器 = **什么时候跑** + **跑哪个模板** + **用什么参数与预算**。它自己
+> Phase 4 起触发器与「自动化 = 流内 trigger 节点 + 模板版本 + 参数/权限/预算/收件箱策略」融合：新接口为 `/api/automations`（旧 `/api/triggers` 保留兼容别名），支持 `schedule / file / webhook / manual / runComplete / mcp`（GitHub 默认关闭保持门控）；自动化 `fullAccess` 永远禁止，`sandboxMode` 继承或更严且 `required` 无机制时 fail-closed 跳过；模板新版本默认不自动跟随需重新授权；每次触发是普通 Thread/GraphRun 并进入收件箱失败通知。详见「Phase 4（后端收尾）」与 `docs/architecture/phase4-backend.md`。
+
+一条触发器（旧称）= **什么时候跑** + **跑哪个模板** + **用什么参数与预算**。它自己
 不执行任何东西：启动走的是和「运行模板」完全相同的入口，所以项目范围、工作
 目录、模板有效性与 Harness 可用性都按同一套规则检查——触发器不是后门。
 
-**四种来源**
+**触发来源**
 
 | 类型 | 什么时候触发 | 说明 |
 | --- | --- | --- |
 | `schedule` | 每 N 秒 | 最小 60 秒；定时器抖动不会造成两次运行（同一时间桶只算一次） |
-| `file` | 监听路径变化 | 支持具体文件或目录；同一次保存的连续事件按 `debounceSec` 合并 |
-| `webhook` | 外部 `POST /api/triggers/:id/fire` | 可设口令；同一个 `eventId` 在 10 分钟内只触发一次 |
-| `manual` | 只看别人叫它 | 手动触发与外部事件共用 `/fire` |
+| `file` | 监听路径变化 | 支持具体文件或目录；同一次保存的连续事件按 `debounceSec` 合并；须在授权根内 |
+| `webhook` | 外部 `POST /api/triggers/:id/fire` | 本地/受信任调用方事件，不是公网 webhook；可设口令；同一 `eventId` 幂等去重 |
+| `manual` | 只看别人叫它 | 手动触发与外部事件共用 `/fire` 或 `/run` |
+| `runComplete` | 上游运行进入终态 | 深度≤3 防环、同上游 run 持久去重、限频/小时上限/预算/审计 |
+| `mcp` | MCP 工具 `icolink_automations_fire` | 复用 MCP 权限/配额/幂等（`eventId`）；不新增监听端口 |
 
 **限频与去重**
 

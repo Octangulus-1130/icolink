@@ -503,7 +503,16 @@ Windows：
 触发器的定时与文件监听依赖桌面应用启动的本地服务。**从托盘菜单「退出 icolink」
 真正退出后不会继续调度**；关闭窗口只是收进托盘，服务与触发器仍会继续运行。
 需要长时间运行的任务，要么保持应用运行，要么用系统计划任务在需要时启动一次
-`icolink triggers fire <id>`。
+`icolink triggers fire <id>`（或 `icolink automations run <id>`）。
+
+Phase 4 起运维还需注意：
+- `inbox-state.json`（新目录）只保存有界已读/忽略/处置记录（≤500 条，忽略原型键）；收件箱本身是实时派生的，不是第二套 run 状态。
+- 文件/定时/Webhook 触发去重是时间窗（内存）；`runComplete` 与 MCP `eventId` 用持久去重（避免重启重复，同时不会永久封死文件触发器）。
+- MCP 触发自动化（`icolink_automations_fire`）除 `dispatch` 外还需 `workflow:run` 权限且工作流白名单必须精确包含该模板；`inbox_resolve` 按条目来源直接做项目/工作区/执行者范围校验。
+- 自动化授权绑定模板版本 + 指纹（默认 pinned）：编辑模板产生新版本后旧自动化会返回 `automation_reauthorization_required`，需在 `/api/automations/:id/resume`（或 PATCH）以 `confirm:true` 重新授权。
+- `permissions.sandboxMode='required'` 且本机无可用沙箱机制时触发会被 fail-closed 跳过并记录 `automation_sandbox_unavailable`，不会降级为无沙箱运行。
+- GitHub 触发器在 Phase 4 保持关闭（默认门控，无出站网络请求）；需要外部事件可由本机桥接器调用本地 `/fire` 并配置 secret/eventId。
+- `icolink nodes steer` 目前只写有界 `steerLog` 并审计，运行期自动把插话注入模型上下文留后续版本。
 
 ## 故障排查
 

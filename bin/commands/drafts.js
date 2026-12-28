@@ -38,9 +38,10 @@ function readBodyFile(file) {
 
 export async function commandDrafts(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
-  const action = rest[0] || 'get';
-  const id = rest[1] || '';
-  const noIdActions = new Set(['list', 'modules']);
+  const baseAction = rest[0] || 'get';
+  const action = baseAction === 'show' ? 'get' : baseAction === 'edit' ? 'patch' : baseAction;
+  const id = action === 'create' ? '' : rest[1] || '';
+  const noIdActions = new Set(['list', 'modules', 'create']);
   if (!id && !noIdActions.has(action)) {
     console.error('缺少草稿 id。示例：icolink drafts get drf_xxx');
     process.exitCode = 1;
@@ -49,6 +50,35 @@ export async function commandDrafts(argv, { parseArgs }) {
   const core = createCore();
   const run = async () => {
     try {
+      if (action === 'create') {
+        const prompt = rest[1] || '';
+        if (!prompt) {
+          console.error('缺少需求文本。示例：icolink drafts create "梳理模块" --with claude,codex');
+          process.exitCode = 1;
+          return;
+        }
+        const harnessIds = String(flags.with || '')
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        await core.config.listHarnessesAsync?.().catch(() => {});
+        const created = await createThreadWithPlan(core, {
+          prompt,
+          harnessIds,
+          cwd: typeof flags.cwd === 'string' ? flags.cwd : process.cwd(),
+          ...(flags.budget ? { budget: JSON.parse(String(flags.budget)) } : {}),
+        });
+        if (flags.json) console.log(JSON.stringify(created, null, 2));
+        else {
+          console.log(`  会话 ${created.thread.id} · 草稿 ${created.draft.id} v${created.draft.revision}`);
+          console.log(`  标题：${created.draft.title}`);
+          console.log(
+            `  确认并运行：icolink drafts run ${created.draft.id} --revision ${created.draft.revision} --confirm`,
+          );
+        }
+        core.store.persist();
+        return;
+      }
       if (action === 'modules') {
         if (id) {
           const mod = getModule(id);
@@ -256,7 +286,7 @@ export async function commandDrafts(argv, { parseArgs }) {
       process.exitCode = 1;
     }
   };
-  if (['patch', 'apply', 'undo', 'replan', 'confirm', 'run'].includes(action)) {
+  if (['patch', 'apply', 'undo', 'replan', 'confirm', 'run', 'create'].includes(action)) {
     return withWrite(core, 'CLI 草稿', run);
   }
   return run();
@@ -302,6 +332,52 @@ export async function commandThreads(argv, { parseArgs }) {
       }
     });
   }
+  if (action === 'list') {
+    const filter =
+      typeof flags.filter === 'string' ? flags.filter : flags.automation === true ? 'automation' : 'all';
+    const projectId =
+      typeof flags.project === 'string'
+        ? flags.project
+        : typeof flags.projectId === 'string'
+          ? flags.projectId
+          : '';
+    const limitRaw = Number(flags.limit ?? 50);
+    const limit = Number.isInteger(limitRaw) && limitRaw >= 1 && limitRaw <= 100 ? limitRaw : 50;
+    const items = core.threads.list().map((thread) => ({
+      id: thread.id,
+      title: thread.title || '',
+      latestTurn: thread.latestTurn || 1,
+      turnCount: Array.isArray(thread.turns) ? thread.turns.length : 0,
+      updatedAt: thread.updatedAt || '',
+      projectId: thread.projectId || '',
+      origin: thread.origin || { kind: 'user' },
+      archivedAt: thread.archivedAt || null,
+    }));
+    let filtered = items;
+    if (projectId) filtered = filtered.filter((t) => t.projectId === projectId);
+    if (filter === 'automation') filtered = filtered.filter((t) => t.origin?.kind === 'automation');
+    else if (filter === 'archived') filtered = filtered.filter((t) => t.archivedAt);
+    else if (filter === 'active') filtered = filtered.filter((t) => !t.archivedAt);
+    filtered.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const page = filtered.slice(0, limit);
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          { threads: page, nextCursor: page.length < filtered.length ? String(limit) : '' },
+          null,
+          2,
+        ),
+      );
+    } else {
+      if (!page.length) console.log('还没有会话。');
+      for (const t of page) {
+        console.log(
+          `  ${t.id} · ${t.title} · 第 ${t.latestTurn} 轮 · ${t.updatedAt}${t.origin?.kind === 'automation' ? ' · 自动' : ''}`,
+        );
+      }
+    }
+    return;
+  }
   if (action === 'show') {
     const id = rest[1];
     const thread = core.threads.get(id);
@@ -321,6 +397,6 @@ export async function commandThreads(argv, { parseArgs }) {
     }
     return;
   }
-  console.error(`未知 threads 动作：${action}（可用：new / show）`);
+  console.error(`未知 threads 动作：${action}（可用：new / list / show）`);
   process.exitCode = 1;
 }

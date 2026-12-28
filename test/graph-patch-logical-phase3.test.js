@@ -182,8 +182,12 @@ test('NL Phase3 改图：人工确认/转换/调用模板与模组/多分支/并
     assert.equal(r.code, 'patch_rejected', hostile);
   }
   const scheduled = compile('触发器改成定时任务', draft);
-  assert.equal(scheduled.ok, false);
-  assert.equal(scheduled.reason, 'trigger_type_phase_gated');
+  assert.equal(scheduled.ok, true, JSON.stringify(scheduled));
+  assert.equal(scheduled.ops[0].op, 'updateTrigger');
+  assert.equal(scheduled.ops[0].trigger.type, 'schedule');
+  assert.equal(scheduled.ops[0].trigger.enabled, true);
+  const github = compile('加一个 GitHub 触发器', draft);
+  assert.equal(github.ok, false);
 
   // updateNode 支持新字段并拒绝禁止字段
   const upd = compile('把 n1 换成 gamma', draft);

@@ -50,6 +50,18 @@ export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_draft_versions: 'read',
   icolink_modules_list: 'read',
   icolink_draft_confirm_run: 'dispatch',
+  icolink_draft_run: 'dispatch',
+  icolink_draft_update: 'dispatch',
+  icolink_threads_list: 'read',
+  icolink_thread_get: 'read',
+  icolink_automations_list: 'read',
+  icolink_automations_fire: 'dispatch',
+  icolink_inbox_list: 'read',
+  icolink_inbox_resolve: 'dispatch',
+  icolink_nodes_decide: 'dispatch',
+  icolink_nodes_rerun: 'dispatch',
+  icolink_nodes_reassign: 'dispatch',
+  icolink_nodes_steer: 'dispatch',
 });
 
 const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
@@ -443,10 +455,18 @@ export function checkToolPermission(profile, toolName, args = {}) {
       ![
         'icolink_draft_apply_patch',
         'icolink_draft_patch',
+        'icolink_draft_update',
         'icolink_draft_undo',
         'icolink_draft_versions',
         'icolink_draft_confirm_run',
+        'icolink_draft_run',
         'icolink_modules_list',
+        'icolink_automations_fire',
+        'icolink_inbox_resolve',
+        'icolink_nodes_decide',
+        'icolink_nodes_rerun',
+        'icolink_nodes_reassign',
+        'icolink_nodes_steer',
       ].includes(toolName)
     ) {
       const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';

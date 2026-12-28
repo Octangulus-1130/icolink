@@ -203,6 +203,7 @@ export function sanitizeStoredRun(item) {
     workflowSnapshot: workflow.workflowSnapshot,
     userDecision: sanitizeUserDecision(item.userDecision),
     decisionGate: sanitizeDecisionGate(item.decisionGate),
+    ...(Array.isArray(item.steerLog) ? { steerLog: sanitizeSteerLog(item.steerLog) } : {}),
     approvals: sanitizeApprovals(item.approvals, {
       terminal: ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state),
     }),
@@ -985,6 +986,30 @@ export function sanitizeApprovals(raw, { terminal = false } = {}) {
       note: text(item.note, 200),
       decidedAt: text(item.decidedAt, 40),
       decidedBy,
+    });
+  }
+  return out;
+}
+
+/** Phase 4：节点插话日志（steerLog）有界白名单清洗。 */
+export function sanitizeSteerLog(raw) {
+  const list = Array.isArray(raw) ? raw.slice(-20) : [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const textValue = typeof item.text === 'string' ? redact(item.text).trim().slice(0, 2000) : '';
+    if (!textValue) continue;
+    const target = typeof item.nodeId === 'string' ? item.nodeId.slice(0, 40) : '';
+    const at = typeof item.at === 'string' ? item.at.slice(0, 40) : '';
+    out.push({
+      id: typeof item.id === 'string' && item.id ? item.id.slice(0, 40) : `steer_${out.length + 1}`,
+      at,
+      nodeId: target,
+      text: textValue,
+      status: ['queued', 'applied', 'expired', 'cancelled'].includes(item.status) ? item.status : 'queued',
+      ...(typeof item.appliedAt === 'string' && item.appliedAt
+        ? { appliedAt: item.appliedAt.slice(0, 40) }
+        : {}),
     });
   }
   return out;

@@ -2463,6 +2463,83 @@ export class Orchestrator {
     return Array.isArray(run.approvals) ? run.approvals : [];
   }
 
+  /** Phase 4：把未启动节点的执行者改派（仅持有进程；PENDING/QUEUED 才允许）。 */
+  // eslint-disable-next-line complexity -- 节点状态/持有进程/范围/执行者逐项校验
+  reassignNode(runId, nodeId, harnessId, note = '') {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(409, '这次运行由另一个 icolink 进程持有', 'run_owned_elsewhere');
+    }
+    const key = typeof nodeId === 'string' ? nodeId.slice(0, 40) : '';
+    const task = (run.graph?.tasks || []).find((t) => t.id === key);
+    if (!task) throw new HttpError(404, '找不到这个节点', 'node_missing');
+    if (task.status && !['PENDING', 'QUEUED'].includes(task.status)) {
+      throw new HttpError(409, '这个节点已经开始或结束，不能再改派', 'node_not_pending');
+    }
+    const wanted = typeof harnessId === 'string' ? harnessId.trim().slice(0, 40) : '';
+    if (!wanted) throw new HttpError(400, '必须指定执行者', 'harness_required');
+    if (typeof this.config?.findHarness === 'function' && !this.config.findHarness(wanted)) {
+      throw new HttpError(400, `执行者不存在：${wanted}`, 'harness_unknown');
+    }
+    const tasks = (run.graph?.tasks || []).map((t) => (t.id === key ? { ...t, assignedHarness: wanted } : t));
+    this.store.updateRun(runId, { graph: { ...(run.graph || {}), tasks } });
+    try {
+      this.audit?.append?.({
+        type: 'run',
+        event: 'node.reassigned',
+        scope: { runId, ...(run.projectId ? { projectId: run.projectId } : {}) },
+        outcome: 'ok',
+        actor: { kind: 'user' },
+        detail: { nodeId: key, harnessId: wanted, hasNote: Boolean(String(note || '').trim()) },
+      });
+    } catch {
+      /* ignore */
+    }
+    return { run: this.store.get(runId), nodeId: key, harnessId: wanted };
+  }
+
+  /** Phase 4：节点插话（写入有界 steerLog；终态拒绝、仅持有进程）。 */
+  steerNode(runId, nodeId, text) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(409, '这次运行由另一个 icolink 进程持有', 'run_owned_elsewhere');
+    }
+    const key = typeof nodeId === 'string' ? nodeId.slice(0, 40) : '';
+    const exists = [...(run.graph?.tasks || []), ...(run.steps || [])].some(
+      (item) => item && item.id === key,
+    );
+    if (!exists) throw new HttpError(404, '找不到这个节点', 'node_missing');
+    const value = typeof text === 'string' ? text.trim().slice(0, 2000) : '';
+    if (!value) throw new HttpError(400, '插话内容不能为空', 'steer_text_invalid');
+    const entry = {
+      id: `steer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      at: nowIso(),
+      nodeId: key,
+      text: value,
+      status: 'queued',
+    };
+    const next = [...(Array.isArray(run.steerLog) ? run.steerLog : []), entry].slice(-20);
+    this.store.updateRun(runId, { steerLog: next });
+    try {
+      this.audit?.append?.({
+        type: 'run',
+        event: 'node.steered',
+        scope: { runId, ...(run.projectId ? { projectId: run.projectId } : {}) },
+        outcome: 'ok',
+        actor: { kind: 'user' },
+        detail: { nodeId: key, chars: value.length },
+      });
+    } catch {
+      /* ignore */
+    }
+    const latest = this.store.get(runId);
+    return { run: latest || run, steer: (latest?.steerLog || []).slice(-1)[0] || entry };
+  }
+
   addTransformKnowledge(runId, task, text) {
     const space = this.knowledge.get(runId);
     if (!space || typeof space.add !== 'function') return null;

@@ -17,8 +17,10 @@ import { MAX_EVENT_PAGE, QUERY_TOOLS } from './mcp-tools/queries.js';
 import { dispatchTool } from './mcp-tools/dispatch.js';
 import { WORKFLOW_TOOLS, recordWorkflowAudit } from './mcp-tools/workflows.js';
 import { DRAFT_TOOLS } from './mcp-tools/drafts.js';
+import { PHASE4_TOOLS } from './mcp-tools/phase4.js';
 import { formatWorkspace } from './workspace.js';
 
+/* eslint-disable max-lines -- MCP 工具 schema 与分发集中一处便于权限/确认门审计。 */
 /**
  * MCP 工具的定义与执行（A-401 / A-402）。
  *
@@ -406,6 +408,196 @@ export const TOOLS = [
         idempotencyKey: { type: 'string' },
       },
       required: ['draftId', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_run',
+    description:
+      'icolink_draft_confirm_run 的别名：确认并运行草稿（必须 confirm:true + confirmedRevision）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        confirmedRevision: { type: 'integer' },
+        confirm: { type: 'boolean' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['draftId', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_update',
+    description: 'icolink_draft_patch 的别名：结构化编辑草稿（乐观并发 baseRevision）。需要 dispatch 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        baseRevision: { type: 'integer' },
+        graph: { type: 'object' },
+        ops: { type: 'array', items: { type: 'object' } },
+        title: { type: 'string' },
+        prompt: { type: 'string' },
+        promptTemplate: { type: 'string' },
+        params: { type: 'array', items: { type: 'object' } },
+        defaults: { type: 'object' },
+        target: { type: 'object' },
+        riskAck: { type: 'boolean' },
+        strict: { type: 'boolean' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['draftId', 'baseRevision'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_threads_list',
+    description: '只读列出会话线程摘要（可按项目/filter 过滤）；不返回正文与绝对路径。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        filter: { type: 'string', enum: ['all', 'active', 'automation', 'archived'] },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_thread_get',
+    description: '只读查看一个会话线程摘要与关联草稿摘要（旧线程从运行派生兼容读取）。',
+    inputSchema: {
+      type: 'object',
+      properties: { threadId: { type: 'string' } },
+      required: ['threadId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_automations_list',
+    description: '只读列出自动化（带 trigger 的模板版本 + 权限/预算/收件箱策略）摘要与状态；不含密钥。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_automations_fire',
+    description:
+      '手动触发一个自动化（高权限，需 confirm:true 与 dispatch 权限）：生成普通线程/运行，受权限/预算/沙箱/限频/幂等约束。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        automationId: { type: 'string' },
+        eventId: { type: 'string', description: '幂等事件 id（同一事件重复调用不重复触发）' },
+        reason: { type: 'string' },
+        manual: { type: 'boolean', description: '暂停的自动化也允许立即运行（显式手动）' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['automationId', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_inbox_list',
+    description:
+      '只读列出入站待处理项（decision/budget/approval/review_human/knowledge_conflict/automation_failure）与计数。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        kind: { type: 'string' },
+        state: { type: 'string', enum: ['pending', 'all'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        cursor: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_inbox_resolve',
+    description:
+      '处置一个收件箱条目（高权限，需 confirm:true）：按条目类型校验动作并分发到决定/预算/审批/知识裁决服务；幂等，阻塞项不可忽略。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        itemId: { type: 'string' },
+        action: { type: 'string' },
+        note: { type: 'string' },
+        limits: { type: 'object' },
+        content: { type: 'string' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['itemId', 'action', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_nodes_decide',
+    description:
+      '批准或拒绝运行中等待审批的节点（需 confirm:true、dispatch 权限；跨进程/终态返回错误，绝不自动批准）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+        decision: { type: 'string', enum: ['approve', 'reject'] },
+        note: { type: 'string' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['runId', 'nodeId', 'decision', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_nodes_rerun',
+    description: '重跑指定节点及其下游（高权限，需 confirm:true；终态运行才可重跑，互斥与配额沿用编排层）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+        note: { type: 'string' },
+        harnessIds: { type: 'array', items: { type: 'string' } },
+        confirm: { type: 'boolean' },
+      },
+      required: ['runId', 'nodeId', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_nodes_reassign',
+    description: '改派尚未启动的节点执行者（高权限，需 confirm:true；仅持有进程、仅 PENDING/QUEUED 节点）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+        harnessId: { type: 'string' },
+        note: { type: 'string' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['runId', 'nodeId', 'harnessId', 'confirm'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_nodes_steer',
+    description: '向运行中节点写入插话记录（高权限，需 confirm:true；终态拒绝，steerLog 有界）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+        text: { type: 'string' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['runId', 'nodeId', 'text', 'confirm'],
       additionalProperties: false,
     },
   },
@@ -840,8 +1032,30 @@ export async function runTool(core, name, args, ctx = {}) {
     });
   }
 
-  if (Object.hasOwn(DRAFT_TOOLS, name)) {
-    return DRAFT_TOOLS[name]({
+  const draftAlias = {
+    icolink_draft_run: 'icolink_draft_confirm_run',
+    icolink_draft_update: 'icolink_draft_patch',
+  };
+  const draftName = Object.hasOwn(draftAlias, name) ? draftAlias[name] : name;
+  if (Object.hasOwn(DRAFT_TOOLS, draftName)) {
+    return DRAFT_TOOLS[draftName]({
+      ...ctx,
+      args,
+      core,
+      profile,
+      done,
+      setRun: (run) => {
+        runId = run.id;
+        projectId = run.projectId || projectId;
+      },
+      setProject: (id) => {
+        projectId = id;
+      },
+    });
+  }
+
+  if (Object.hasOwn(PHASE4_TOOLS, name)) {
+    return PHASE4_TOOLS[name]({
       ...ctx,
       args,
       core,

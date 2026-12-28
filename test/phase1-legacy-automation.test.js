@@ -279,7 +279,7 @@ test('自动化预授权：save-automation 绑定版本/fullAccess 强制 false�
     trigger: { type: 'file', enabled: true },
   });
   assert.equal(fileType.status, 400);
-  assert.equal(fileType.body.code, 'trigger_type_phase_gated');
+  assert.equal(fileType.body.code, 'trigger_files_invalid');
 
   const ok = await ctx.req('POST', `/api/drafts/${draftId}/save-automation`, {
     baseRevision: 1,

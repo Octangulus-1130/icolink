@@ -709,8 +709,22 @@ function applyOneOp(state, op, ctx) {
     if (forbidden.length) return fail('patch_field_forbidden', `禁止修改字段：${forbidden[0]}`);
     const trigger = op.trigger && typeof op.trigger === 'object' ? op.trigger : null;
     if (!trigger) return fail('patch_invalid', '缺少 trigger');
-    if (trigger.type !== undefined && trigger.type !== 'manual') {
+    const allowedTypes = ['manual', 'schedule', 'file', 'webhook', 'runComplete', 'mcp'];
+    if (trigger.type !== undefined && trigger.type === 'github') {
       return fail('patch_invalid', 'trigger_type_phase_gated');
+    }
+    if (trigger.type !== undefined && !allowedTypes.includes(trigger.type)) {
+      return fail('patch_invalid', 'trigger_type_invalid');
+    }
+    if (trigger.secret !== undefined) return fail('patch_field_forbidden', 'secret 不允许写入草稿');
+    if (trigger.permissions?.fullAccess === true) {
+      return fail('patch_field_forbidden', 'automation_full_access_forbidden');
+    }
+    if (
+      trigger.permissions?.sandboxMode !== undefined &&
+      !['inherit', 'off', 'prefer', 'required'].includes(trigger.permissions.sandboxMode)
+    ) {
+      return fail('patch_invalid', 'automation_sandbox_invalid');
     }
     let node = op.nodeId ? tasks.find((t) => t.id === op.nodeId) : tasks.find((t) => t.kind === 'trigger');
     const createdTrigger = !node;
@@ -724,7 +738,32 @@ function applyOneOp(state, op, ctx) {
       tasks.push(node);
     }
     if (node.kind !== 'trigger') return fail('patch_invalid', '目标不是 trigger 节点');
-    node.trigger = { ...(node.trigger || {}), ...clone(trigger), type: 'manual' };
+    const prev = node.trigger || {};
+    const nextType = trigger.type || prev.type || 'manual';
+    node.trigger = {
+      ...prev,
+      ...clone(trigger),
+      type: nextType,
+      ...(trigger.schedule || prev.schedule
+        ? { schedule: { ...(prev.schedule || {}), ...(trigger.schedule || {}) } }
+        : {}),
+      ...(trigger.files || prev.files ? { files: { ...(prev.files || {}), ...(trigger.files || {}) } } : {}),
+      ...(trigger.limits || prev.limits
+        ? { limits: { ...(prev.limits || {}), ...(trigger.limits || {}) } }
+        : {}),
+      ...(trigger.params || prev.params
+        ? { params: { ...(prev.params || {}), ...(trigger.params || {}) } }
+        : {}),
+      ...(trigger.permissions || prev.permissions
+        ? { permissions: { ...(prev.permissions || {}), ...(trigger.permissions || {}), fullAccess: false } }
+        : {}),
+      ...(trigger.inboxPolicy || prev.inboxPolicy
+        ? { inboxPolicy: { ...(prev.inboxPolicy || {}), ...(trigger.inboxPolicy || {}) } }
+        : {}),
+      ...(trigger.runComplete || prev.runComplete
+        ? { runComplete: { ...(prev.runComplete || {}), ...(trigger.runComplete || {}) } }
+        : {}),
+    };
     // 仅新建 trigger 时自动接到当前根节点（满足起点/出边校验）；启停已有 trigger 不改图结构。
     const hasOut = tasks.some((t) => t.id !== node.id && (t.dependencies || []).includes(node.id));
     if (createdTrigger && !hasOut) {
