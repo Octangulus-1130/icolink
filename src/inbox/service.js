@@ -503,9 +503,10 @@ export async function resolveInboxItem(core, itemId, body = {}) {
   if (
     body?.action &&
     !NOTIFICATION_KINDS.has(parsed.kind) &&
+    parsed.kind !== 'review_human' &&
     ['ignore', 'read', 'delete'].includes(String(body.action).toLowerCase())
   ) {
-    // 非通知类不能忽略（阻塞项必须真正解决）。
+    // 非通知类不能忽略（阻塞项必须真正解决）；review_human 仅解除人工复核提醒，不改运行状态。
     throw new HttpError(400, '阻塞类收件箱条目不能忽略，必须完成处置', 'inbox_action_invalid');
   }
   const now = Date.now();

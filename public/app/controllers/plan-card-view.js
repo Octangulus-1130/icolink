@@ -4,12 +4,11 @@ import {
   KIND_LABEL,
   KIND_ICON,
   executorTargets,
-  canAddReview,
   pickReviewTarget,
   budgetSummaryParts,
   moduleText,
 } from '../plan-card-model.js';
-import { triggerNodeView } from '../trigger-model.js';
+import { triggerNodeView, triggerTypeOptions } from '../trigger-model.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const POLICY_LABEL = { stop: '停止', ask: '询问', degrade: '降级' };
@@ -18,7 +17,7 @@ const RISK_REASON_LABEL = {
   removed_multiple_nodes: '删除多个节点',
   added_many_nodes: '新增多个节点',
   bulk_reconnect: '大量调整连线',
-  trigger_changed: '修改触发器',
+  trigger_changed: '修改自动化',
   budget_raised: '预算显著提高',
   budget_policy_relaxed: '放宽预算策略',
   rounds_changed: '调整轮数',
@@ -66,7 +65,7 @@ function statusText(p) {
     if (s === 'CANCELLED') return t('已取消');
     return t('运行中');
   }
-  return t('草稿 · 待确认 v{revision}', { revision: p.draft?.revision || 1 });
+  return t('待确认');
 }
 
 function readonlyExecutorText(node) {
@@ -80,13 +79,6 @@ function readonlyExecutorText(node) {
     return Array.isArray(list) && list.length ? t('{n} 位参与者', { n: list.length }) : '';
   }
   return '';
-}
-
-function nodeHasMenu(draft, node) {
-  const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
-  if (['panel', 'loop', 'agent', 'review'].includes(node?.kind)) return true;
-  if (canAddReview(tasks, node)) return true;
-  return tasks.length > 1;
 }
 
 function impactText(impact) {
@@ -109,7 +101,185 @@ export function isEditablePlan(p) {
   );
 }
 
-function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
+function renderExecutorControl(node, target, index, models, busy) {
+  const select = el('select', 'plan-exec-select');
+  select.dataset.execIndex = String(index);
+  select.dataset.nodeId = node.id || '';
+  const current = target.harnessId || '';
+  const seen = new Set();
+  if (!current) {
+    select.append(new Option(t('自动选择'), ''));
+    seen.add('');
+  }
+  for (const model of models) {
+    if (seen.has(model.id)) continue;
+    seen.add(model.id);
+    select.append(new Option(model.name, model.id));
+  }
+  if (current && !seen.has(current)) select.append(new Option(current, current));
+  select.value = current;
+  select.disabled = busy;
+  select.setAttribute('aria-label', t('执行者：{name}', { name: modelName(current, models) }));
+  select.title = t('选择由谁来执行这一步');
+  return select;
+}
+
+function renderInlineEditor(
+  node,
+  draft,
+  models,
+  busy,
+  deleteArmed,
+  nodeEditDraft = null,
+  inlineWarn = '',
+  inlineDiscardArmed = false,
+) {
+  const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
+  const editor = el('div', 'plan-node-editor');
+  editor.dataset.nodeId = node.id || '';
+  const grid = el('div', 'plan-editor-grid');
+  const draftValue = (field, fallback) =>
+    nodeEditDraft && Object.prototype.hasOwnProperty.call(nodeEditDraft, field)
+      ? nodeEditDraft[field]
+      : fallback;
+
+  const addTextField = (labelText, field, value, multiline = false) => {
+    const label = el('label', 'plan-editor-field');
+    label.append(el('span', 'plan-editor-label', labelText));
+    const control = multiline ? el('textarea') : el('input');
+    if (!multiline) control.type = 'text';
+    else control.rows = 2;
+    control.dataset.field = field;
+    control.setAttribute('aria-label', labelText);
+    control.value = String(draftValue(field, value) || '');
+    control.disabled = busy;
+    label.append(control);
+    grid.append(label);
+  };
+  const addSelect = (labelText, field, options, current) => {
+    const label = el('label', 'plan-editor-field');
+    label.append(el('span', 'plan-editor-label', labelText));
+    const select = el('select');
+    select.dataset.field = field;
+    select.setAttribute('aria-label', labelText);
+    for (const [value, text] of options) select.append(new Option(text, value));
+    select.value = String(draftValue(field, current) ?? '');
+    select.disabled = busy;
+    label.append(select);
+    grid.append(label);
+  };
+
+  addTextField(t('名称'), 'nodeTitle', node.title || node.id || '');
+  if (['agent', 'verify', 'review'].includes(node.kind)) {
+    addTextField(t('指令'), 'nodeDesc', node.description || '', true);
+  }
+  if (node.kind === 'panel' || node.kind === 'loop') {
+    const current = Number(
+      node.kind === 'panel' ? node.params?.maxRounds || 2 : node.params?.maxIterations || 1,
+    );
+    addSelect(
+      t('轮数'),
+      'rounds',
+      [1, 2, 3, 4, 5].map((n) => [String(n), t('{n} 轮', { n })]),
+      String(current),
+    );
+  }
+  if (node.kind === 'panel') {
+    addSelect(
+      t('共识策略'),
+      'consensus',
+      Object.keys(CONSENSUS_LABEL).map((key) => [key, t(CONSENSUS_LABEL[key])]),
+      node.params?.consensus?.strategy || 'all',
+    );
+  }
+  if (node.kind === 'review') {
+    addSelect(
+      t('最多修订'),
+      'maxRevisions',
+      [0, 1, 2, 3].map((n) => [String(n), String(n)]),
+      String(Number(node.params?.maxRevisions ?? 1)),
+    );
+    addSelect(
+      t('复核者'),
+      'reviewerHarness',
+      [['', t('自动选择')], ...models.map((m) => [m.id, m.name])],
+      node.params?.reviewerHarness || '',
+    );
+  }
+  if (grid.childElementCount) editor.append(grid);
+
+  const actions = el('div', 'plan-node-editor-actions');
+  const apply = el('button', 'btn btn-quiet btn-sm', t('应用'));
+  apply.type = 'button';
+  apply.dataset.action = 'apply-node-edit';
+  apply.dataset.nodeId = node.id || '';
+  apply.disabled = busy;
+  const close = el('button', 'btn btn-quiet btn-sm', t('完成'));
+  close.type = 'button';
+  close.dataset.action = 'close-node-edit';
+  close.disabled = busy;
+  actions.append(apply, close);
+
+  if (tasks.length > 1) {
+    if (!deleteArmed) {
+      const del = el('button', 'btn btn-quiet btn-sm plan-delete-btn', t('删除节点'));
+      del.type = 'button';
+      del.dataset.action = 'ask-delete-node';
+      del.dataset.nodeId = node.id || '';
+      del.disabled = busy;
+      actions.append(del);
+    } else {
+      const confirmBox = el('span', 'plan-delete-confirm');
+      confirmBox.append(el('span', null, t('删除这一步？')));
+      const yes = el('button', 'btn btn-quiet btn-sm', t('确认删除'));
+      yes.type = 'button';
+      yes.dataset.action = 'delete-node';
+      yes.dataset.nodeId = node.id || '';
+      yes.disabled = busy;
+      const no = el('button', 'btn btn-quiet btn-sm', t('取消'));
+      no.type = 'button';
+      no.dataset.action = 'cancel-delete-node';
+      no.disabled = busy;
+      confirmBox.append(yes, no);
+      actions.append(confirmBox);
+    }
+  }
+  editor.append(actions);
+  if (inlineWarn) {
+    const warnBox = el('div', 'plan-inline-warn-box');
+    const warn = el('p', 'plan-static-note plan-inline-warn', inlineWarn);
+    warn.setAttribute('role', 'status');
+    warnBox.append(warn);
+    if (inlineDiscardArmed) {
+      const confirm = el('span', 'plan-discard-confirm');
+      confirm.append(el('span', null, t('有未应用的修改')));
+      const discard = el('button', 'btn btn-quiet btn-sm', t('放弃修改'));
+      discard.type = 'button';
+      discard.dataset.action = 'confirm-close-node-edit';
+      discard.disabled = busy;
+      const keep = el('button', 'btn btn-quiet btn-sm', t('继续编辑'));
+      keep.type = 'button';
+      keep.dataset.action = 'cancel-close-node-edit';
+      keep.disabled = busy;
+      confirm.append(discard, keep);
+      warnBox.append(confirm);
+    }
+    editor.append(warnBox);
+  }
+  return editor;
+}
+
+function renderNodeRow(node, draft, models, opts) {
+  const {
+    single,
+    busy,
+    selectedNodeId,
+    editingNodeId,
+    deleteArmed,
+    nodeEditDraft,
+    inlineWarn,
+    inlineDiscardArmed,
+  } = opts;
   const row = el('li', 'plan-node');
   row.dataset.nodeId = node.id || '';
   row.dataset.kind = node.kind || 'agent';
@@ -125,17 +295,20 @@ function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
     row.classList.add('is-selected');
     row.dataset.selected = 'true';
   }
+  if (node.id && node.id === editingNodeId) row.classList.add('is-editing');
+  const main = el('div', 'plan-node-main');
   const kind = el('span', 'plan-node-kind');
   kind.title = t(KIND_LABEL[node.kind] || node.kind || '任务');
   kind.append(svgIcon(KIND_ICON[node.kind] || 'i-kind-agent'));
   kind.append(el('span', 'visually-hidden', t(KIND_LABEL[node.kind] || node.kind || '任务')));
-  row.append(kind);
+  main.append(kind);
+
   const titleBtn = el('button', 'plan-node-title', node.title || node.id || '');
   titleBtn.type = 'button';
   titleBtn.dataset.action = 'select-node';
   titleBtn.dataset.nodeId = node.id || '';
   titleBtn.setAttribute('aria-pressed', String(Boolean(node.id && node.id === selectedNodeId)));
-  row.append(titleBtn);
+  main.append(titleBtn);
 
   const targets = executorTargets(node);
   const execWrap = el('span', 'plan-node-execs');
@@ -145,81 +318,99 @@ function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
   }
   targets.forEach((target, index) => {
     if (target.kind === 'participant' && index > 0) execWrap.append(el('span', 'plan-exec-sep', '·'));
-    const btn = el('button', 'plan-exec-btn', modelName(target.harnessId, models));
-    btn.type = 'button';
-    btn.dataset.action = 'pick-executor';
-    btn.dataset.nodeId = node.id || '';
-    btn.dataset.targetKind = target.kind;
-    btn.dataset.targetIndex = String(index);
-    btn.dataset.targetField = target.field || '';
-    btn.setAttribute('aria-label', t('更换执行者：{name}', { name: modelName(target.harnessId, models) }));
-    btn.title = t('更换执行者');
-    btn.disabled = busy || node.kind === 'trigger';
-    execWrap.append(btn);
+    execWrap.append(renderExecutorControl(node, target, index, models, busy));
   });
-  row.append(execWrap);
+  main.append(execWrap);
 
   const metas = [];
-  if (node.kind === 'panel') metas.push(t('{n} 轮', { n: node.params?.maxRounds || 2 }));
-  if (node.kind === 'loop') metas.push(t('最多 {n} 轮', { n: node.params?.maxIterations || 1 }));
+  if (!single && node.kind === 'panel') metas.push(t('{n} 轮', { n: node.params?.maxRounds || 2 }));
+  if (!single && node.kind === 'loop') metas.push(t('最多 {n} 轮', { n: node.params?.maxIterations || 1 }));
   if (node.reviewer) metas.push(t('复核 {name}', { name: modelName(node.reviewer, models) }));
   if (node.kind === 'trigger') {
     const triggerView = triggerNodeView(node);
-    if (triggerView) metas.push(triggerView.summary);
+    if (triggerView && (!single || triggerView.enabled)) metas.push(triggerView.summary);
   }
-  if (metas.length) row.append(el('span', 'plan-node-meta', metas.join(' · ')));
+  if (metas.length) main.append(el('span', 'plan-node-meta', metas.join(' · ')));
 
-  if (nodeHasMenu(draft, node)) {
-    const menuBtn = el('button', 'icon-btn plan-node-menu', '⋯');
-    menuBtn.type = 'button';
-    menuBtn.dataset.action = 'node-menu';
-    menuBtn.dataset.nodeId = node.id || '';
-    menuBtn.setAttribute('aria-label', t('节点操作：{title}', { title: node.title || node.id || '' }));
-    menuBtn.title = t('节点操作');
-    menuBtn.disabled = busy || node.kind === 'trigger';
-    row.append(menuBtn);
+  const editBtn = el(
+    'button',
+    'btn btn-quiet btn-sm plan-node-edit',
+    editingNodeId === node.id ? t('收起') : t('编辑'),
+  );
+  editBtn.type = 'button';
+  editBtn.dataset.action = 'toggle-node-edit';
+  editBtn.dataset.nodeId = node.id || '';
+  editBtn.setAttribute('aria-expanded', String(editingNodeId === node.id));
+  editBtn.setAttribute('aria-label', t('编辑：{title}', { title: node.title || node.id || '' }));
+  editBtn.disabled = busy;
+  main.append(editBtn);
+  row.append(main);
+
+  if (editingNodeId === node.id) {
+    row.append(
+      renderInlineEditor(
+        node,
+        draft,
+        models,
+        busy,
+        deleteArmed,
+        nodeEditDraft,
+        inlineWarn,
+        inlineDiscardArmed,
+      ),
+    );
   }
   return row;
 }
 
-function renderPanel(panel, draft, models, busy) {
-  if (!panel || !draft) return null;
-  const pop = el('div', 'plan-pop');
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', t('计划编辑'));
-  const head = el('div', 'plan-pop-head');
+function renderAddChoices(draft, models, busy) {
+  const box = el('div', 'plan-add-choices');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', t('添加步骤'));
+  const tasks = draft.graph?.tasks || [];
+  const canPickReview = Boolean(pickReviewTarget(tasks, models));
+  const hasTrigger = tasks.some((node) => node?.kind === 'trigger');
+  for (const [action, label, disabled, hint] of [
+    ['add-task', '任务', false, ''],
+    ['add-review', '独立复核', !canPickReview, ''],
+    ['add-discussion', '讨论/圆桌', false, ''],
+    ['add-parallel', '并行组', false, ''],
+    ['add-trigger', '自动运行', hasTrigger, '满足条件时自动运行'],
+  ]) {
+    const item = el('button', 'plan-add-item');
+    item.type = 'button';
+    item.dataset.action = action;
+    item.disabled = busy || disabled;
+    item.append(el('span', 'plan-add-item-label', t(label)));
+    if (hint) item.append(el('span', 'plan-add-item-hint', t(hint)));
+    box.append(item);
+  }
   const cancel = el('button', 'btn btn-quiet btn-sm', t('取消'));
   cancel.type = 'button';
-  cancel.dataset.action = 'close-panel';
-  const addHead = (title) => {
-    pop.setAttribute('aria-label', title);
-    head.append(el('strong', 'plan-pop-title', title), cancel);
-    pop.append(head);
-  };
-  const node = panel.nodeId ? taskById(draft, panel.nodeId) : null;
+  cancel.dataset.action = 'toggle-add';
+  box.append(cancel);
+  return box;
+}
 
-  if (panel.type === 'executor' && node) {
-    addHead(t('选择执行者'));
-    const targets = executorTargets(node);
-    const target = targets[Number(panel.targetIndex) || 0];
-    const list = el('div', 'plan-pop-list');
-    for (const model of models) {
-      const item = el('button', 'plan-pop-item', model.name);
-      item.type = 'button';
-      item.dataset.action = 'choose-executor';
-      item.dataset.harnessId = model.id;
-      const current = target?.harnessId === model.id;
-      item.setAttribute('aria-pressed', current ? 'true' : 'false');
-      if (current) item.classList.add('is-current');
-      list.append(item);
-    }
-    if (!models.length) list.append(el('p', 'plan-note', t('没有可用模型')));
-    pop.append(list);
-    return pop;
-  }
+function renderInlinePanel(panel, draft, models, busy, automationForm) {
+  if (!panel || !draft) return null;
+  const box = el('div', 'plan-inline-panel');
+  const closeBtn = () => {
+    const cancel = el('button', 'btn btn-quiet btn-sm', t('取消'));
+    cancel.type = 'button';
+    cancel.dataset.action = 'close-panel';
+    cancel.disabled = busy;
+    return cancel;
+  };
   if (panel.type === 'review') {
     const target = taskById(draft, panel.targetId);
-    addHead(t('为「{title}」选择复核者', { title: target?.title || target?.id || '' }));
+    box.append(
+      el(
+        'strong',
+        'plan-inline-title',
+        t('为「{title}」选择复核者', { title: target?.title || target?.id || '' }),
+      ),
+    );
     const list = el('div', 'plan-pop-list');
     const candidates = models.filter((model) => model.id !== target?.assignedHarness);
     for (const model of candidates) {
@@ -227,164 +418,89 @@ function renderPanel(panel, draft, models, busy) {
       item.type = 'button';
       item.dataset.action = 'choose-reviewer';
       item.dataset.harnessId = model.id;
+      item.disabled = busy;
       list.append(item);
     }
     if (!candidates.length) list.append(el('p', 'plan-note', t('没有与被复核任务独立的模型')));
-    pop.append(list);
-    return pop;
-  }
-  if (panel.type === 'params' && node) {
-    addHead(t('调整参数'));
-    const body = el('div', 'plan-pop-fields');
-    const addSelect = (labelText, field, options) => {
-      const label = el('label', 'plan-pop-field');
-      label.append(el('span', null, labelText));
-      const select = el('select');
-      select.dataset.field = field;
-      select.setAttribute('aria-label', labelText);
-      for (const [value, text] of options) select.append(new Option(text, value));
-      label.append(select);
-      body.append(label);
-      return select;
-    };
-    if (node.kind === 'panel' || node.kind === 'loop') {
-      const current = Number(
-        node.kind === 'panel' ? node.params?.maxRounds || 2 : node.params?.maxIterations || 1,
-      );
-      const options = [1, 2, 3, 4, 5].map((n) => [String(n), t('{n} 轮', { n })]);
-      const rounds = addSelect(t('轮数'), 'rounds', options);
-      rounds.value = String(current);
-    }
-    if (node.kind === 'panel') {
-      const consensus = addSelect(
-        t('共识策略'),
-        'consensus',
-        Object.keys(CONSENSUS_LABEL).map((key) => [key, t(CONSENSUS_LABEL[key])]),
-      );
-      consensus.value = node.params?.consensus?.strategy || 'all';
-    }
-    if (node.kind === 'agent') {
-      const options = [['', t('无复核')]].concat(
-        models
-          .filter((m) => m.id !== node.assignedHarness || m.id === node.reviewer)
-          .map((m) => [m.id, m.name]),
-      );
-      const reviewer = addSelect(t('复核者'), 'reviewer', options);
-      reviewer.value = node.reviewer || '';
-    }
-    if (node.kind === 'review') {
-      const current = Number(node.params?.maxRevisions ?? 1);
-      const select = addSelect(
-        t('最多修订'),
-        'maxRevisions',
-        [0, 1, 2, 3].map((n) => [String(n), String(n)]),
-      );
-      select.value = String(current);
-      const reviewer = addSelect(t('复核者'), 'reviewerHarness', [
-        ['', t('自动选择')],
-        ...models.map((m) => [m.id, m.name]),
-      ]);
-      reviewer.value = node.params?.reviewerHarness || '';
-    }
-    if (!body.childElementCount) body.append(el('p', 'plan-note', t('此节点没有可调的基础参数')));
-    pop.append(body);
-    const actions = el('div', 'plan-pop-actions');
-    const apply = el('button', 'btn btn-quiet btn-sm', t('应用'));
-    apply.type = 'button';
-    apply.dataset.action = 'apply-params';
-    apply.disabled = busy || !body.querySelector('[data-field]');
-    actions.append(apply);
-    pop.append(actions);
-    return pop;
-  }
-  if (panel.type === 'budget') {
-    addHead(t('预算与策略'));
-    const budget = draft.defaults?.budget || {};
-    const limits = budget.limits || {};
-    const body = el('div', 'plan-pop-fields');
-    const addInput = (labelText, field, value, type = 'text') => {
-      const label = el('label', 'plan-pop-field');
-      label.append(el('span', null, labelText));
-      const input = el('input');
-      input.type = type;
-      input.dataset.field = field;
-      input.setAttribute('aria-label', labelText);
-      if (value !== null && value !== undefined) input.value = String(value);
-      label.append(input);
-      body.append(label);
-    };
-    addInput(t('Token 上限'), 'maxTokens', limits.maxTokens, 'number');
-    addInput(t('费用上限（USD）'), 'maxCostUsd', limits.maxCostUsd, 'number');
-    const label = el('label', 'plan-pop-field');
-    label.append(el('span', null, t('超限策略')));
-    const select = el('select');
-    select.dataset.field = 'policy';
-    select.setAttribute('aria-label', t('超限策略'));
-    for (const key of ['stop', 'ask', 'degrade']) select.append(new Option(t(POLICY_LABEL[key]), key));
-    select.value = budget.policy || 'stop';
-    label.append(select);
-    body.append(label);
-    pop.append(body);
-    const actions = el('div', 'plan-pop-actions');
-    const apply = el('button', 'btn btn-quiet btn-sm', t('应用'));
-    apply.type = 'button';
-    apply.dataset.action = 'apply-budget';
-    apply.disabled = busy;
-    actions.append(apply);
-    pop.append(actions);
-    return pop;
-  }
-  if (panel.type === 'add') {
-    addHead(t('添加节点'));
-    const list = el('div', 'plan-pop-list');
-    const tasks = draft.graph?.tasks || [];
-    const canPickReview = Boolean(pickReviewTarget(tasks, models));
-    const hasTrigger = tasks.some((node) => node?.kind === 'trigger');
-    for (const [action, label, disabled] of [
-      ['add-task', '任务', false],
-      ['add-review', '独立复核', !canPickReview],
-      ['add-discussion', '讨论/圆桌', false],
-      ['add-parallel', '并行组', false],
-      ['add-trigger', '触发器', hasTrigger],
-    ]) {
-      const item = el('button', 'plan-pop-item', t(label));
-      item.type = 'button';
-      item.dataset.action = action;
-      item.disabled = busy || disabled;
-      list.append(item);
-    }
-    pop.append(list);
-    return pop;
-  }
-  if (panel.type === 'node' && node) {
-    addHead(t('节点操作'));
-    const list = el('div', 'plan-pop-list');
-    const addItem = (action, label, extra = {}) => {
-      const item = el('button', 'plan-pop-item', t(label));
-      item.type = 'button';
-      item.dataset.action = action;
-      item.dataset.nodeId = node.id;
-      item.disabled = busy;
-      if (extra.danger) item.classList.add('is-danger');
-      list.append(item);
-    };
-    if (['panel', 'loop', 'agent', 'review'].includes(node.kind)) addItem('edit-params', '调整参数');
-    if (canAddReview(draft.graph?.tasks || [], node)) addItem('add-review-for', '添加独立复核');
-    if ((draft.graph?.tasks || []).length > 1) addItem('delete-node', '删除节点', { danger: true });
-    pop.append(list);
-    return pop;
+    box.append(list, closeBtn());
+    return box;
   }
   if (panel.type === 'replan') {
-    addHead(t('重新规划'));
-    pop.append(el('p', 'plan-note', t('重新规划会按原需求替换当前计划，确定吗？')));
-    const actions = el('div', 'plan-pop-actions');
+    box.append(el('p', 'plan-note', t('重新规划会按原需求替换当前计划，确定吗？')));
     const confirm = el('button', 'btn btn-quiet btn-sm', t('确认重新规划'));
     confirm.type = 'button';
     confirm.dataset.action = 'confirm-replan';
     confirm.disabled = busy;
-    actions.append(confirm);
-    pop.append(actions);
-    return pop;
+    box.append(confirm, closeBtn());
+    return box;
+  }
+  if (panel.type === 'automation') {
+    box.append(el('strong', 'plan-inline-title', t('设为自动化')));
+    box.append(el('p', 'plan-note', t('保存后可在「自动化总览」里查看、暂停或立即运行。')));
+    const grid = el('div', 'plan-editor-grid');
+    const addField = (labelText, control) => {
+      const label = el('label', 'plan-editor-field');
+      label.append(el('span', 'plan-editor-label', labelText));
+      label.append(control);
+      grid.append(label);
+      return control;
+    };
+    const nameInput = el('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 60;
+    nameInput.dataset.autoField = 'name';
+    nameInput.setAttribute('aria-label', t('名称'));
+    nameInput.value = automationForm?.name ?? draft.title ?? '';
+    nameInput.disabled = busy;
+    addField(t('名称'), nameInput);
+
+    const typeSelect = el('select');
+    typeSelect.dataset.autoField = 'type';
+    typeSelect.setAttribute('aria-label', t('何时自动运行'));
+    for (const option of triggerTypeOptions()) {
+      if (option.disabled) continue;
+      typeSelect.append(new Option(option.label, option.id));
+    }
+    typeSelect.value = automationForm?.type || 'schedule';
+    typeSelect.disabled = busy;
+    addField(t('何时自动运行'), typeSelect);
+
+    const everyLabel = el('label', 'plan-editor-field');
+    everyLabel.dataset.autoWrap = 'schedule';
+    everyLabel.append(el('span', 'plan-editor-label', t('每隔多少分钟')));
+    const everyInput = el('input');
+    everyInput.type = 'number';
+    everyInput.min = '1';
+    everyInput.max = '10080';
+    everyInput.dataset.autoField = 'everyMin';
+    everyInput.setAttribute('aria-label', t('每隔多少分钟'));
+    everyInput.value = String(automationForm?.everyMin || 30);
+    everyInput.disabled = busy;
+    everyLabel.append(everyInput);
+    everyLabel.hidden = (automationForm?.type || 'schedule') !== 'schedule';
+    grid.append(everyLabel);
+
+    const pathsLabel = el('label', 'plan-editor-field');
+    pathsLabel.dataset.autoWrap = 'file';
+    pathsLabel.append(el('span', 'plan-editor-label', t('监听路径（每行一个）')));
+    const pathsInput = el('textarea');
+    pathsInput.rows = 2;
+    pathsInput.dataset.autoField = 'paths';
+    pathsInput.setAttribute('aria-label', t('监听路径（每行一个）'));
+    pathsInput.value = automationForm?.paths || '';
+    pathsInput.placeholder = t('例如：src/');
+    pathsInput.disabled = busy;
+    pathsLabel.append(pathsInput);
+    pathsLabel.hidden = (automationForm?.type || 'schedule') !== 'file';
+    grid.append(pathsLabel);
+    box.append(grid);
+
+    const save = el('button', 'btn btn-primary btn-sm', busy ? t('正在保存…') : t('保存为自动化'));
+    save.type = 'button';
+    save.dataset.action = 'save-automation';
+    save.disabled = busy;
+    box.append(save, closeBtn());
+    return box;
   }
   return null;
 }
@@ -396,9 +512,17 @@ export function renderPlanCard({
   busy,
   panel,
   pendingRisk,
-  notice,
   abandonArmed,
   selectedNodeId = '',
+  editingNodeId = '',
+  nodeEditDraft = null,
+  inlineWarn = '',
+  inlineDiscardArmed = false,
+  deleteArmed = false,
+  moreOpen = false,
+  addOpen = false,
+  automationForm = null,
+  automationNote = '',
   hideUndo = false,
   models,
 }) {
@@ -424,13 +548,16 @@ export function renderPlanCard({
   );
   const frag = document.createDocumentFragment();
   const draft = p.draft || null;
+  const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
+  const single = tasks.length === 1;
+  box.classList.toggle('is-single-plan', single);
   const head = el('div', 'plan-card-head');
   const badge = el('span', 'plan-badge', statusText(p));
   badge.dataset.status = p.phase === 'running' ? 'running' : draft?.status || p.phase || 'draft';
   head.append(badge);
   if (draft) {
     head.append(el('strong', 'plan-title', draft.title || (p.prompt || '').slice(0, 60) || t('计划')));
-    head.append(el('span', 'plan-module', t(moduleText(draft))));
+    if (!single) head.append(el('span', 'plan-module', t(moduleText(draft))));
   }
   frag.append(head);
 
@@ -461,10 +588,8 @@ export function renderPlanCard({
     }
     frag.append(errBox);
   }
-  if (notice) {
-    const ok = el('p', 'plan-notice', notice);
-    ok.setAttribute('role', 'status');
-    frag.append(ok);
+  if (automationNote) {
+    frag.append(el('p', 'plan-static-note', automationNote));
   }
   if (pendingRisk) {
     const risk = el('div', 'plan-risk');
@@ -492,85 +617,166 @@ export function renderPlanCard({
   }
 
   if (draft) {
-    const tasks = Array.isArray(draft.graph?.tasks) ? draft.graph.tasks : [];
-    const list = el('ol', `plan-nodes${tasks.length === 1 ? ' is-single' : ''}`);
-    for (const node of tasks.slice(0, 8)) {
-      list.append(renderNodeRow(node, draft, models, tasks.length === 1, busy, selectedNodeId));
-    }
-    frag.append(list);
-    if (tasks.length > 8) frag.append(el('p', 'plan-note', t('还有 {n} 步', { n: tasks.length - 8 })));
-
-    const est = draft.rationale?.estimates || p.plan?.estimates || {};
-    const meta = el('div', 'plan-meta');
-    if (est.minAgentCalls !== undefined || est.maxAgentCalls !== undefined) {
-      meta.append(
-        el(
-          'span',
-          'plan-meta-item',
-          t('预计调用 {min}–{max} 次', {
-            min: est.minAgentCalls ?? est.agentCalls ?? 0,
-            max: est.maxAgentCalls ?? est.agentCalls ?? 0,
+    if (tasks.length) {
+      const list = el('ol', `plan-nodes${single ? ' is-single' : ''}`);
+      for (const node of tasks.slice(0, 8)) {
+        list.append(
+          renderNodeRow(node, draft, models, {
+            single,
+            busy,
+            selectedNodeId,
+            editingNodeId,
+            nodeEditDraft,
+            inlineWarn,
+            inlineDiscardArmed,
+            deleteArmed,
           }),
-        ),
-      );
+        );
+      }
+      frag.append(list);
+      if (tasks.length > 8) frag.append(el('p', 'plan-note', t('还有 {n} 步', { n: tasks.length - 8 })));
     }
-    const budget = draft.defaults?.budget;
-    const budgetParts = budgetSummaryParts(budget);
-    if (budgetParts.length) {
-      const policy = POLICY_LABEL[budget.policy] ? t(POLICY_LABEL[budget.policy]) : '';
-      meta.append(
-        el(
-          'span',
-          'plan-meta-item',
-          t('预算 {summary}', { summary: [...budgetParts, policy].filter(Boolean).join(' · ') }),
-        ),
-      );
-    }
-    if (draft.planner?.usage) {
-      meta.append(
-        el(
-          'span',
-          'plan-meta-item',
-          t('规划 1 次 · {tokens} tokens', { tokens: draft.planner.usage.tokens ?? '未知' }),
-        ),
-      );
-    }
-    if (draft.planner?.fallback) {
-      meta.append(
-        el(
-          'span',
-          'plan-meta-item plan-warn',
-          t('规划回退：{reason}', { reason: draft.planner.fallback.reason }),
-        ),
-      );
-    }
-    frag.append(meta);
 
-    const rationale = draft.rationale;
-    const planWarnings = Array.isArray(rationale?.warnings) ? rationale.warnings.slice(0, 8) : [];
-    if (planWarnings.length) {
+    if (addOpen) frag.append(renderAddChoices(draft, models, busy));
+
+    const planWarningsRaw = Array.isArray(draft.rationale?.warnings)
+      ? draft.rationale.warnings.slice(0, 8)
+      : [];
+    if (planWarningsRaw.length) {
       const warningBox = el('div', 'plan-warnings-inline');
       warningBox.setAttribute('role', 'status');
-      for (const warn of planWarnings) {
+      for (const warn of planWarningsRaw) {
         warningBox.append(el('p', 'plan-warning-inline', `⚠ ${t(String(warn?.text || warn?.code || ''))}`));
       }
       frag.append(warningBox);
     }
-    if (rationale?.summary || (rationale?.reasons || []).length) {
-      const details = el('details', 'plan-rationale');
-      details.append(el('summary', '', t('理由与说明')));
-      if (rationale.summary) details.append(el('p', 'plan-reason', rationale.summary));
-      for (const reason of (rationale.reasons || []).slice(0, 8)) {
-        details.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
+
+    const est = draft.rationale?.estimates || p.plan?.estimates || {};
+    const budget = draft.defaults?.budget;
+    const budgetParts = budgetSummaryParts(budget);
+    const hasSettings =
+      !single ||
+      budgetParts.length > 0 ||
+      Boolean(budget?.policy && budget.policy !== 'stop') ||
+      Boolean(draft.planner?.usage) ||
+      Boolean(draft.planner?.fallback) ||
+      Boolean(draft.rationale?.summary) ||
+      Boolean((draft.rationale?.reasons || []).length);
+    if (hasSettings && editable) {
+      const settings = el('details', 'plan-settings');
+      settings.append(el('summary', 'plan-settings-summary', t('运行设置')));
+      const body = el('div', 'plan-settings-body');
+      const meta = el('div', 'plan-meta');
+      if (!single && (est.minAgentCalls !== undefined || est.maxAgentCalls !== undefined)) {
+        meta.append(
+          el(
+            'span',
+            'plan-meta-item',
+            t('预计调用 {min}–{max} 次', {
+              min: est.minAgentCalls ?? est.agentCalls ?? 0,
+              max: est.maxAgentCalls ?? est.agentCalls ?? 0,
+            }),
+          ),
+        );
       }
-      frag.append(details);
+      if (budgetParts.length) {
+        const policy = POLICY_LABEL[budget.policy] ? t(POLICY_LABEL[budget.policy]) : '';
+        meta.append(
+          el(
+            'span',
+            'plan-meta-item',
+            t('预算 {summary}', { summary: [...budgetParts, policy].filter(Boolean).join(' · ') }),
+          ),
+        );
+      }
+      if (draft.planner?.usage) {
+        meta.append(
+          el(
+            'span',
+            'plan-meta-item',
+            t('规划 1 次 · {tokens} tokens', { tokens: draft.planner.usage.tokens ?? '未知' }),
+          ),
+        );
+      }
+      if (draft.planner?.fallback) {
+        meta.append(
+          el(
+            'span',
+            'plan-meta-item plan-warn',
+            t('规划回退：{reason}', { reason: draft.planner.fallback.reason }),
+          ),
+        );
+      }
+      if (meta.childElementCount) body.append(meta);
+
+      const budgetBox = el('div', 'plan-budget');
+      budgetBox.append(el('span', 'plan-editor-label', t('运行预算')));
+      const budgetGrid = el('div', 'plan-editor-grid');
+      const addInput = (labelText, field, value, type = 'text') => {
+        const label = el('label', 'plan-editor-field');
+        label.append(el('span', 'plan-editor-label', labelText));
+        const input = el('input');
+        input.type = type;
+        input.dataset.field = field;
+        input.setAttribute('aria-label', labelText);
+        if (value !== null && value !== undefined) input.value = String(value);
+        input.disabled = busy;
+        label.append(input);
+        budgetGrid.append(label);
+      };
+      const limits = budget?.limits || {};
+      addInput(t('Token 上限'), 'maxTokens', limits.maxTokens, 'number');
+      addInput(t('费用上限（USD）'), 'maxCostUsd', limits.maxCostUsd, 'number');
+      const policyLabel = el('label', 'plan-editor-field');
+      policyLabel.append(el('span', 'plan-editor-label', t('超限策略')));
+      const policySelect = el('select');
+      policySelect.dataset.field = 'policy';
+      policySelect.setAttribute('aria-label', t('超限策略'));
+      for (const key of ['stop', 'ask', 'degrade'])
+        policySelect.append(new Option(t(POLICY_LABEL[key]), key));
+      policySelect.value = budget?.policy || 'stop';
+      policySelect.disabled = busy;
+      policyLabel.append(policySelect);
+      budgetGrid.append(policyLabel);
+      budgetBox.append(budgetGrid);
+      const applyBudget = el('button', 'btn btn-quiet btn-sm', t('应用'));
+      applyBudget.type = 'button';
+      applyBudget.dataset.action = 'apply-budget';
+      applyBudget.disabled = busy;
+      budgetBox.append(applyBudget);
+      body.append(budgetBox);
+
+      const rationale = draft.rationale;
+      if (rationale?.summary || (rationale?.reasons || []).length) {
+        const reasonBox = el('div', 'plan-rationale');
+        if (rationale.summary) reasonBox.append(el('p', 'plan-reason', rationale.summary));
+        for (const reason of (rationale.reasons || []).slice(0, 8)) {
+          reasonBox.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
+        }
+        body.append(reasonBox);
+      }
+      settings.append(body);
+      frag.append(settings);
     }
-    const pop = renderPanel(panel, draft, models, busy);
-    if (pop) frag.append(pop);
+
+    const inline = renderInlinePanel(panel, draft, models, busy, automationForm);
+    if (inline) frag.append(inline);
   }
 
   if (editable) {
     const actions = el('div', 'plan-actions');
+    const addBtn = el('button', 'btn btn-quiet plan-btn', t('+ 添加步骤'));
+    addBtn.type = 'button';
+    addBtn.dataset.action = 'toggle-add';
+    addBtn.setAttribute('aria-expanded', String(addOpen));
+    addBtn.setAttribute('aria-label', t('添加步骤'));
+    addBtn.disabled = busy;
+    const moreBtn = el('button', 'btn btn-quiet plan-btn plan-more-btn', t('更多 ⋯'));
+    moreBtn.type = 'button';
+    moreBtn.dataset.action = 'toggle-more';
+    moreBtn.setAttribute('aria-expanded', String(moreOpen));
+    moreBtn.setAttribute('aria-haspopup', 'true');
+    moreBtn.disabled = busy;
     const primary = el(
       'button',
       'btn btn-primary plan-confirm',
@@ -580,49 +786,41 @@ export function renderPlanCard({
     primary.dataset.action = 'confirm-run';
     primary.setAttribute('aria-label', t('确认并运行'));
     primary.disabled = busy || p.phase === 'confirming';
-    actions.append(primary);
-    const addBtn = el('button', 'btn btn-quiet plan-btn', t('添加'));
-    addBtn.type = 'button';
-    addBtn.dataset.action = 'add-node';
-    addBtn.setAttribute('aria-label', t('添加节点'));
-    addBtn.disabled = busy;
-    const budgetBtn = el('button', 'btn btn-quiet plan-btn', t('预算'));
-    budgetBtn.type = 'button';
-    budgetBtn.dataset.action = 'edit-budget';
-    budgetBtn.disabled = busy;
-    actions.append(addBtn, budgetBtn);
-    if ((draft?.revision || 1) > 1 && !hideUndo) {
-      const undo = el('button', 'btn btn-quiet plan-btn', t('撤销'));
-      undo.type = 'button';
-      undo.dataset.action = 'undo-draft';
-      undo.disabled = busy;
-      actions.append(undo);
+    actions.append(addBtn, moreBtn, primary);
+    frag.append(actions);
+
+    if (moreOpen) {
+      const menu = el('div', 'plan-more-menu');
+      menu.setAttribute('role', 'group');
+      menu.setAttribute('aria-label', t('更多操作'));
+      const addMore = (action, label, danger = false) => {
+        const item = el('button', 'plan-more-item', t(label));
+        item.type = 'button';
+        item.dataset.action = action;
+        item.disabled = busy;
+        if (danger) item.classList.add('is-danger');
+        menu.append(item);
+      };
+      addMore('open-automation', '设为自动化');
+      addMore('replan', '重新规划');
+      if ((draft?.revision || 1) > 1 && !hideUndo) addMore('undo-draft', '撤销上一步');
+      addMore('abandon', '放弃', true);
+      frag.append(menu);
     }
-    const replan = el('button', 'btn btn-quiet plan-btn', t('重新规划'));
-    replan.type = 'button';
-    replan.dataset.action = 'replan';
-    replan.disabled = busy;
-    actions.append(replan);
-    if (!abandonArmed) {
-      const abandon = el('button', 'btn btn-quiet plan-abandon', t('放弃'));
-      abandon.type = 'button';
-      abandon.dataset.action = 'abandon';
-      abandon.disabled = busy || p.phase === 'confirming';
-      actions.append(abandon);
-    } else {
-      actions.append(el('span', 'plan-confirm-inline', t('放弃这份计划？')));
-      const yes = el('button', 'btn btn-quiet plan-abandon-yes', t('放弃计划'));
+    if (abandonArmed) {
+      const confirm = el('div', 'plan-inline-panel plan-abandon-confirm');
+      confirm.append(el('span', null, t('放弃这份计划？')));
+      const yes = el('button', 'btn btn-quiet btn-sm plan-abandon-yes', t('放弃计划'));
       yes.type = 'button';
       yes.dataset.action = 'abandon-confirm';
       yes.disabled = busy;
-      const cancel = el('button', 'btn btn-quiet plan-abandon-cancel', t('继续编辑'));
+      const cancel = el('button', 'btn btn-quiet btn-sm plan-abandon-cancel', t('继续编辑'));
       cancel.type = 'button';
       cancel.dataset.action = 'abandon-cancel';
       cancel.disabled = busy;
-      actions.append(yes, cancel);
+      confirm.append(yes, cancel);
+      frag.append(confirm);
     }
-    frag.append(actions);
-    frag.append(el('p', 'plan-hint', t('确认之前不会运行')));
   }
   box.replaceChildren(frag);
 }

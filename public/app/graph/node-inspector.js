@@ -43,6 +43,8 @@ export function createNodeInspector({
   onClose = () => {},
   onLocateStep = () => {},
   onBudget = () => {},
+  onRerunNode = null,
+  onResolveHuman = null,
 } = {}) {
   const root = elem('aside', 'node-inspector');
   root.id = 'node-inspector';
@@ -106,6 +108,31 @@ export function createNodeInspector({
   let loadSeq = 0;
   const cache = new Map();
   const bbFilter = { kind: '', status: '', query: '' };
+  const humanState = { busy: '', note: '', error: '' };
+
+  async function runHumanAction(kind, node, action) {
+    if (humanState.busy) return;
+    const runId = current?.runId || '';
+    if (!node || !runId) return;
+    humanState.busy = kind;
+    humanState.note = '';
+    humanState.error = '';
+    render(true);
+    try {
+      if (kind === 'rerun' && typeof onRerunNode === 'function') {
+        await onRerunNode({ ...node, id: node.id, taskId: node.taskId || node.id }, { runId });
+        humanState.note = t('已开始重新运行这一步。');
+      } else if (kind === 'resolve' && typeof onResolveHuman === 'function') {
+        await onResolveHuman({ ...node, id: node.id, taskId: node.taskId || node.id }, action, { runId });
+        humanState.note = action === 'ignore' ? t('已忽略这条提醒。') : t('已标记为已处理。');
+      }
+    } catch (error) {
+      humanState.error = errorText(error) || t('操作失败');
+    } finally {
+      humanState.busy = '';
+      render(true);
+    }
+  }
 
   function knowledgeRaw() {
     return detail?.knowledge && typeof detail.knowledge === 'object' ? detail.knowledge : null;
@@ -294,6 +321,7 @@ export function createNodeInspector({
     return key && SEVERITY_LABEL[key] ? t(SEVERITY_LABEL[key]) : '';
   }
 
+  // eslint-disable-next-line complexity -- 概要区按节点状态给出人工处置入口，分支集中一处。
   function renderOverview() {
     const node = current.node;
     const step = currentStep();
@@ -310,7 +338,54 @@ export function createNodeInspector({
     const children = [];
     if (visibleRows.length) children.push(kv(visibleRows));
     if (node.needsHuman) {
-      children.push(elem('p', 'inspector-alert', t('需要人工处理')));
+      const human = elem('div', 'inspector-human');
+      human.dataset.nodeId = node.id || '';
+      human.append(elem('p', 'inspector-alert', t('这一步没有顺利完成，需要你决定怎么继续。')));
+      const reason = String(step?.error || node.error || '').trim();
+      if (reason) human.append(elem('p', 'inspector-human-reason', reason.slice(0, 240)));
+      const actions = elem('div', 'inspector-human-actions');
+      if (typeof onRerunNode === 'function') {
+        const rerun = elem(
+          'button',
+          'btn btn-primary btn-sm',
+          humanState.busy === 'rerun' ? t('正在重新运行…') : t('重新运行这一步'),
+        );
+        rerun.type = 'button';
+        rerun.id = 'inspector-human-rerun';
+        rerun.disabled = Boolean(humanState.busy);
+        rerun.setAttribute('aria-busy', String(humanState.busy === 'rerun'));
+        rerun.addEventListener('click', () => void runHumanAction('rerun', node));
+        actions.append(rerun);
+      }
+      if (typeof onResolveHuman === 'function') {
+        const done = elem(
+          'button',
+          'btn btn-quiet btn-sm',
+          humanState.busy === 'resolve' ? t('正在处理…') : t('标记已处理'),
+        );
+        done.type = 'button';
+        done.id = 'inspector-human-resolve';
+        done.disabled = Boolean(humanState.busy);
+        done.addEventListener('click', () => void runHumanAction('resolve', node, 'acknowledge'));
+        const ignore = elem('button', 'btn btn-quiet btn-sm', t('忽略'));
+        ignore.type = 'button';
+        ignore.id = 'inspector-human-ignore';
+        ignore.disabled = Boolean(humanState.busy);
+        ignore.addEventListener('click', () => void runHumanAction('resolve', node, 'ignore'));
+        actions.append(done, ignore);
+      }
+      human.append(actions);
+      if (humanState.note) {
+        const note = elem('p', 'inspector-human-note', humanState.note);
+        note.setAttribute('role', 'status');
+        human.append(note);
+      }
+      if (humanState.error) {
+        const err = elem('p', 'inspector-human-error', humanState.error);
+        err.setAttribute('role', 'alert');
+        human.append(err);
+      }
+      children.push(human);
     }
     if (node.approval?.pending) {
       const approval = elem('div', 'inspector-action');
@@ -762,6 +837,9 @@ export function createNodeInspector({
       bbFilter.kind = '';
       bbFilter.status = '';
       bbFilter.query = '';
+      humanState.busy = '';
+      humanState.note = '';
+      humanState.error = '';
     }
     if (cached && cached.sig === sig && isTerminalStatus(node.status)) {
       detail = cached;

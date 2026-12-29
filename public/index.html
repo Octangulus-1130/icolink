@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="/styles/f1.css" />
     <link rel="stylesheet" href="/styles/f2.css" />
     <link rel="stylesheet" href="/styles/f3.css" />
+    <link rel="stylesheet" href="/styles/g1.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -707,10 +708,6 @@
                   <svg class="ico" aria-hidden="true"><use href="#i-branch" /></svg
                   ><span data-i18n="分支">分支</span>
                 </button>
-                <button type="button" role="menuitem" class="btn btn-quiet" id="compare-btn" hidden>
-                  <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg
-                  ><span data-i18n="对比运行">对比运行</span>
-                </button>
                 <button type="button" role="menuitem" class="btn btn-quiet" id="export-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-download" /></svg
                   ><span data-i18n="导出">导出</span>
@@ -1228,9 +1225,9 @@
                     候选、不支持建议与安全拒绝；已应用差异卡可撤销，409 自动刷新，运行中可另存新草稿。
                   </li>
                   <li
-                    data-i18n="右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与触发器启停，删除节点需内联确认；⋯ →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。"
+                    data-i18n="右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与自动化启停，删除节点需内联确认；⋯ →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。"
                   >
-                    右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与触发器启停，删除节点需内联确认；⋯
+                    右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与自动化启停，删除节点需内联确认；⋯
                     →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。
                   </li>
                   <li
@@ -1242,13 +1239,13 @@
                 </ul>
               </section>
               <section class="tour-step" data-tour-step="6" hidden>
-                <p class="tour-kicker" data-i18n="触发器">触发器</p>
+                <p class="tour-kicker" data-i18n="自动化">自动化</p>
                 <h3 data-i18n="自动运行模板">自动运行模板</h3>
                 <ul class="tour-list">
                   <li
-                    data-i18n="自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；触发器可定时、文件变化或外部 HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。"
+                    data-i18n="自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；自动化可定时、文件变化或外部 HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。"
                   >
-                    自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；触发器可定时、文件变化或外部
+                    自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；自动化可定时、文件变化或外部
                     HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。
                   </li>
                   <li data-i18n="最小 60 秒。桌面端在跑的时候才生效。">
@@ -1267,9 +1264,9 @@
                     执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。
                   </li>
                   <li
-                    data-i18n="抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除触发器并保留历史运行。也可在下方表单使用「立即运行 / 停止最近一次 / 测试（不启动）/ 删除」。"
+                    data-i18n="抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除自动化并保留历史运行。也可在下方表单使用「立即运行 / 停止最近一次 / 测试（不启动）/ 删除」。"
                   >
-                    抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除触发器并保留历史运行。也可在下方表单使用「立即运行
+                    抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除自动化并保留历史运行。也可在下方表单使用「立即运行
                     / 停止最近一次 / 测试（不启动）/ 删除」。
                   </li>
                   <li data-i18n="测试只校验，不会创建运行，也不占去重与限频窗口。">
@@ -1281,9 +1278,9 @@
                     定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。
                   </li>
                   <li
-                    data-i18n="新建自动化在抽屉内以紧凑表单完成：选模板、触发方式（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。"
+                    data-i18n="新建自动化在抽屉内以紧凑表单完成：选模板、何时运行（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。"
                   >
-                    新建自动化在抽屉内以紧凑表单完成：选模板、触发方式（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。
+                    新建自动化在抽屉内以紧凑表单完成：选模板、何时运行（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。
                   </li>
                 </ul>
               </section>
@@ -2389,28 +2386,11 @@
         </button>
       </header>
       <div class="r5-drawer-body automation-body" id="side-triggers">
-        <div class="automation-toolbar">
-          <button class="btn btn-primary btn-sm" id="trg-new" type="button">
-            <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-            <span data-i18n="新建自动化">新建自动化</span>
-          </button>
-          <button
-            class="btn btn-quiet btn-sm"
-            id="trg-from-draft"
-            type="button"
-            hidden
-            title="把当前草稿保存为模板并绑定自动化授权"
-            data-i18n-title="把当前草稿保存为模板并绑定自动化授权"
-            data-i18n="从当前草稿保存"
-          >
-            从当前草稿保存
-          </button>
-        </div>
         <ul class="trg-list" id="trg-list"></ul>
         <p class="sidebar-note trg-empty" id="trg-note" hidden></p>
         <section class="trg-body automation-editor" id="automation-editor" aria-labelledby="trg-form-title">
-          <h2 class="trg-section-title" id="trg-form-title" data-i18n="新建自动化">新建自动化</h2>
-          <form class="trg-form" id="trg-form" novalidate>
+          <h2 class="trg-section-title" id="trg-form-title" data-i18n="新建自动化" hidden>新建自动化</h2>
+          <form class="trg-form" id="trg-form" novalidate hidden>
             <section class="trg-section">
               <h3 class="trg-section-title" data-i18n="基本信息">基本信息</h3>
               <div class="trg-grid">
@@ -2430,7 +2410,7 @@
                   <select id="trg-workflow"></select>
                 </label>
                 <label class="field">
-                  <span data-i18n="触发方式">触发方式</span>
+                  <span data-i18n="何时运行">何时运行</span>
                   <select id="trg-type">
                     <option value="schedule" data-i18n="定时">定时</option>
                     <option value="file" data-i18n="文件变化">文件变化</option>
@@ -2461,7 +2441,7 @@
               </p>
             </section>
             <section class="trg-section trg-condition">
-              <h3 class="trg-section-title" data-i18n="触发条件">触发条件</h3>
+              <h3 class="trg-section-title" data-i18n="运行条件">运行条件</h3>
               <div class="trg-grid">
                 <label class="field" id="trg-every-field">
                   <span data-i18n="每多少秒">每多少秒</span>
@@ -2727,7 +2707,7 @@
             <ul class="trg-history-list" id="trg-history-list"></ul>
             <p class="field-note" id="trg-history-note" hidden></p>
           </section>
-          <aside class="trg-status" id="trg-status" aria-live="polite"></aside>
+          <aside class="trg-status" id="trg-status" aria-live="polite" hidden></aside>
         </section>
       </div>
     </aside>
@@ -4121,45 +4101,6 @@
     <!-- 未保存修改（UI-01）：保存 / 放弃 / 取消三选一。
      用统一对话框而不是 window.confirm：confirm 只有两个按钮，
      「取消」和「放弃」会被挤成同一个意思。 -->
-    <dialog class="sheet sheet-wide" id="compare-dialog" aria-labelledby="compare-title">
-      <div class="sheet-inner">
-        <header class="sheet-head">
-          <div class="sheet-head-text">
-            <h2 id="compare-title" data-i18n="对比两次运行">对比两次运行</h2>
-            <p class="sheet-sub" id="compare-sub"></p>
-          </div>
-          <button
-            class="icon-btn"
-            id="close-compare"
-            data-close
-            type="button"
-            aria-label="关闭"
-            title="关闭"
-            data-i18n-aria="关闭"
-            data-i18n-title="关闭"
-          >
-            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-          </button>
-        </header>
-        <div class="sheet-body">
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="对比对象">对比对象</span>
-              <select id="compare-target"></select>
-            </label>
-            <button class="btn btn-primary btn-sm" id="compare-run-btn" type="button" data-i18n="开始对比">
-              开始对比
-            </button>
-          </div>
-          <p class="hint" id="compare-note" aria-live="polite"></p>
-          <div id="compare-body"></div>
-        </div>
-        <footer class="sheet-foot">
-          <button class="btn btn-primary" id="compare-done" type="button" data-i18n="完成">完成</button>
-        </footer>
-      </div>
-    </dialog>
-
     <dialog class="sheet sheet-narrow" id="unsaved-dialog" aria-labelledby="unsaved-title">
       <div class="sheet-inner">
         <header class="sheet-head">
@@ -4370,14 +4311,6 @@
                   <select id="set-locale">
                     <option value="zh" data-i18n="简体中文">简体中文</option>
                     <option value="en" data-i18n="English">English</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="主题">主题</span>
-                  <select id="set-theme">
-                    <option value="system" data-i18n="跟随系统">跟随系统</option>
-                    <option value="light" data-i18n="浅色">浅色</option>
-                    <option value="dark" data-i18n="深色">深色</option>
                   </select>
                 </label>
               </div>

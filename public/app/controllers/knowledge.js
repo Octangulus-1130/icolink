@@ -272,7 +272,7 @@ function entryRow(entry, deps) {
   }
   if (links.length) li.append(elem('p', 'knowledge-relations', links.join(' · ')));
   const foot = elem('div', 'knowledge-foot');
-  const originLabel = [origin.runTitle || '', origin.runId || ''].filter(Boolean).join(' · ');
+  const originLabel = origin.runTitle || (origin.runId ? t('来源运行') : '');
   const originEl = elem('span', 'knowledge-origin', originLabel);
   originEl.title = entry.id || '';
   foot.append(originEl);

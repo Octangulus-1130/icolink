@@ -3,9 +3,17 @@
  * 不依赖 DOM；canvas.js 只负责把这里的计算结果画出来并做局部更新。
  */
 
-export const CANVAS_NODE = Object.freeze({ width: 208, height: 78, gapX: 72, gapY: 34, padX: 48, padY: 50 });
+export const CANVAS_NODE = Object.freeze({
+  width: 172,
+  height: 78,
+  gapX: 16,
+  gapY: 34,
+  padX: 8,
+  padY: 12,
+});
 export const CANVAS_ZOOM = Object.freeze({ min: 0.35, max: 1.5, step: 1.15 });
-export const CANVAS_FIT = Object.freeze({ min: 0.35, max: 1.15, padding: 56 });
+// fit 优先按宽度且不小于可读缩放（0.9）；高度超出时保持可读并允许纵向滚动。
+export const CANVAS_FIT = Object.freeze({ min: 0.9, max: 1.15, padX: 8, padY: 12 });
 
 export function nodeStatusTone(status) {
   const upper = String(status || '').toUpperCase();
@@ -58,11 +66,43 @@ export function nodeSignature(node) {
   ]);
 }
 
-/** 为没有显式坐标的节点生成稳定网格坐标（按 layer 列、层内 order 行）。 */
+/** 为没有显式坐标的节点生成稳定的自上而下分层坐标（同层并行左右并排）。 */
 export function layoutGraphNodes(graphView) {
   const nodes = Array.isArray(graphView?.nodes) ? graphView.nodes : [];
-  const perLayer = new Map();
-  return nodes.map((node, index) => {
+  const needs = nodes.filter(
+    (node) =>
+      !(
+        node?.position &&
+        Number.isFinite(Number(node.position.x)) &&
+        Number.isFinite(Number(node.position.y))
+      ),
+  );
+  const byLayer = new Map();
+  for (const node of needs) {
+    const layer = Number.isInteger(node?.layer) ? node.layer : 0;
+    if (!byLayer.has(layer)) byLayer.set(layer, []);
+    byLayer.get(layer).push(node);
+  }
+  const maxCols = Math.max(1, ...[...byLayer.values()].map((list) => list.length));
+  const contentW = maxCols * CANVAS_NODE.width + (maxCols - 1) * CANVAS_NODE.gapX;
+  const placed = new Map();
+  for (const [layer, list] of byLayer) {
+    const ordered = [...list].sort((a, b) => {
+      const ao = Number.isFinite(Number(a?.order)) ? Number(a.order) : 0;
+      const bo = Number.isFinite(Number(b?.order)) ? Number(b.order) : 0;
+      return ao - bo;
+    });
+    const rowW = ordered.length * CANVAS_NODE.width + (ordered.length - 1) * CANVAS_NODE.gapX;
+    const startX = CANVAS_NODE.padX + (contentW - rowW) / 2;
+    ordered.forEach((node, index) => {
+      placed.set(node, {
+        x: Math.round(startX + index * (CANVAS_NODE.width + CANVAS_NODE.gapX)),
+        y: CANVAS_NODE.padY + layer * (CANVAS_NODE.height + CANVAS_NODE.gapY),
+      });
+    });
+  }
+  return nodes.map((node) => {
+    if (placed.has(node)) return { ...node, position: placed.get(node) };
     if (
       node?.position &&
       Number.isFinite(Number(node.position.x)) &&
@@ -73,19 +113,7 @@ export function layoutGraphNodes(graphView) {
         position: { x: Number(node.position.x), y: Number(node.position.y) },
       };
     }
-    const layer = Number.isInteger(node?.layer) ? node.layer : 0;
-    const row = perLayer.get(layer) || 0;
-    perLayer.set(layer, row + 1);
-    return {
-      ...node,
-      position: {
-        x: CANVAS_NODE.padX + layer * (CANVAS_NODE.width + CANVAS_NODE.gapX),
-        y:
-          CANVAS_NODE.padY +
-          row * (CANVAS_NODE.height + CANVAS_NODE.gapY) +
-          (Number(node?.order) || index) * 0,
-      },
-    };
+    return { ...node, position: { x: CANVAS_NODE.padX, y: CANVAS_NODE.padY } };
   });
 }
 
@@ -111,34 +139,57 @@ export function fitTransform(bounds, viewport, options = {}) {
   const width = Math.max(0, Number(viewport?.width) || 0);
   const height = Math.max(0, Number(viewport?.height) || 0);
   if (!width || !height || !bounds || !bounds.width || !bounds.height) {
-    return { zoom: 1, panX: 0, panY: 0 };
+    return { zoom: 1, panX: 0, panY: 0, overflowX: false, overflowY: false };
   }
   const min = options.min ?? CANVAS_FIT.min;
   const max = options.max ?? CANVAS_FIT.max;
-  const padding = options.padding ?? CANVAS_FIT.padding;
-  const availW = Math.max(40, width - padding * 2);
-  const availH = Math.max(40, height - padding * 2);
-  const ideal = Math.min(availW / bounds.width, availH / bounds.height);
-  const zoom = Math.max(min, Math.min(max, ideal));
-  const centerX = (bounds.minX + bounds.maxX) / 2;
-  const centerY = (bounds.minY + bounds.maxY) / 2;
-  return {
-    zoom,
-    panX: width / 2 - centerX * zoom,
-    panY: height / 2 - centerY * zoom,
-  };
+  const padX = options.padX ?? CANVAS_FIT.padX;
+  const padY = options.padY ?? CANVAS_FIT.padY;
+  const availW = Math.max(40, width - padX * 2);
+  const availH = Math.max(40, height - padY * 2);
+  // fit 优先按宽度，且不低于可读缩放（默认 0.9）；高度超出交给纵向滚动。
+  const widthIdeal = availW / bounds.width;
+  const zoom = Math.max(min, Math.min(max, widthIdeal));
+  const contentW = bounds.width * zoom;
+  const contentH = bounds.height * zoom;
+  const overflowX = contentW > availW + 0.5;
+  const overflowY = contentH > availH + 0.5;
+  const panX = overflowX ? padX - bounds.minX * zoom : (width - contentW) / 2 - bounds.minX * zoom;
+  const panY = overflowY ? padY - bounds.minY * zoom : (height - contentH) / 2 - bounds.minY * zoom;
+  return { zoom, panX, panY, overflowX, overflowY };
 }
 
-/** SVG 贝塞尔边路径：从右侧中点到左侧中点。 */
+/**
+ * SVG 边路径：自上而下流程用源底部中点→目标顶部中点的竖向贝塞尔；
+ * 同层/横向相邻节点走右侧中点→左侧中点；向上回边走侧向曲线。
+ */
 export function edgePath(from, to) {
-  const x1 = (Number(from?.x) || 0) + CANVAS_NODE.width;
-  const y1 = (Number(from?.y) || 0) + CANVAS_NODE.height / 2;
-  const x2 = Number(to?.x) || 0;
-  const y2 = (Number(to?.y) || 0) + CANVAS_NODE.height / 2;
-  const dx = Math.max(40, Math.abs(x2 - x1) * 0.5);
-  const c1x = x1 + dx;
-  const c2x = x2 - dx;
-  return `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+  const fx = Number(from?.x) || 0;
+  const fy = Number(from?.y) || 0;
+  const tx = Number(to?.x) || 0;
+  const ty = Number(to?.y) || 0;
+  const fromCx = fx + CANVAS_NODE.width / 2;
+  const fromBottom = fy + CANVAS_NODE.height;
+  const toCx = tx + CANVAS_NODE.width / 2;
+  const toTop = ty;
+  if (ty >= fy + CANVAS_NODE.height * 0.5) {
+    const dy = Math.max(20, (toTop - fromBottom) * 0.5);
+    return `M ${fromCx} ${fromBottom} C ${fromCx} ${fromBottom + dy}, ${toCx} ${toTop - dy}, ${toCx} ${toTop}`;
+  }
+  const x1 = fx + CANVAS_NODE.width;
+  const y1 = fy + CANVAS_NODE.height / 2;
+  const x2 = tx;
+  const y2 = ty + CANVAS_NODE.height / 2;
+  if (x2 >= fx + CANVAS_NODE.width * 0.4) {
+    const dx = Math.max(28, Math.abs(x2 - x1) * 0.5);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+  const bx = fx + CANVAS_NODE.width / 2;
+  const by = fy;
+  const ux = tx + CANVAS_NODE.width / 2;
+  const uy = ty + CANVAS_NODE.height;
+  const side = 28;
+  return `M ${bx} ${by} C ${bx + side} ${by - 20}, ${ux + side} ${uy + 20}, ${ux} ${uy}`;
 }
 
 function centerOf(node) {

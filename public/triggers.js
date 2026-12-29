@@ -1,10 +1,10 @@
 /* eslint-disable max-lines-per-function -- 抽屉事件接线集中一处，便于逐项核对焦点、Esc 与未保存守卫。 */
 /**
- * 自动化总览抽屉（R5，取代旧独立触发器整页）。
+ * 自动化总览抽屉（R5，取代旧独立自动化整页）。
  *
  * 低层级右侧抽屉，覆在当前会话上方不换页：头部标题 + 计数 + 关闭；
- * 列表展示触发器摘要与行内操作（立即运行 / 暂停启用 / 测试 / 删除）；
- * 「新建自动化」在当前抽屉内展开紧凑表单子面板（模板、触发方式、名称、
+ * 列表展示自动化摘要与行内操作（立即运行 / 暂停启用 / 测试 / 删除）；
+ * 「新建自动化」在当前抽屉内展开紧凑表单子面板（模板、何时运行、名称、
  * 参数、执行限制、启用），沿用既有 /api/triggers 后端协议与旧数据。
  *
  * 实现分在 public/ 下：动作在 triggers-controller.js，列表与状态面板在
@@ -43,6 +43,8 @@ function createInitialState() {
     source: 'template',
     confirmDeleteId: '',
     rowErrors: new Map(),
+    // G1：总览默认只展示列表；点击某条自动化才展开高级编辑器。
+    editorOpen: false,
     history: null,
     historyId: '',
     historyLoading: false,
@@ -77,7 +79,6 @@ export function createTriggersView({
     note: document.getElementById('trg-note'),
     badge: document.getElementById('nav-trigger-badge'),
     nav: document.getElementById('nav-triggers'),
-    fromDraft: document.getElementById('trg-from-draft'),
     form: document.getElementById('trg-form'),
     name: document.getElementById('trg-name'),
     workflow: document.getElementById('trg-workflow'),
@@ -117,7 +118,6 @@ export function createTriggersView({
     cancel: document.getElementById('trg-cancel'),
     test: document.getElementById('trg-test'),
     del: document.getElementById('trg-delete'),
-    add: document.getElementById('trg-new'),
     // 测试结果与运行历史为抽屉内联面板，不再弹模态。
     testPanel: document.getElementById('trg-test-panel'),
     testSub: document.getElementById('trg-test-sub'),
@@ -143,7 +143,7 @@ export function createTriggersView({
   const view = createTriggersViewParts({
     dom,
     state,
-    actions: { select: (id) => controller.select(id) },
+    actions: { select: (id, opts) => controller.select(id, opts) },
     notify,
     errorText: errText,
     getDraft: () => getDraft?.(),
@@ -160,6 +160,12 @@ export function createTriggersView({
     onRunStarted,
     getDraft: () => getDraft?.(),
     getConfig: () => config(),
+  });
+
+  window.addEventListener('icolink:automations-changed', () => {
+    void controller.refresh({ quiet: true }).catch((error) => {
+      void error;
+    });
   });
 
   /* ── 事件 ─────────────────────────────────────────────── */
@@ -354,6 +360,8 @@ export function createTriggersView({
 
   function open(options = {}) {
     const focusId = typeof options?.focusId === 'string' ? options.focusId : '';
+    // G1：总览每次打开默认只显示列表与日常管理；点击某条自动化才展开编辑区。
+    view.hideEditor?.();
     openDrawer(dom.drawer, dom.overlay, { trigger: dom.nav });
     onOpen?.();
     Promise.resolve(controller.refresh())
@@ -371,6 +379,7 @@ export function createTriggersView({
   function close({ restoreFocus = true } = {}) {
     const wasOpen = isOpen(dom.drawer);
     stopLive();
+    view.hideEditor?.();
     closeDrawer(dom.drawer, dom.overlay, { restoreFocus });
     if (wasOpen) onClose?.();
   }
@@ -380,7 +389,7 @@ export function createTriggersView({
     if (state.dirty) {
       const choice = await askUnsaved({
         title: t('有未保存的修改'),
-        message: t('你修改了触发器配置，关闭后这些修改会丢失。'),
+        message: t('你修改了自动化配置，关闭后这些修改会丢失。'),
         saveLabel: t('保存并关闭'),
       });
       if (choice === 'cancel') return false;
@@ -461,6 +470,6 @@ export function createTriggersView({
     isDirty: () => state.dirty,
     saveNow: () => controller.save(),
     discard: () => controller.discard(),
-    describeDirty: () => t('你修改了触发器配置，离开后这些修改会丢失。'),
+    describeDirty: () => t('你修改了自动化配置，离开后这些修改会丢失。'),
   };
 }

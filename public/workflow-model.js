@@ -57,7 +57,7 @@ export const KINDS = Object.freeze({
     outputs: true,
   },
   trigger: {
-    label: '触发器',
+    label: '自动化',
     hint: '流程入口：手动/定时/文件/外部事件/运行完成/MCP，不编译为执行任务',
     inputs: false,
     outputs: true,

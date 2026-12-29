@@ -392,7 +392,7 @@ function renderExecutionSections(ctx, node, section) {
   renderConditionHints(ctx, node);
 }
 
-/** 触发器节点（Phase F3）：模板编辑器里查看与最小编辑类型/启用/间隔/路径。 */
+/** 自动化节点（Phase F3）：模板编辑器里查看与最小编辑类型/启用/间隔/路径。 */
 function renderTriggerProperties(ctx, node) {
   const { inspector, updateNode } = ctx;
   const trigger = node.trigger && typeof node.trigger === 'object' ? node.trigger : { type: 'manual' };
@@ -411,7 +411,7 @@ function renderTriggerProperties(ctx, node) {
       },
       { rerender },
     );
-  inspector.append(h('h4', 'wf-section', t('触发器')));
+  inspector.append(h('h4', 'wf-section', t('自动化')));
   const typeSelect = selectOf(
     [
       { value: 'manual', label: t('仅手动') },
@@ -426,7 +426,7 @@ function renderTriggerProperties(ctx, node) {
     (value) => patch({ type: value }, true),
   );
   for (const option of typeSelect.options) if (option.value === 'github') option.disabled = true;
-  inspector.append(field(t('触发方式'), typeSelect));
+  inspector.append(field(t('何时运行'), typeSelect));
   if (trigger.type === 'schedule') {
     inspector.append(
       field(

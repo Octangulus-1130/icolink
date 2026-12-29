@@ -851,7 +851,7 @@ function openSettings(ctx) {
   ui.settingsVersion.hidden = !label;
   ui.aboutVersion.textContent = label || t('未知版本');
   ui.setLocale.value = settings.locale === 'en' ? 'en' : 'zh';
-  ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
+  if (ui.setTheme) ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
   ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
   // 保留策略（P-301）：默认 40，上限 500 —— 与 store 里的区间保持一致。
   ui.setRetention.value = String(clampInt(settings.historyRetentionRuns, 4, 500, 40));
@@ -981,7 +981,9 @@ async function saveSettings(ctx) {
     defaultHarnessConcurrency: clampInt(ui.setHarnessConcurrent.value, 1, 8, 1),
     defaultTimeoutMs: clampInt(ui.setTimeout.value, 10, 3600, 300) * 1000,
     locale: ui.setLocale.value === 'en' ? 'en' : 'zh',
-    theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
+    ...(ui.setTheme
+      ? { theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system' }
+      : {}),
     historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
     historyRetentionRuns: clampInt(ui.setRetention.value, 4, 500, 40),
     // 0 = 永久保留。只影响产物索引的元数据，不动工作区里的文件。
@@ -1047,7 +1049,7 @@ async function saveSettings(ctx) {
   ui.saveSettings.disabled = true;
   ui.settingsNote.textContent = '';
   try {
-    // R2-15：切换语言会整页重载；当前视图（工作流/触发器）有未保存改动时先问三选一。
+    // R2-15：切换语言会整页重载；当前视图（工作流/自动化）有未保存改动时先问三选一。
     const reloadOk = next.locale === previousLocale || (await confirmReloadDiscard(ctx.dirtyGuard?.()));
     if (!reloadOk) return;
     const data = await request('/api/settings', { method: 'PATCH', body: next });

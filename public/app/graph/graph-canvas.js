@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function -- 画布 DOM 装配与局部更新集中一处。 */
+/* eslint-disable max-lines, max-lines-per-function -- 画布 DOM 装配、缩放/滚动与局部更新集中一处。 */
 /**
  * 运行态只读画布（批次 1a）。
  *
@@ -12,6 +12,7 @@ import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { triggerNodeView } from '../trigger-model.js';
 import {
+  CANVAS_FIT,
   CANVAS_NODE,
   CANVAS_ZOOM,
   boundsOfNodes,
@@ -161,6 +162,21 @@ export function createGraphCanvas({
   const edgesSvg = svgEl('svg');
   edgesSvg.setAttribute('class', 'graph-edges');
   edgesSvg.setAttribute('aria-hidden', 'true');
+  const edgesDefs = svgEl('defs');
+  const arrowMarker = svgEl('marker');
+  arrowMarker.setAttribute('id', 'graph-arrow');
+  arrowMarker.setAttribute('viewBox', '0 0 10 10');
+  arrowMarker.setAttribute('refX', '8.5');
+  arrowMarker.setAttribute('refY', '5');
+  arrowMarker.setAttribute('markerWidth', '7');
+  arrowMarker.setAttribute('markerHeight', '7');
+  arrowMarker.setAttribute('orient', 'auto-start-reverse');
+  const arrowShape = svgEl('path');
+  arrowShape.setAttribute('d', 'M0,0 L10,5 L0,10 z');
+  arrowShape.setAttribute('fill', 'context-stroke');
+  arrowMarker.append(arrowShape);
+  edgesDefs.append(arrowMarker);
+  edgesSvg.append(edgesDefs);
   const edgesGroup = svgEl('g');
   edgesSvg.append(edgesGroup);
   const nodesLayer = elem('div', 'graph-nodes');
@@ -199,16 +215,78 @@ export function createGraphCanvas({
   let lastRunId = '';
   let zoom = 1;
   let pan = { x: 0, y: 0 };
+  let currentBounds = { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
   let frame = 0;
   let pendingFrameFn = null;
   let pendingFit = false;
   const groupEls = new Map();
   const collapsedGroups = new Set();
 
+  function viewportSize() {
+    const rect = viewport.getBoundingClientRect();
+    return { width: rect.width || 400, height: rect.height || 280 };
+  }
+
+  function overflowState() {
+    const { width, height } = viewportSize();
+    const availW = Math.max(40, width - CANVAS_FIT.padX * 2);
+    const availH = Math.max(40, height - CANVAS_FIT.padY * 2);
+    const contentW = currentBounds.width * zoom;
+    const contentH = currentBounds.height * zoom;
+    return {
+      x: contentW > availW + 0.5,
+      y: contentH > availH + 0.5,
+      width,
+      height,
+      availW,
+      availH,
+    };
+  }
+
+  function applyOverflowFlags() {
+    const ov = overflowState();
+    root.dataset.overflowX = String(ov.x);
+    root.dataset.overflowY = String(ov.y);
+    root.classList.toggle('is-scroll-y', ov.y);
+    return ov;
+  }
+
+  /** 垂直超出时保持可读缩放、可纵向滚动；水平/垂直未超出时居中。 */
+  function clampPan() {
+    if (!currentBounds.width || !currentBounds.height) return;
+    const ov = applyOverflowFlags();
+    const { width, height } = ov;
+    if (ov.x) {
+      const minPanX = CANVAS_FIT.padX - currentBounds.minX * zoom;
+      const maxPanX = width - CANVAS_FIT.padX - currentBounds.maxX * zoom;
+      pan.x = Math.min(minPanX, Math.max(maxPanX, pan.x));
+    } else {
+      pan.x = (width - currentBounds.width * zoom) / 2 - currentBounds.minX * zoom;
+    }
+    if (ov.y) {
+      const minPanY = CANVAS_FIT.padY - currentBounds.minY * zoom;
+      const maxPanY = height - CANVAS_FIT.padY - currentBounds.maxY * zoom;
+      pan.y = Math.min(minPanY, Math.max(maxPanY, pan.y));
+    } else {
+      pan.y = (height - currentBounds.height * zoom) / 2 - currentBounds.minY * zoom;
+    }
+  }
+
+  function scrollBy(dx, dy) {
+    const ov = applyOverflowFlags();
+    if (!ov.x && !ov.y) return false;
+    if (ov.x && dx) pan.x -= dx;
+    if (ov.y && dy) pan.y -= dy;
+    clampPan();
+    applyTransform();
+    return true;
+  }
+
   function applyTransform() {
     world.style.transform = `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${zoom})`;
     zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
     root.classList.toggle('is-zoom-far', zoom < 0.6);
+    if (currentBounds.width || currentBounds.height) applyOverflowFlags();
   }
 
   function scheduleFrame(fn) {
@@ -348,9 +426,10 @@ export function createGraphCanvas({
   }
 
   function renderEdges(nodes, view) {
-    const sig = JSON.stringify(
+    const sig = JSON.stringify([
+      (nodes || []).map((node) => [node.id, node.position?.x ?? 0, node.position?.y ?? 0]),
       (view.edges || []).map((edge) => [edge.id, edge.from, edge.to, edge.type, edge.label || '']),
-    );
+    ]);
     if (sig === edgeSig) return;
     edgeSig = sig;
     const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -368,16 +447,19 @@ export function createGraphCanvas({
       if (!from || !to) continue;
       const path = svgEl('path');
       const tone = nodeStatusTone(to.status);
+      const edgeType = edge.type || edge.kind || 'dependency';
       const typeClass =
-        edge.type === 'round'
+        edgeType === 'round'
           ? 'is-round'
-          : edge.type === 'summary'
+          : edgeType === 'summary'
             ? 'is-summary'
-            : edge.type === 'sequence'
+            : edgeType === 'sequence'
               ? 'is-sequence'
               : 'is-dependency';
       path.setAttribute('class', `graph-edge ${typeClass} is-${tone}`);
       path.setAttribute('d', edgePath(from.position, to.position));
+      path.setAttribute('marker-end', 'url(#graph-arrow)');
+      path.setAttribute('data-edge-type', edgeType);
       path.dataset.from = edge.from;
       path.dataset.to = edge.to;
       edgesGroup.append(path);
@@ -537,25 +619,25 @@ export function createGraphCanvas({
 
   function fit() {
     if (!laidNodes.length) return;
-    const rect = viewport.getBoundingClientRect();
-    const bounds = boundsOfNodes(laidNodes);
-    const width = rect.width || 400;
-    const height = rect.height || 280;
-    const next = fitTransform(bounds, { width, height });
+    const { width, height } = viewportSize();
+    currentBounds = boundsOfNodes(laidNodes);
+    const next = fitTransform(currentBounds, { width, height });
     zoom = next.zoom;
     pan = { x: next.panX, y: next.panY };
     applyTransform();
+    root.dataset.fitZoom = String(Math.round(zoom * 100));
   }
 
   function zoomBy(factor) {
     const next = Math.max(CANVAS_ZOOM.min, Math.min(CANVAS_ZOOM.max, zoom * factor));
-    const rect = viewport.getBoundingClientRect();
-    const cx = (rect.width || 400) / 2;
-    const cy = (rect.height || 280) / 2;
+    const { width, height } = viewportSize();
+    const cx = width / 2;
+    const cy = height / 2;
     const worldX = (cx - pan.x) / zoom;
     const worldY = (cy - pan.y) / zoom;
     zoom = next;
     pan = { x: cx - worldX * zoom, y: cy - worldY * zoom };
+    clampPan();
     applyTransform();
   }
 
@@ -650,6 +732,11 @@ export function createGraphCanvas({
       emptyBox.hidden = true;
       minimap.hidden = true;
       locateFailedBtn.hidden = true;
+      currentBounds = { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+      delete root.dataset.overflowX;
+      delete root.dataset.overflowY;
+      delete root.dataset.fitZoom;
+      root.classList.remove('is-scroll-y');
       return;
     }
     emptyBox.hidden = true;
@@ -741,6 +828,17 @@ export function createGraphCanvas({
     (event) => {
       if (!currentView) return;
       event.preventDefault();
+      const ov = applyOverflowFlags();
+      const pinchOrZoom = event.ctrlKey || event.metaKey || event.altKey;
+      if (ov.y && !pinchOrZoom) {
+        if (event.shiftKey) scrollBy(event.deltaY, 0);
+        else scrollBy(0, event.deltaY);
+        return;
+      }
+      if (ov.x && event.deltaX && !pinchOrZoom) {
+        scrollBy(event.deltaX, 0);
+        return;
+      }
       zoomBy(event.deltaY < 0 ? 1.08 : 1 / 1.08);
     },
     { passive: false },
@@ -761,6 +859,12 @@ export function createGraphCanvas({
         ? nextNodeInDirection(laidNodes, fromId, event.key)
         : moveSelection(laidNodes, selectedId, 1);
       if (next) select(next.id, { notify: true, center: true, focus: true });
+      return;
+    }
+    if (event.key === 'PageDown' || event.key === 'PageUp') {
+      event.preventDefault();
+      const { height } = viewportSize();
+      scrollBy(0, event.key === 'PageDown' ? height * 0.8 : -height * 0.8);
       return;
     }
     if (event.key.toLowerCase() === 'f') {
@@ -785,13 +889,22 @@ export function createGraphCanvas({
   });
 
   let lastViewportWidth = 0;
+  let lastViewportHeight = 0;
   if (typeof ResizeObserver === 'function') {
     const observer = new ResizeObserver(() => {
       const width = viewport.clientWidth;
-      if (!width || width === lastViewportWidth) return;
+      const height = viewport.clientHeight;
+      if (!width || !height) return;
+      if (width === lastViewportWidth && height === lastViewportHeight) return;
+      const widthChanged = width !== lastViewportWidth;
       lastViewportWidth = width;
+      lastViewportHeight = height;
       if (!currentView) return;
-      fit();
+      if (widthChanged) fit();
+      else {
+        clampPan();
+        applyTransform();
+      }
       renderMinimap();
     });
     observer.observe(viewport);

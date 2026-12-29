@@ -1,5 +1,5 @@
 /**
- * 触发器「现在到底有没有在监听」的判定（UI-03）。
+ * 自动化「现在到底有没有在监听」的判定（UI-03）。
  *
  * 开关打开不等于它在跑：调度只在桌面服务运行时挂着；文件路径可能越界；
  * 一次触发可能被去重或限频挡掉。界面上只写「已启用」会让用户以为一切正常，
@@ -44,7 +44,7 @@ function classifySkip(reason) {
 }
 
 /**
- * @param {object} trigger 触发器摘要（`GET /api/triggers` 的一项）
+ * @param {object} trigger 自动化摘要（`GET /api/triggers` 的一项）
  * @param {{now?: number, serviceRunning?: boolean}} options
  *   serviceRunning=false 表示调度器没在跑（应用已退出 / 还没启动）。
  * @returns {{

@@ -291,7 +291,7 @@ function notePartText(part) {
   return t(template, build ? build(part.params || {}) : {});
 }
 
-/** 把 noteParts 数组按当前语言拼成一段句子（英文界面与审计/触发器共用）。 */
+/** 把 noteParts 数组按当前语言拼成一段句子（英文界面与审计/自动化共用）。 */
 export function notePartsText(parts) {
   const list = Array.isArray(parts) ? parts.filter((part) => part && typeof part.code === 'string') : [];
   if (!list.length) return '';

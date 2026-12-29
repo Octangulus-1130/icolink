@@ -81,6 +81,7 @@ export function buildEditForm(node, draft, models = []) {
           ? Number(node.params?.maxIterations ?? 1)
           : null,
     consensus: node?.kind === 'panel' ? node.params?.consensus?.strategy || 'all' : null,
+    maxRevisions: node?.kind === 'review' ? Number(node.params?.maxRevisions ?? 1) : null,
     timeout: ['panel', 'loop', 'parallel'].includes(node?.kind)
       ? Number(node?.params?.timeoutSec || 0)
       : null,
@@ -175,6 +176,14 @@ export function buildDirtyOps(node, draft, dirty = {}, _models = [], options = {
   if (has('consensus') && node.kind === 'panel') {
     const op = consensusOp(node, String(dirty.consensus || ''));
     if (op) ops.push(op);
+  }
+  if (has('maxRevisions') && node.kind === 'review') {
+    const value = Number(dirty.maxRevisions);
+    if (!Number.isInteger(value) || value < 0 || value > 3) {
+      problems.push(t('最多修订必须是 0–3 的整数'));
+    } else if (value !== Number(node.params?.maxRevisions ?? 1)) {
+      pushUpdate({ params: { maxRevisions: value } });
+    }
   }
   if (has('timeout') && (node.kind === 'panel' || node.kind === 'loop' || node.kind === 'parallel')) {
     const value = Number(dirty.timeout);

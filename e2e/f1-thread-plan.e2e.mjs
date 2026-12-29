@@ -50,34 +50,20 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
   assert.equal(simple.single, true, '单节点行极简化');
   assert.equal(simple.revision, '1');
   assert.match(simple.draftId, /^drf_/);
-  assert.ok(simple.module.includes('单任务'));
+  assert.ok(simple.module === '', '单节点极简卡片不显示模块标签');
   assert.equal(simple.paneMode, 'draft');
   assert.equal(simple.paneVisible, true, '有活跃草稿时右栏展开');
-  assert.equal(simple.badge, '草稿 · 待确认');
-  assert.equal(simple.badgeHidden, false);
+  assert.equal(simple.badgeHidden, true, '右栏头部不重复草稿 badge');
   assert.equal(simple.graphNodes, 1, '右栏显示草稿图节点');
   assert.ok(simple.graphTitle.includes('帮我写一份简短说明'));
   assert.equal(simple.hasLegacyBadge, false, '草稿态不显示旧模式推导视图');
 
-  // ① 改执行者：模型 picker popover → 计划卡与右图同步更新。
+  // ① 改执行者：行内下拉直接选择，计划卡与右图同步更新。
   const nodeId = await page.locator('#plan-card .plan-node').first().getAttribute('data-node-id');
-  await page.click(`#plan-card .plan-node[data-node-id="${nodeId}"] .plan-exec-btn`);
-  await page.waitForSelector('#plan-card .plan-pop[role="dialog"]');
-  const picker = await page.evaluate(() => ({
-    label: document.querySelector('#plan-card .plan-pop')?.getAttribute('aria-label') || '',
-    items: [...document.querySelectorAll('#plan-card .plan-pop [data-action="choose-executor"]')].map(
-      (node) => node.textContent.trim(),
-    ),
-    current: document
-      .querySelector('#plan-card .plan-pop [aria-pressed="true"]')
-      ?.getAttribute('data-harness-id'),
-    role: document.querySelector('#plan-card .plan-pop')?.getAttribute('role'),
-  }));
-  assert.equal(picker.role, 'dialog');
-  assert.ok(picker.label.includes('选择执行者'));
-  assert.deepEqual(picker.items, ['WorkBuddy', 'DeepSeek Harness']);
-  assert.equal(picker.current, 'workbuddy');
-  await page.click('#plan-card .plan-pop [data-action="choose-executor"][data-harness-id="dsh"]');
+  const select = page.locator(`#plan-card .plan-node[data-node-id="${nodeId}"] .plan-exec-select`).first();
+  const options = await select.locator('option').allTextContents();
+  assert.deepEqual(options, ['WorkBuddy', 'DeepSeek Harness']);
+  await select.selectOption('dsh');
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '2', null, {
     timeout: 10_000,
   });
@@ -89,21 +75,19 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
     nodeId,
     { timeout: 5_000 },
   );
-  const edited = await page.evaluate(
-    (id) => ({
-      exec:
-        document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-btn`)?.textContent ||
-        '',
+  const edited = await page.evaluate((id) => {
+    const sel = document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-select`);
+    return {
+      exec: sel?.selectedOptions?.[0]?.textContent || '',
       notice: document.querySelector('#plan-card .plan-notice')?.textContent || '',
-      undoVisible: Boolean(document.querySelector('#plan-card [data-action="undo-draft"]')),
-    }),
-    nodeId,
-  );
+    };
+  }, nodeId);
   assert.equal(edited.exec, 'DeepSeek Harness');
-  assert.ok(edited.notice.includes('已更新到 v2'));
-  assert.equal(edited.undoVisible, true);
+  assert.equal(edited.notice, '', '编辑成功不再显示绿色/版本气泡');
 
-  // 撤销最近一次改动：走 /undo，计划卡与右图回到 workbuddy。
+  // 撤销最近一次改动：更多菜单 → 撤销上一步，走 /undo，计划卡与右图回到 workbuddy。
+  await page.click('#plan-card [data-action="toggle-more"]');
+  await page.waitForSelector('#plan-card .plan-more-menu');
   await page.click('#plan-card [data-action="undo-draft"]');
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '3', null, {
     timeout: 10_000,
@@ -116,22 +100,20 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
     nodeId,
     { timeout: 5_000 },
   );
-  const undone = await page.evaluate(
-    (id) => ({
-      exec:
-        document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-btn`)?.textContent ||
-        '',
+  const undone = await page.evaluate((id) => {
+    const sel = document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-select`);
+    return {
+      exec: sel?.selectedOptions?.[0]?.textContent || '',
       notice: document.querySelector('#plan-card .plan-notice')?.textContent || '',
       meta:
         document.querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)?.textContent || '',
-    }),
-    nodeId,
-  );
+    };
+  }, nodeId);
   assert.equal(undone.exec, 'WorkBuddy');
-  assert.ok(undone.notice.includes('已撤销到 v3'));
+  assert.equal(undone.notice, '');
   assert.ok(undone.meta.includes('workbuddy'));
 
-  // 409 冲突：另一窗口先改了草稿，本地旧 baseRevision 提交 → 内联提示已刷新到 v4。
+  // 409 冲突：另一窗口先改了草稿，本地旧 baseRevision 提交 → 内联静态提示已刷新。
   const draftId = simple.draftId;
   const patchRes = await fetch(`${ready.base}/api/drafts/${draftId}`, {
     method: 'PATCH',
@@ -141,7 +123,7 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
   assert.equal(patchRes.status, 200);
   await chooseExecutor(page, nodeId, 'dsh');
   await page.waitForFunction(
-    () => (document.querySelector('#plan-card .plan-error')?.textContent || '').includes('v4'),
+    () => (document.querySelector('#plan-card .plan-error')?.textContent || '').includes('计划已有更新'),
     null,
     { timeout: 10_000 },
   );
@@ -150,8 +132,10 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
     revision: document.getElementById('plan-card')?.dataset.revision || '',
     title: document.querySelector('#plan-card .plan-title')?.textContent || '',
     graphTitle: document.getElementById('wf-title')?.textContent || '',
+    cardText: document.getElementById('plan-card')?.innerText || '',
   }));
-  assert.ok(conflict.error.includes('计划已更新到 v4'));
+  assert.ok(conflict.error.includes('计划已有更新'));
+  assert.equal(/v4/.test(conflict.cardText), false, '失效提示不暴露版本号');
   assert.equal(conflict.revision, '4');
   assert.ok(conflict.title.includes('已更新'));
   assert.ok(conflict.graphTitle.includes('已更新'));
@@ -234,7 +218,7 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
   assert.notEqual(second.draftId, draftId, '续写生成新 Turn 的新草稿');
   assert.equal(second.revision, '1');
   assert.equal(second.paneMode, 'draft');
-  assert.equal(second.badgeHidden, false);
+  assert.equal(second.badgeHidden, true);
   assert.equal(ready.started.length, 1, '第二轮未确认前不运行');
   await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForFunction(() => document.getElementById('graph-pane')?.dataset.mode === 'run', null, {
@@ -324,16 +308,14 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
     { timeout: 5_000 },
   );
   assert.equal(
-    (
-      await page.locator(`#plan-card .plan-node[data-node-id="${firstNode}"] .plan-exec-btn`).innerText()
-    ).trim(),
-    'DeepSeek Harness',
+    await page.locator(`#plan-card .plan-node[data-node-id="${firstNode}"] .plan-exec-select`).inputValue(),
+    'dsh',
   );
 
-  // 添加讨论/圆桌 → 调整轮数与共识策略。
-  await page.click('#plan-card [data-action="add-node"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="add-discussion"]');
-  await page.click('#plan-card .plan-pop [data-action="add-discussion"]');
+  // 添加讨论/圆桌 → 行内编辑调整轮数与共识策略。
+  await page.click('#plan-card [data-action="toggle-add"]');
+  await page.waitForSelector('#plan-card .plan-add-choices [data-action="add-discussion"]');
+  await page.click('#plan-card .plan-add-choices [data-action="add-discussion"]');
   await page.waitForFunction(
     (n) => document.querySelectorAll('#plan-card .plan-node').length === n + 1,
     initial.nodes,
@@ -343,13 +325,21 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
   const panelNode = await page
     .locator('#plan-card .plan-node[data-kind="panel"]')
     .getAttribute('data-node-id');
-  await page.click(`#plan-card .plan-node[data-node-id="${panelNode}"] .plan-node-menu`);
-  await page.waitForSelector('#plan-card .plan-pop [data-action="edit-params"]');
-  await page.click('#plan-card .plan-pop [data-action="edit-params"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-field="rounds"]');
-  await page.selectOption('#plan-card .plan-pop [data-field="rounds"]', '3');
-  await page.selectOption('#plan-card .plan-pop [data-field="consensus"]', 'quorum');
-  await page.click('#plan-card .plan-pop [data-action="apply-params"]');
+  await page.click(`#plan-card .plan-node[data-node-id="${panelNode}"] [data-action="toggle-node-edit"]`);
+  await page.waitForSelector(
+    `#plan-card .plan-node[data-node-id="${panelNode}"] .plan-node-editor [data-field="rounds"]`,
+  );
+  await page.selectOption(
+    `#plan-card .plan-node[data-node-id="${panelNode}"] .plan-node-editor [data-field="rounds"]`,
+    '3',
+  );
+  await page.selectOption(
+    `#plan-card .plan-node[data-node-id="${panelNode}"] .plan-node-editor [data-field="consensus"]`,
+    'quorum',
+  );
+  await page.click(
+    `#plan-card .plan-node[data-node-id="${panelNode}"] .plan-node-editor [data-action="apply-node-edit"]`,
+  );
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '4', null, {
     timeout: 10_000,
   });
@@ -359,14 +349,14 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
   assert.ok(panelMeta.includes('3 轮'));
 
   // 添加独立复核（模型 picker 过滤掉被复核任务同模型）。
-  await page.click('#plan-card [data-action="add-node"]');
-  await page.click('#plan-card .plan-pop [data-action="add-review"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="choose-reviewer"]');
+  await page.click('#plan-card [data-action="toggle-add"]');
+  await page.click('#plan-card .plan-add-choices [data-action="add-review"]');
+  await page.waitForSelector('#plan-card .plan-inline-panel [data-action="choose-reviewer"]');
   const reviewers = await page
-    .locator('#plan-card .plan-pop [data-action="choose-reviewer"]')
+    .locator('#plan-card .plan-inline-panel [data-action="choose-reviewer"]')
     .allInnerTexts();
   assert.equal(reviewers.length >= 1, true);
-  await page.click('#plan-card .plan-pop [data-action="choose-reviewer"]');
+  await page.click('#plan-card .plan-inline-panel [data-action="choose-reviewer"]');
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '5', null, {
     timeout: 10_000,
   });
@@ -378,16 +368,16 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
 
   // 添加常用节点：任务 + 并行组。
   const beforeAdd = await page.locator('#plan-card .plan-node').count();
-  await page.click('#plan-card [data-action="add-node"]');
-  await page.click('#plan-card .plan-pop [data-action="add-task"]');
+  await page.click('#plan-card [data-action="toggle-add"]');
+  await page.click('#plan-card .plan-add-choices [data-action="add-task"]');
   await page.waitForFunction(
     (n) => document.querySelectorAll('#plan-card .plan-node').length === n + 1,
     beforeAdd,
     { timeout: 10_000 },
   );
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '6');
-  await page.click('#plan-card [data-action="add-node"]');
-  await page.click('#plan-card .plan-pop [data-action="add-parallel"]');
+  await page.click('#plan-card [data-action="toggle-add"]');
+  await page.click('#plan-card .plan-add-choices [data-action="add-parallel"]');
   await page.waitForFunction(
     (n) => document.querySelectorAll('#plan-card .plan-node').length === n + 1,
     beforeAdd + 1,
@@ -396,10 +386,12 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '7');
   assert.equal(await page.locator('#plan-card .plan-node[data-kind="parallel"]').count(), 1);
 
-  // 删除节点（多节点时节点菜单内提供删除）。
-  await page.click('#plan-card .plan-node[data-kind="panel"] .plan-node-menu');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="delete-node"]');
-  await page.click('#plan-card .plan-pop [data-action="delete-node"]');
+  // 删除节点（行内编辑 → 内联二次确认）。
+  await page.click('#plan-card .plan-node[data-kind="panel"] [data-action="toggle-node-edit"]');
+  await page.waitForSelector('#plan-card .plan-node[data-kind="panel"] [data-action="ask-delete-node"]');
+  await page.click('#plan-card .plan-node[data-kind="panel"] [data-action="ask-delete-node"]');
+  await page.waitForSelector('#plan-card .plan-node[data-kind="panel"] [data-action="delete-node"]');
+  await page.click('#plan-card .plan-node[data-kind="panel"] [data-action="delete-node"]');
   await page.waitForFunction(
     () => document.querySelectorAll('#plan-card .plan-node[data-kind="panel"]').length === 0,
     null,
@@ -407,13 +399,13 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
   );
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '8');
 
-  // 预算：先设 1000，再改到 5000 触发高风险 → 卡片内联确认（无模态）。
+  // 预算：展开运行设置先设 1000，再改到 5000 触发高风险 → 卡片内联确认（无模态）。
   const revBeforeBudget = Number(await page.locator('#plan-card').getAttribute('data-revision'));
-  await page.click('#plan-card [data-action="edit-budget"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-field="maxTokens"]');
-  await page.fill('#plan-card .plan-pop [data-field="maxTokens"]', '1000');
-  await page.selectOption('#plan-card .plan-pop [data-field="policy"]', 'stop');
-  await page.click('#plan-card .plan-pop [data-action="apply-budget"]');
+  await page.click('#plan-card .plan-settings summary');
+  await page.waitForSelector('#plan-card .plan-budget [data-field="maxTokens"]');
+  await page.fill('#plan-card .plan-budget [data-field="maxTokens"]', '1000');
+  await page.selectOption('#plan-card .plan-budget [data-field="policy"]', 'stop');
+  await page.click('#plan-card [data-action="apply-budget"]');
   await page.waitForFunction(
     (rev) =>
       Number(document.getElementById('plan-card')?.dataset.revision) > rev ||
@@ -430,10 +422,10 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
     { timeout: 10_000 },
   );
   const revAfterFirst = Number(await page.locator('#plan-card').getAttribute('data-revision'));
-  await page.click('#plan-card [data-action="edit-budget"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-field="maxTokens"]');
-  await page.fill('#plan-card .plan-pop [data-field="maxTokens"]', '5000');
-  await page.click('#plan-card .plan-pop [data-action="apply-budget"]');
+  await page.click('#plan-card .plan-settings summary');
+  await page.waitForSelector('#plan-card .plan-budget [data-field="maxTokens"]');
+  await page.fill('#plan-card .plan-budget [data-field="maxTokens"]', '5000');
+  await page.click('#plan-card [data-action="apply-budget"]');
   await page.waitForSelector('#plan-card .plan-risk');
   const risk = await page.evaluate(() => ({
     text: document.querySelector('#plan-card .plan-risk')?.textContent || '',
@@ -451,20 +443,22 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
     revAfterFirst,
     { timeout: 10_000 },
   );
-  const budgetMeta = await page.locator('#plan-card .plan-meta').innerText();
+  const budgetMeta = await page.locator('#plan-card .plan-settings').textContent();
   assert.ok(budgetMeta.includes('5000 tokens'));
 
-  // 重新规划（内联确认）与放弃。
+  // 重新规划（内联确认）与放弃（更多菜单 → 内联二次确认）。
   const revBeforeReplan = Number(await page.locator('#plan-card').getAttribute('data-revision'));
+  await page.click('#plan-card [data-action="toggle-more"]');
   await page.click('#plan-card [data-action="replan"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="confirm-replan"]');
-  await page.click('#plan-card .plan-pop [data-action="confirm-replan"]');
+  await page.waitForSelector('#plan-card .plan-inline-panel [data-action="confirm-replan"]');
+  await page.click('#plan-card .plan-inline-panel [data-action="confirm-replan"]');
   await page.waitForFunction(
     (rev) => Number(document.getElementById('plan-card')?.dataset.revision) > rev,
     revBeforeReplan,
     { timeout: 20_000 },
   );
-  assert.match(await page.locator('#plan-card .plan-notice').innerText(), /已重新规划到 v/);
+  assert.equal(await page.locator('#plan-card .plan-notice').count(), 0, '重规划成功不显示绿色/版本气泡');
+  await page.click('#plan-card [data-action="toggle-more"]');
   await page.click('#plan-card [data-action="abandon"]');
   await page.waitForSelector('#plan-card [data-action="abandon-confirm"]');
   await page.click('#plan-card [data-action="abandon-confirm"]');
@@ -619,9 +613,8 @@ test('F1 E2E 旧运行紧凑视图 + 极简头部 + 旧模式只读投影', asyn
   assert.equal(compact.progressHidden, true, '完成后不显示重复进度小字');
   assert.equal(compact.legacyVisible, true);
   assert.ok(compact.legacyBadge.includes('旧模式推导视图'));
-  assert.ok(compact.contextText.includes('将注入 1/1 轮'));
-  assert.ok(compact.contextText.length < 40, '话题上下文收为极简一行');
-  assert.ok(compact.contextHeight <= 40, `话题上下文单行高度：${compact.contextHeight}`);
+  assert.equal(compact.contextText, '', 'G1：话题上下文技术面板默认隐藏，不在主流程出现');
+  assert.equal(compact.contextHeight, 0);
 
   // 展开摘要行：正文出现，行数限高可滚动；更多菜单收纳全文/原始输出/下载/复制。
   await page.locator('#channels .channel .ch-summary').first().click();

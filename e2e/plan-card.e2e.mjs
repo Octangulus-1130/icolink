@@ -166,12 +166,17 @@ test('E2E 纵向旅程：新需求→极简计划卡（无自动运行）→确�
   assert.equal(card.hidden, false);
   assert.match(card.draftId, /^drf_[a-z0-9]{12}$/);
   assert.equal(card.revision, '1');
-  assert.ok(card.text.includes('草稿 · 待确认 v1'));
-  assert.ok(card.text.includes('预计调用'));
-  assert.ok(card.text.includes('确认之前不会运行'));
+  assert.ok(card.text.includes('待确认'), '只保留柔和状态「待确认」');
+  assert.equal(/v\d+/.test(card.text), false, '计划卡不再显示版本号 vN');
+  assert.equal(card.text.includes('预计调用'), false, '单节点极简卡片不显示预计调用');
+  assert.equal(card.text.includes('确认之前不会运行'), false, '去掉多余小字');
+  assert.equal(card.text.includes('触发器'), false, '可见文案不叫触发器');
   assert.equal(card.nodeCount, 1, '单节点简单任务同样出现在计划卡中');
   assert.equal(card.confirmLabel, '确认并运行');
   assert.equal(card.primaryCount, 1, '计划卡只有一个视觉主按钮');
+  assert.equal(await page.locator('#plan-card .plan-node-menu').count(), 0, '不再有节点操作浮层按钮');
+  assert.equal(await page.locator('#plan-card [data-action="toggle-add"]').count(), 1, '只有添加步骤入口');
+  assert.equal(await page.locator('#plan-card [data-action="toggle-more"]').count(), 1, '次操作收进更多');
   // 等待 1.2s：未点击确认前没有任何运行启动。
   await page.waitForTimeout(1200);
   assert.equal(started.length, 0, '未确认前绝不启动运行');
@@ -219,7 +224,7 @@ test('E2E：错误 revision 时计划卡内联提示，不启动运行', async (
   assert.equal(patchRes.status, 200);
   await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForFunction(
-    () => (document.querySelector('#plan-card .plan-error')?.textContent || '').includes('v2'),
+    () => (document.querySelector('#plan-card .plan-error')?.textContent || '').includes('计划已有更新'),
     null,
     { timeout: 10_000 },
   );
@@ -227,8 +232,10 @@ test('E2E：错误 revision 时计划卡内联提示，不启动运行', async (
     error: document.querySelector('#plan-card .plan-error')?.textContent || '',
     revision: document.getElementById('plan-card')?.dataset.revision || '',
     mode: document.getElementById('graph-pane')?.dataset.mode || '',
+    text: document.getElementById('plan-card')?.innerText || '',
   }));
-  assert.match(state.error, /计划已更新到 v2/);
+  assert.match(state.error, /计划已有更新/);
+  assert.equal(/v2/.test(state.text), false, '失效提示不暴露版本号');
   assert.equal(state.revision, '2');
   assert.equal(started.length, 0, '错误 revision 不启动运行');
 });

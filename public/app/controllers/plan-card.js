@@ -1,4 +1,4 @@
-/* eslint-disable complexity, max-lines-per-function -- 计划卡控制器：发送/内联编辑/确认运行状态机集中一处。 */
+/* eslint-disable complexity, max-lines, max-lines-per-function -- 计划卡控制器：发送/内联编辑/确认运行状态机集中一处。 */
 /* iColink · 极简计划卡（Phase F1）
    发送需求 → POST /api/threads（或 threads/:id/turns）→ 展示草稿计划卡，右栏同步草稿图；
    手动编辑走 apply-patch 结构化 ops / undo / replan；唯一主按钮「确认并运行」调用
@@ -13,7 +13,6 @@ import {
   removeNodeOp,
   roundsOp,
   consensusOp,
-  reviewerOp,
   budgetOp,
   addTaskOp,
   addDiscussionOp,
@@ -23,6 +22,7 @@ import {
   canAddReview,
   pickReviewTarget,
 } from '../plan-card-model.js';
+import { buildDraftAutomationPayload, emptyAutomationForm } from '../automation-model.js';
 import { renderPlanCard, isEditablePlan } from './plan-card-view.js';
 import { createChatEdit } from './chat-edit.js';
 import { createDraftStream } from './draft-stream.js';
@@ -33,8 +33,17 @@ export function createPlanCardController(ctx) {
   let abandonArmed = false;
   let panel = null;
   let pendingRisk = null;
-  let notice = '';
   let selectedNodeId = '';
+  let editingNodeId = '';
+  let nodeEditDraft = {};
+  let inlineWarn = '';
+  let inlineDiscardArmed = false;
+  let notifiedInlineNode = '';
+  let deleteArmed = false;
+  let moreOpen = false;
+  let addOpen = false;
+  let automationForm = null;
+  let automationNote = '';
   let chatEdit = null;
   const draftStream = createDraftStream({
     getToken: () => state.token,
@@ -73,29 +82,106 @@ export function createPlanCardController(ctx) {
       busy,
       panel,
       pendingRisk,
-      notice,
       abandonArmed,
       selectedNodeId,
+      editingNodeId,
+      nodeEditDraft,
+      inlineWarn,
+      inlineDiscardArmed,
+      deleteArmed,
+      moreOpen,
+      addOpen,
+      automationForm,
+      automationNote,
       hideUndo: p?.draft ? chatEdit?.planCardHasUndo?.(p.draft) === true : false,
       models: p?.draft ? modelsFor(p.draft) : [],
     });
     chatEdit?.render?.();
+    if (ctx.onInlineEditChange && notifiedInlineNode !== editingNodeId) {
+      notifiedInlineNode = editingNodeId;
+      ctx.onInlineEditChange(editingNodeId);
+    }
   }
 
   function focusPanel() {
     const box = ui.planCard;
     if (!box) return;
     const target =
-      box.querySelector('.plan-pop .plan-pop-list button:not([disabled])') ||
-      box.querySelector('.plan-pop .plan-pop-fields select, .plan-pop .plan-pop-fields input') ||
-      box.querySelector('.plan-pop button:not([disabled])');
+      box.querySelector('.plan-more-menu button:not([disabled])') ||
+      box.querySelector('.plan-add-choices button:not([disabled])') ||
+      box.querySelector(
+        '.plan-inline-panel input:not([disabled]), .plan-inline-panel select:not([disabled]), .plan-inline-panel textarea:not([disabled])',
+      ) ||
+      box.querySelector('.plan-inline-panel button:not([disabled])') ||
+      box.querySelector(
+        '.plan-node-editor input:not([disabled]), .plan-node-editor textarea:not([disabled])',
+      );
     target?.focus?.();
   }
 
-  function openPanel(next) {
-    panel = next;
+  function closeTransient() {
+    panel = null;
+    automationForm = null;
+    editingNodeId = '';
+    nodeEditDraft = {};
+    inlineWarn = '';
+    inlineDiscardArmed = false;
+    deleteArmed = false;
+    moreOpen = false;
+    addOpen = false;
+  }
+
+  function inlineDraftDirty(node) {
+    if (!editingNodeId || !node) return false;
+    const draft = nodeEditDraft || {};
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeTitle') &&
+      String(draft.nodeTitle || '').trim() !== String(node.title || '')
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeDesc') &&
+      String(draft.nodeDesc || '').trim() !== String(node.description || '')
+    ) {
+      return true;
+    }
+    const currentRounds = String(
+      node.kind === 'panel' ? node.params?.maxRounds || 2 : node.params?.maxIterations || 1,
+    );
+    if (Object.prototype.hasOwnProperty.call(draft, 'rounds') && String(draft.rounds) !== currentRounds) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'consensus') &&
+      String(draft.consensus) !== String(node.params?.consensus?.strategy || 'all')
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'maxRevisions') &&
+      String(draft.maxRevisions) !== String(Number(node.params?.maxRevisions ?? 1))
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'reviewerHarness') &&
+      String(draft.reviewerHarness || '') !== String(node.params?.reviewerHarness || '')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /** 行内有未应用修改时阻止静默离开，改用内联确认/提示。 */
+  function blockInlineLeave() {
+    const p = plan();
+    if (!editingNodeId || !inlineDraftDirty(taskById(p?.draft, editingNodeId))) return false;
+    inlineWarn = t('当前节点有未应用的修改，请先应用或取消。');
+    inlineDiscardArmed = true;
     render();
     focusPanel();
+    return true;
   }
 
   function applyDraftResponse(p, data) {
@@ -112,6 +198,13 @@ export function createPlanCardController(ctx) {
     const tasks = Array.isArray(p?.draft?.graph?.tasks) ? p.draft.graph.tasks : [];
     const next = nodeId && tasks.some((node) => node.id === nodeId) ? nodeId : '';
     const changed = next !== selectedNodeId;
+    if (changed && ctx.hasUnsavedRightEdit?.()) {
+      ctx.warnUnsavedRightEdit?.();
+      return;
+    }
+    if (changed && editingNodeId && editingNodeId !== next && blockInlineLeave()) {
+      return;
+    }
     selectedNodeId = next;
     state.draftSelectedNodeId = next;
     if (source !== 'graph') ctx.onDraftSelection?.(next);
@@ -126,11 +219,27 @@ export function createPlanCardController(ctx) {
     setSelectedNode('', { source: 'other' });
   }
 
+  function closeInlineEditFor(nodeId, { transfer = false } = {}) {
+    if (!nodeId || editingNodeId !== nodeId) return false;
+    const draftCopy = transfer ? { ...nodeEditDraft } : null;
+    editingNodeId = '';
+    nodeEditDraft = {};
+    inlineWarn = '';
+    inlineDiscardArmed = false;
+    deleteArmed = false;
+    panel = null;
+    automationForm = null;
+    moreOpen = false;
+    addOpen = false;
+    render();
+    return draftCopy || true;
+  }
+
   function getSelectedNodeId() {
     return selectedNodeId;
   }
 
-  function adoptDraftData(data, { noticeText = '', newDraft = false } = {}) {
+  function adoptDraftData(data, { newDraft = false } = {}) {
     const p = plan();
     if (!p) return;
     const previousDraftId = p.draft?.id || '';
@@ -146,12 +255,8 @@ export function createPlanCardController(ctx) {
       p.error = '';
       p.errorProblems = [];
     }
-    if (noticeText) {
-      notice = noticeText;
-      p.error = '';
-      p.errorProblems = [];
-    } else if (data?.draft) {
-      notice = '';
+    if (data?.draft) {
+      automationNote = '';
       p.error = '';
       p.errorProblems = [];
     }
@@ -161,8 +266,8 @@ export function createPlanCardController(ctx) {
       state.draftSelectedNodeId = '';
       ctx.onDraftSelection?.('');
     }
-    panel = null;
-    pendingRisk = null;
+    if (editingNodeId && !tasks.some((node) => node.id === editingNodeId)) editingNodeId = '';
+    closeTransient();
     abandonArmed = false;
     if (previousDraftId && p.draft?.id && previousDraftId !== p.draft.id) {
       chatEdit?.clearForDraft?.(p.draft.id);
@@ -197,11 +302,7 @@ export function createPlanCardController(ctx) {
         fresh.draft.id === expectedId &&
         Number(fresh.draft.revision || 0) > Number(p.draft.revision || 0)
       ) {
-        adoptDraftData(fresh, {
-          noticeText: t('已更新到 v{revision}，需重新确认并运行', {
-            revision: fresh.draft.revision,
-          }),
-        });
+        adoptDraftData(fresh);
       }
     } catch {
       /* 背景刷新失败保留当前状态 */
@@ -218,7 +319,7 @@ export function createPlanCardController(ctx) {
       if (fresh?.draft && plan() === p && p.draft?.id === expectedId && fresh.draft.id === expectedId) {
         p.draft = fresh.draft;
         p.graphView = fresh.graphView;
-        p.error = t('计划已更新到 v{revision}，请重新确认。', { revision: fresh.draft.revision });
+        p.error = t('计划已有更新，请重新确认后再运行。');
         ctx.onDraftUpdated?.(p);
       }
     } catch {
@@ -246,7 +347,7 @@ export function createPlanCardController(ctx) {
     busy = true;
     p.error = '';
     p.errorProblems = [];
-    notice = '';
+    automationNote = '';
     if (!riskAck) pendingRisk = null;
     render();
     try {
@@ -262,8 +363,7 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return false;
       applyDraftResponse(p, data);
-      notice = t('已更新到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
-      panel = null;
+      closeTransient();
       pendingRisk = null;
       abandonArmed = false;
       ctx.onDraftUpdated?.(p);
@@ -278,6 +378,7 @@ export function createPlanCardController(ctx) {
         pendingRisk = { ops, impact: error.impact };
         p.error = '';
         panel = null;
+        automationForm = null;
         return false;
       }
       if (code === 'draft_stale') {
@@ -301,7 +402,7 @@ export function createPlanCardController(ctx) {
     busy = true;
     p.error = '';
     p.errorProblems = [];
-    notice = '';
+    automationNote = '';
     pendingRisk = null;
     render();
     try {
@@ -311,8 +412,7 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return;
       applyDraftResponse(p, data);
-      notice = t('已撤销到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
-      panel = null;
+      closeTransient();
       chatEdit?.syncAfterExternalUpdate?.();
       ctx.onDraftUpdated?.(p);
     } catch (error) {
@@ -331,7 +431,7 @@ export function createPlanCardController(ctx) {
     busy = true;
     p.error = '';
     p.errorProblems = [];
-    notice = '';
+    automationNote = '';
     pendingRisk = null;
     render();
     try {
@@ -342,8 +442,7 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return;
       applyDraftResponse(p, data);
-      notice = t('已重新规划到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
-      panel = null;
+      closeTransient();
       chatEdit?.syncAfterExternalUpdate?.();
       ctx.onDraftUpdated?.(p);
     } catch (error) {
@@ -363,33 +462,45 @@ export function createPlanCardController(ctx) {
   /* ── 表单动作 ───────────────────────────────────────────── */
 
   function readField(name) {
-    return ui.planCard?.querySelector(`.plan-pop [data-field="${name}"]`)?.value ?? '';
+    return ui.planCard?.querySelector(`.plan-budget [data-field="${name}"]`)?.value ?? '';
   }
 
-  function handleApplyParams() {
+  function readNodeField(name) {
+    return ui.planCard?.querySelector(`.plan-node-editor [data-field="${name}"]`)?.value ?? '';
+  }
+
+  function handleApplyNodeEdit() {
     const p = plan();
     const draft = p?.draft;
-    const node = panel?.nodeId ? taskById(draft, panel.nodeId) : null;
+    const node = editingNodeId ? taskById(draft, editingNodeId) : null;
     if (!node) return;
     const ops = [];
+    const titleRaw = String(readNodeField('nodeTitle')).trim();
+    if (titleRaw && titleRaw !== String(node.title || '')) {
+      ops.push({ op: 'updateNode', id: node.id, patch: { title: titleRaw.slice(0, 120) } });
+    }
+    if (['agent', 'verify', 'review'].includes(node.kind)) {
+      const descRaw = String(readNodeField('nodeDesc')).trim();
+      if (node.kind === 'agent' && !descRaw) {
+        p.error = t('任务需要说明');
+        p.errorProblems = [];
+        render();
+        return;
+      }
+      if (descRaw !== String(node.description || '')) {
+        ops.push({ op: 'updateNode', id: node.id, patch: { description: descRaw.slice(0, 4000) } });
+      }
+    }
     if (node.kind === 'panel' || node.kind === 'loop') {
-      const op = roundsOp(node, readField('rounds'));
+      const op = roundsOp(node, readNodeField('rounds'));
       if (op) ops.push(op);
     }
     if (node.kind === 'panel') {
-      const op = consensusOp(node, readField('consensus'));
+      const op = consensusOp(node, readNodeField('consensus'));
       if (op) ops.push(op);
     }
-    if (node.kind === 'agent') {
-      const current = node.reviewer || '';
-      const next = readField('reviewer');
-      if (next !== current) {
-        const op = reviewerOp(node, next);
-        if (op) ops.push(op);
-      }
-    }
     if (node.kind === 'review') {
-      const rounds = Number(readField('maxRevisions'));
+      const rounds = Number(readNodeField('maxRevisions'));
       if (
         Number.isInteger(rounds) &&
         rounds >= 0 &&
@@ -399,17 +510,125 @@ export function createPlanCardController(ctx) {
         ops.push({ op: 'updateNode', id: node.id, patch: { params: { maxRevisions: rounds } } });
       }
       const currentReviewer = node.params?.reviewerHarness || '';
-      const nextReviewer = readField('reviewerHarness');
+      const nextReviewer = readNodeField('reviewerHarness');
       if (nextReviewer && nextReviewer !== currentReviewer) {
         ops.push({ op: 'updateNode', id: node.id, patch: { params: { reviewerHarness: nextReviewer } } });
       }
     }
     if (!ops.length) {
-      panel = null;
+      editingNodeId = '';
+      deleteArmed = false;
       render();
       return;
     }
     void applyOps(ops);
+  }
+
+  function handleExecutorChange(select) {
+    const p = plan();
+    const draft = p?.draft;
+    const node = taskById(draft, select.dataset.nodeId || '');
+    if (!node) return;
+    const target = executorTargets(node)[Number(select.dataset.execIndex) || 0];
+    const op = executorOp(node, target, select.value);
+    if (!op) return;
+    void applyOps([op]);
+  }
+
+  async function saveAutomation() {
+    const p = plan();
+    const draft = p?.draft;
+    if (!p || !draft || busy) return;
+    const box = ui.planCard;
+    const field = (name) => box?.querySelector(`.plan-inline-panel [data-auto-field="${name}"]`)?.value ?? '';
+    const name = String(field('name')).trim();
+    const type = String(field('type') || 'schedule');
+    const everyMin = Number(String(field('everyMin')).trim()) || 30;
+    const paths = String(field('paths') || '');
+    const draftTriggerNode = (draft.graph?.tasks || []).find((node) => node?.kind === 'trigger');
+    const draftTrigger = draftTriggerNode?.trigger || null;
+    const base = emptyAutomationForm();
+    const form = {
+      ...base,
+      name,
+      type,
+      enabled: draftTrigger ? draftTrigger.enabled === true : true,
+      everySec: Math.min(604800, Math.max(60, Math.round(everyMin * 60))),
+      paths,
+      minIntervalSec: Number.isInteger(draftTrigger?.limits?.minIntervalSec)
+        ? draftTrigger.limits.minIntervalSec
+        : 60,
+      maxRunsPerHour: Number.isInteger(draftTrigger?.limits?.maxRunsPerHour)
+        ? draftTrigger.limits.maxRunsPerHour
+        : 6,
+      debounceSec: Number.isInteger(draftTrigger?.files?.debounceSec) ? draftTrigger.files.debounceSec : 30,
+      recursive: draftTrigger?.files?.recursive !== false,
+      sandboxMode: ['inherit', 'off', 'prefer', 'required'].includes(draftTrigger?.permissions?.sandboxMode)
+        ? draftTrigger.permissions.sandboxMode
+        : 'inherit',
+      policy: ['stop', 'ask', 'degrade'].includes(draftTrigger?.budget?.policy)
+        ? draftTrigger.budget.policy
+        : 'stop',
+      graphPin: draftTrigger?.graphPin === 'latest' ? 'latest' : 'pinned',
+      inboxTimeout: draftTrigger?.inboxPolicy?.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
+      notifyOnFailure: draftTrigger?.inboxPolicy?.notifyOnFailure !== false,
+      runStates: (Array.isArray(draftTrigger?.runComplete?.onStates)
+        ? draftTrigger.runComplete.onStates
+        : ['COMPLETED', 'FAILED', 'TIMED_OUT']
+      ).join(','),
+      globalBudget: state.settings?.budget || {},
+      globalSandbox: state.settings?.sandbox?.mode || 'off',
+    };
+    if (!name) {
+      p.error = t('请填写名称');
+      p.errorProblems = [];
+      render();
+      return;
+    }
+    const checked = buildDraftAutomationPayload(form, {
+      baseRevision: draft.revision,
+      draftTrigger,
+    });
+    if (!checked.ok) {
+      p.error = t('请检查填写内容');
+      p.errorProblems = checked.problems;
+      render();
+      return;
+    }
+    const payload = { ...checked.payload };
+    const trigger = { ...(payload.trigger || {}) };
+    delete trigger.secret;
+    trigger.permissions = { ...(trigger.permissions || {}), fullAccess: false };
+    payload.trigger = trigger;
+    delete payload.secret;
+    busy = true;
+    p.error = '';
+    p.errorProblems = [];
+    render();
+    try {
+      await request(`/api/drafts/${encodeURIComponent(draft.id)}/save-automation`, {
+        method: 'POST',
+        body: payload,
+        timeout: 60_000,
+      });
+      if (plan() !== p) return;
+      panel = null;
+      automationForm = null;
+      moreOpen = false;
+      automationNote = t('已保存到自动化总览');
+      try {
+        window.dispatchEvent(new CustomEvent('icolink:automations-changed'));
+      } catch {
+        /* 非浏览器环境忽略 */
+      }
+    } catch (error) {
+      if (plan() !== p) return;
+      p.error = errorText(error) || t('保存失败');
+      setErrorProblems(p, error);
+    } finally {
+      busy = false;
+      if (plan() === p) render();
+    }
   }
 
   function handleApplyBudget() {
@@ -435,7 +654,6 @@ export function createPlanCardController(ctx) {
       policy: readField('policy'),
     });
     if (!op) {
-      panel = null;
       render();
       return;
     }
@@ -453,6 +671,7 @@ export function createPlanCardController(ctx) {
     if (action === 'confirm-run') return confirmAndRun();
     if (action === 'abandon') {
       abandonArmed = true;
+      moreOpen = false;
       return render();
     }
     if (action === 'abandon-cancel') {
@@ -462,6 +681,7 @@ export function createPlanCardController(ctx) {
     if (action === 'abandon-confirm') return abandonPlan();
     if (action === 'close-panel') {
       panel = null;
+      automationForm = null;
       return render();
     }
     if (action === 'risk-cancel') {
@@ -474,34 +694,151 @@ export function createPlanCardController(ctx) {
       pendingRisk = null;
       return applyOps(ops, { riskAck: true });
     }
-    if (action === 'pick-executor') {
-      return openPanel({
-        type: 'executor',
-        nodeId: btn.dataset.nodeId,
-        targetIndex: btn.dataset.targetIndex || '0',
-        targetKind: btn.dataset.targetKind || '',
-        targetField: btn.dataset.targetField || '',
-      });
-    }
-    if (action === 'choose-executor') {
-      const node = taskById(draft, panel?.nodeId);
-      const target = executorTargets(node)[Number(panel?.targetIndex) || 0];
-      const op = executorOp(node, target, btn.dataset.harnessId);
-      if (!op) {
-        panel = null;
+    if (action === 'toggle-node-edit') {
+      const nodeId = btn.dataset.nodeId || '';
+      if (editingNodeId === nodeId) {
+        if (blockInlineLeave()) return undefined;
+        editingNodeId = '';
+        nodeEditDraft = {};
+        inlineWarn = '';
+        inlineDiscardArmed = false;
+        deleteArmed = false;
         return render();
       }
-      return applyOps([op]);
-    }
-    if (action === 'node-menu') return openPanel({ type: 'node', nodeId: btn.dataset.nodeId });
-    if (action === 'edit-params') return openPanel({ type: 'params', nodeId: btn.dataset.nodeId });
-    if (action === 'add-review-for') {
-      const node = taskById(draft, btn.dataset.nodeId);
-      if (node && canAddReview(draft.graph?.tasks || [], node)) {
-        return openPanel({ type: 'review', targetId: node.id });
+      if (ctx.hasUnsavedRightEdit?.()) {
+        ctx.warnUnsavedRightEdit?.();
+        document.querySelector('#draft-inspector [data-field="title"]')?.focus?.();
+        return undefined;
       }
+      if (editingNodeId && editingNodeId !== nodeId && blockInlineLeave()) return undefined;
+      editingNodeId = nodeId;
+      const node = nodeId ? taskById(draft, nodeId) : null;
+      nodeEditDraft = node
+        ? {
+            nodeTitle: node.title || '',
+            nodeDesc: node.description || '',
+            rounds: String(
+              node.kind === 'panel' ? node.params?.maxRounds || 2 : node.params?.maxIterations || 1,
+            ),
+            consensus: node.params?.consensus?.strategy || 'all',
+            maxRevisions: String(Number(node.params?.maxRevisions ?? 1)),
+            reviewerHarness: node.params?.reviewerHarness || '',
+          }
+        : {};
+      deleteArmed = false;
+      inlineWarn = '';
+      inlineDiscardArmed = false;
+      panel = null;
+      automationForm = null;
+      addOpen = false;
+      moreOpen = false;
+      if (nodeId) {
+        selectedNodeId = nodeId;
+        state.draftSelectedNodeId = nodeId;
+        ctx.onDraftSelection?.(nodeId);
+        ctx.refreshComposer?.();
+      }
+      render();
+      focusPanel();
       return undefined;
     }
+    if (action === 'close-node-edit') {
+      if (blockInlineLeave()) {
+        inlineDiscardArmed = true;
+        render();
+        focusPanel();
+        return undefined;
+      }
+      editingNodeId = '';
+      nodeEditDraft = {};
+      inlineWarn = '';
+      inlineDiscardArmed = false;
+      deleteArmed = false;
+      return render();
+    }
+    if (action === 'confirm-close-node-edit') {
+      editingNodeId = '';
+      nodeEditDraft = {};
+      inlineWarn = '';
+      inlineDiscardArmed = false;
+      deleteArmed = false;
+      return render();
+    }
+    if (action === 'cancel-close-node-edit') {
+      inlineWarn = '';
+      inlineDiscardArmed = false;
+      return render();
+    }
+    if (action === 'ask-delete-node') {
+      deleteArmed = true;
+      return render();
+    }
+    if (action === 'cancel-delete-node') {
+      deleteArmed = false;
+      return render();
+    }
+    if (action === 'delete-node') {
+      const op = removeNodeOp(taskById(draft, btn.dataset.nodeId || editingNodeId));
+      if (!op) return undefined;
+      editingNodeId = '';
+      nodeEditDraft = {};
+      return applyOps([op]);
+    }
+    if (action === 'apply-node-edit') return handleApplyNodeEdit();
+    if (action === 'apply-budget') return handleApplyBudget();
+    if (action === 'toggle-add') {
+      if (!addOpen && blockInlineLeave()) return undefined;
+      addOpen = !addOpen;
+      if (addOpen) {
+        panel = null;
+        automationForm = null;
+        moreOpen = false;
+        editingNodeId = '';
+        nodeEditDraft = {};
+        inlineWarn = '';
+        inlineDiscardArmed = false;
+        deleteArmed = false;
+      }
+      render();
+      if (addOpen) focusPanel();
+      return undefined;
+    }
+    if (action === 'toggle-more') {
+      if (!moreOpen && blockInlineLeave()) return undefined;
+      moreOpen = !moreOpen;
+      if (moreOpen) {
+        addOpen = false;
+        panel = null;
+        automationForm = null;
+        editingNodeId = '';
+        nodeEditDraft = {};
+        inlineWarn = '';
+        inlineDiscardArmed = false;
+        deleteArmed = false;
+      }
+      render();
+      if (moreOpen) focusPanel();
+      return undefined;
+    }
+    if (action === 'open-automation') {
+      moreOpen = false;
+      addOpen = false;
+      editingNodeId = '';
+      nodeEditDraft = {};
+      panel = { type: 'automation' };
+      const draftTrigger =
+        (draft.graph?.tasks || []).find((node) => node?.kind === 'trigger')?.trigger || null;
+      automationForm = {
+        name: draft.title || '',
+        type: draftTrigger?.type || 'schedule',
+        everyMin: Math.max(1, Math.round(Number(draftTrigger?.schedule?.everySec || 1800) / 60)),
+        paths: Array.isArray(draftTrigger?.files?.paths) ? draftTrigger.files.paths.join('\n') : '',
+      };
+      render();
+      focusPanel();
+      return undefined;
+    }
+    if (action === 'save-automation') return saveAutomation();
     if (action === 'choose-reviewer') {
       const target = taskById(draft, panel?.targetId);
       const op = addReviewOp(target, btn.dataset.harnessId);
@@ -511,20 +848,11 @@ export function createPlanCardController(ctx) {
       }
       return applyOps([op]);
     }
-    if (action === 'delete-node') {
-      const op = removeNodeOp(taskById(draft, btn.dataset.nodeId));
-      if (!op) return undefined;
-      return applyOps([op]);
-    }
-    if (action === 'apply-params') return handleApplyParams();
-    if (action === 'edit-budget') return openPanel({ type: 'budget' });
-    if (action === 'apply-budget') return handleApplyBudget();
-    if (action === 'add-node') return openPanel({ type: 'add' });
     if (action === 'add-task') {
       const op = addTaskOp(draft, models);
       if (!op) {
         p.error = t('没有可用模型');
-        panel = null;
+        addOpen = false;
         return render();
       }
       op.node.title = t('新任务');
@@ -535,16 +863,20 @@ export function createPlanCardController(ctx) {
       const target = pickReviewTarget(draft.graph?.tasks || [], models);
       if (!target || !canAddReview(draft.graph?.tasks || [], target)) {
         p.error = t('暂无可添加独立复核的任务节点');
-        panel = null;
+        addOpen = false;
         return render();
       }
-      return openPanel({ type: 'review', targetId: target.id });
+      addOpen = false;
+      panel = { type: 'review', targetId: target.id };
+      render();
+      focusPanel();
+      return undefined;
     }
     if (action === 'add-discussion') {
       const op = addDiscussionOp(draft, models);
       if (!op) {
         p.error = t('至少需要两个可用模型');
-        panel = null;
+        addOpen = false;
         return render();
       }
       op.title = t('讨论/圆桌');
@@ -554,7 +886,7 @@ export function createPlanCardController(ctx) {
       const op = addParallelOp(draft, models);
       if (!op) {
         p.error = t('至少需要两个可用模型');
-        panel = null;
+        addOpen = false;
         return render();
       }
       op.title = t('并行组');
@@ -562,14 +894,23 @@ export function createPlanCardController(ctx) {
     }
     if (action === 'add-trigger') {
       if ((draft.graph?.tasks || []).some((node) => node.kind === 'trigger')) {
-        p.error = t('每份草稿最多一个 trigger 节点');
-        panel = null;
+        p.error = t('每份计划最多一个自动运行步骤');
+        addOpen = false;
         return render();
       }
       return applyOps([addTriggerOp()]);
     }
-    if (action === 'undo-draft') return undoDraft();
-    if (action === 'replan') return openPanel({ type: 'replan' });
+    if (action === 'undo-draft') {
+      moreOpen = false;
+      return undoDraft();
+    }
+    if (action === 'replan') {
+      moreOpen = false;
+      panel = { type: 'replan' };
+      render();
+      focusPanel();
+      return undefined;
+    }
     if (action === 'confirm-replan') return replanApply();
     return undefined;
   }
@@ -579,52 +920,103 @@ export function createPlanCardController(ctx) {
     box?.addEventListener('click', (event) => {
       const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
       if (!btn || btn.disabled) {
-        const row = event.target instanceof Element ? event.target.closest('.plan-node') : null;
+        const row = event.target instanceof Element ? event.target.closest('.plan-node-main') : null;
         if (
           row &&
           !(event.target instanceof Element && event.target.closest('button, select, input, textarea, a'))
         ) {
-          setSelectedNode(row.dataset.nodeId || '', { source: 'card' });
+          setSelectedNode(row.closest('.plan-node')?.dataset.nodeId || '', { source: 'card' });
         }
         return;
       }
       event.stopPropagation();
       void handleAction(btn.dataset.action, btn);
     });
+    const syncInlineDraft = (target) => {
+      if (!(target instanceof Element)) return;
+      if (target.closest('.plan-inline-panel') && automationForm) {
+        const autoField = target.dataset.autoField || '';
+        if (['name', 'type', 'everyMin', 'paths'].includes(autoField)) {
+          automationForm[autoField] = target.value;
+        }
+      }
+      if (target.closest('.plan-node-editor') && target.dataset.field) {
+        nodeEditDraft[target.dataset.field] = target.value;
+        inlineWarn = '';
+        inlineDiscardArmed = false;
+      }
+    };
+    box?.addEventListener('input', (event) => {
+      syncInlineDraft(event.target);
+    });
+    box?.addEventListener('change', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.matches('.plan-exec-select')) {
+        handleExecutorChange(target);
+        return;
+      }
+      syncInlineDraft(target);
+      if (target.matches('.plan-inline-panel [data-auto-field="type"]')) {
+        const type = String(target.value || 'schedule');
+        const panelEl = target.closest('.plan-inline-panel');
+        for (const wrap of panelEl?.querySelectorAll('[data-auto-wrap]') || []) {
+          wrap.hidden = wrap.dataset.autoWrap !== type;
+        }
+      }
+    });
     box?.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && (panel || pendingRisk || abandonArmed)) {
+      if (
+        event.key === 'Escape' &&
+        (panel || pendingRisk || abandonArmed || moreOpen || addOpen || editingNodeId)
+      ) {
         event.preventDefault();
         event.stopPropagation();
+        if (!panel && !pendingRisk && !moreOpen && !addOpen && editingNodeId && blockInlineLeave()) {
+          return;
+        }
         panel = null;
+        automationForm = null;
         pendingRisk = null;
         abandonArmed = false;
+        moreOpen = false;
+        addOpen = false;
+        editingNodeId = '';
+        nodeEditDraft = {};
+        inlineWarn = '';
+        inlineDiscardArmed = false;
+        deleteArmed = false;
         render();
         return;
       }
       if (
         event.key === 'Enter' &&
         event.target instanceof Element &&
-        event.target.matches('.plan-pop input')
+        event.target.matches('.plan-budget input, .plan-node-editor input')
       ) {
         event.preventDefault();
-        if (panel?.type === 'budget') handleApplyBudget();
+        if (event.target.closest('.plan-budget')) handleApplyBudget();
+        else handleApplyNodeEdit();
         return;
       }
       if (
         (event.key === 'Enter' || event.key === ' ') &&
         event.target instanceof Element &&
-        event.target.matches('.plan-node') &&
+        event.target.matches('.plan-node-main') &&
         !event.target.closest('button')
       ) {
         event.preventDefault();
-        setSelectedNode(event.target.dataset.nodeId || '', { source: 'card' });
+        setSelectedNode(event.target.closest('.plan-node')?.dataset.nodeId || '', { source: 'card' });
       }
     });
     document.addEventListener('click', (event) => {
-      if (!panel && !pendingRisk) return;
+      if (!panel && !pendingRisk && !moreOpen && !addOpen) return;
       if (ui.planCard?.contains(event.target)) return;
       panel = null;
+      automationForm = null;
       pendingRisk = null;
+      moreOpen = false;
+      addOpen = false;
       render();
     });
     render();
@@ -655,7 +1047,9 @@ export function createPlanCardController(ctx) {
     abandonArmed = false;
     panel = null;
     pendingRisk = null;
-    notice = '';
+    editingNodeId = '';
+    automationNote = '';
+    closeTransient();
     render();
     const materialPayload = Array.isArray(input.materials) ? input.materials : [];
     const body = {
@@ -705,8 +1099,8 @@ export function createPlanCardController(ctx) {
     p.phase = 'confirming';
     p.error = '';
     p.errorProblems = [];
-    notice = '';
-    panel = null;
+    closeTransient();
+    editingNodeId = '';
     pendingRisk = null;
     render();
     try {
@@ -755,7 +1149,8 @@ export function createPlanCardController(ctx) {
       });
       p.phase = 'abandoned';
       p.error = '';
-      panel = null;
+      closeTransient();
+      editingNodeId = '';
       pendingRisk = null;
       draftStream.stop();
       ctx.onDraftAbandoned?.(p);
@@ -765,7 +1160,7 @@ export function createPlanCardController(ctx) {
       } else {
         p.error = errorText(error);
       }
-      panel = null;
+      closeTransient();
       pendingRisk = null;
       notify(p.error, 'error');
     } finally {
@@ -791,7 +1186,9 @@ export function createPlanCardController(ctx) {
     abandonArmed = false;
     panel = null;
     pendingRisk = null;
-    notice = '';
+    automationNote = '';
+    editingNodeId = '';
+    closeTransient();
     selectedNodeId = '';
     state.draftSelectedNodeId = '';
     chatEdit?.clearAll?.();
@@ -836,6 +1233,8 @@ export function createPlanCardController(ctx) {
     bind,
     getPlan: plan,
     getSelectedNodeId,
+    getInlineEditingNodeId: () => editingNodeId,
+    closeInlineEditFor,
     setSelectedNode,
     clearSelectedNode,
     adoptDraftData,

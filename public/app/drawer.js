@@ -10,8 +10,12 @@ function focusables(panel) {
   return [
     ...panel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
   ].filter((node) => {
+    if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
     if (node.hidden || node.disabled) return false;
     if (node.closest('[hidden]')) return false;
+    const details = node.closest('details');
+    if (details && !details.open && node.tagName !== 'SUMMARY') return false;
+    if (!node.getClientRects().length) return false;
     const style = window.getComputedStyle(node);
     return style.display !== 'none' && style.visibility !== 'hidden';
   });

@@ -16,6 +16,7 @@ import {
   addReviewOp,
   canAddReview,
   pickReviewTarget,
+  flowTailIds,
 } from '../public/app/plan-card-model.js';
 
 const MODELS = [
@@ -174,7 +175,7 @@ test('F1 计划卡模型：删除/添加常用节点生成合法结构化 ops', 
   assert.equal(taskOp.node.assignedHarness, 'workbuddy');
   assert.ok(taskOp.node.title);
   assert.ok(taskOp.node.description);
-  assert.deepEqual(taskOp.node.dependencies, []);
+  assert.deepEqual(taskOp.node.dependencies, ['m1_exec'], '新增步骤接在流程末端，不产生孤立节点');
 
   const reviewOp = addReviewOp(baseTasks[1], 'workbuddy');
   assert.deepEqual(reviewOp, {
@@ -202,6 +203,7 @@ test('F1 计划卡模型：删除/添加常用节点生成合法结构化 ops', 
   assert.equal(discuss.participants.length, 2);
   assert.equal(discuss.maxRounds, 2);
   assert.equal(discuss.consensus.strategy, 'all');
+  assert.deepEqual(discuss.from, ['m1_exec']);
   assert.equal(addDiscussionOp(d, MODELS.slice(0, 1)), null);
 
   const parallel = addParallelOp(d, MODELS);
@@ -210,5 +212,22 @@ test('F1 计划卡模型：删除/添加常用节点生成合法结构化 ops', 
   assert.equal(parallel.participants[0].harnessId, 'workbuddy');
   assert.equal(parallel.participants[1].harnessId, 'dsh');
   assert.equal(parallel.aggregate, true);
+  assert.deepEqual(parallel.connectFrom, ['m1_exec']);
   assert.equal(addParallelOp(d, MODELS.slice(0, 1)), null);
+
+  const fan = draft([
+    ...baseTasks,
+    { id: 'b2', kind: 'agent', title: '分支二', assignedHarness: 'dsh', dependencies: ['m1_plan'] },
+  ]);
+  assert.deepEqual(flowTailIds(fan.graph.tasks).sort(), ['b2', 'm1_exec'], '并行末端都接住新步骤');
+
+  const withTrigger = draft([
+    ...baseTasks,
+    { id: 'trg1', kind: 'trigger', title: '自动运行', dependencies: [] },
+  ]);
+  assert.deepEqual(flowTailIds(withTrigger.graph.tasks), ['m1_exec'], '自动运行节点不算依赖末端');
+  assert.deepEqual(addTaskOp(withTrigger, MODELS).node.dependencies, ['m1_exec']);
+  assert.deepEqual(addDiscussionOp(withTrigger, MODELS).from, ['m1_exec']);
+  const onlyTrigger = draft([{ id: 'trg1', kind: 'trigger', title: '自动运行', dependencies: [] }]);
+  assert.deepEqual(flowTailIds(onlyTrigger.graph.tasks), [], '只有自动运行节点时不产生悬挂依赖');
 });

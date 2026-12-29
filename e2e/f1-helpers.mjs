@@ -190,10 +190,8 @@ async function sendPrompt(page, text) {
 }
 
 async function chooseExecutor(page, nodeId, harnessId) {
-  await page.click(`#plan-card .plan-node[data-node-id="${nodeId}"] .plan-exec-btn`);
-  await page.waitForSelector('#plan-card .plan-pop [data-action="choose-executor"]');
-  await page.click(`#plan-card .plan-pop [data-action="choose-executor"][data-harness-id="${harnessId}"]`);
-  await page.waitForFunction(() => !document.querySelector('#plan-card .plan-pop'));
+  const select = page.locator(`#plan-card .plan-node[data-node-id="${nodeId}"] .plan-exec-select`).first();
+  await select.selectOption(harnessId);
 }
 
 export { HARNESSES, makeCore, boot, openPage, pickHarnesses, sendPrompt, chooseExecutor };

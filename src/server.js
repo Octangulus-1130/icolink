@@ -189,6 +189,7 @@ export const STATIC_FILES = new Map([
   ['/styles/f1.css', ['styles/f1.css', 'text/css; charset=utf-8']],
   ['/styles/f2.css', ['styles/f2.css', 'text/css; charset=utf-8']],
   ['/styles/f3.css', ['styles/f3.css', 'text/css; charset=utf-8']],
+  ['/styles/g1.css', ['styles/g1.css', 'text/css; charset=utf-8']],
   ['/app/approval-model.js', ['app/approval-model.js', 'text/javascript; charset=utf-8']],
   ['/app/approval-service.js', ['app/approval-service.js', 'text/javascript; charset=utf-8']],
   ['/app/inbox-model.js', ['app/inbox-model.js', 'text/javascript; charset=utf-8']],

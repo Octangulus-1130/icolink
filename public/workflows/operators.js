@@ -17,7 +17,7 @@ export const OPERATORS = Object.freeze([
   { id: 'condition', label: '条件', hint: '按上游输出走成立/不成立两条分支' },
   { id: 'loop', label: '迭代', hint: '加一个“执行 + 复核返工”的有界迭代' },
   { id: 'aggregate', label: '汇总', hint: '汇总当前所有末端结果并给出结论' },
-  { id: 'trigger', label: '触发器', hint: '自动化触发入口（后续批次接入，可在自动化总览配置）' },
+  { id: 'trigger', label: '自动化', hint: '自动化触发入口（后续批次接入，可在自动化总览配置）' },
 ]);
 
 const MAX_NODES = 32;
@@ -114,7 +114,7 @@ export function applyOperator(nodes, op, options = {}) {
       ok: false,
       placeholder: true,
       nodes: list,
-      reason: t('触发器节点将在后续批次接入；当前可在自动化总览创建定时触发器。'),
+      reason: t('自动化节点将在后续批次接入；当前可在自动化总览创建定时自动化。'),
     };
   }
 

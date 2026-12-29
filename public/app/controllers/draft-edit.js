@@ -177,6 +177,20 @@ export function createDraftEdit(ctx) {
     frag.append(actions);
   }
 
+  function renderInlineConflict(draft, node, frag) {
+    frag.append(el('p', 'de-readonly', t('计划卡正在编辑这个节点；同一时间只保留一处编辑。')));
+    const actions = el('div', 'de-actions');
+    const take = el('button', 'btn btn-quiet btn-sm', t('在右栏编辑'));
+    take.type = 'button';
+    take.dataset.action = 'de-takeover';
+    take.disabled = busy;
+    const close = el('button', 'btn btn-quiet btn-sm', t('关闭'));
+    close.type = 'button';
+    close.dataset.action = 'de-close';
+    actions.append(take, close);
+    frag.append(actions);
+  }
+
   function globalSandboxMode() {
     const raw = state.settings?.sandbox?.mode || state.sandbox?.mode || 'off';
     return ['inherit', 'off', 'prefer', 'required'].includes(raw) ? raw : 'off';
@@ -204,7 +218,7 @@ export function createDraftEdit(ctx) {
         item.disabled,
       ]),
       triggerFieldValue('type', tform.type),
-      t('触发方式'),
+      t('何时运行'),
     );
     // selectEl 只取 [value,label]；单独补禁用项（GitHub 不可选）。
     for (const option of typeSelect.options) {
@@ -212,7 +226,7 @@ export function createDraftEdit(ctx) {
       option.textContent =
         triggerTypeOptions().find((item) => item.id === option.value)?.label || option.textContent;
     }
-    frag.append(renderField(t('触发方式'), typeSelect));
+    frag.append(renderField(t('何时运行'), typeSelect));
     const typeHint =
       triggerTypeOptions().find((item) => item.id === triggerFieldValue('type', tform.type))?.hint || '';
     frag.append(el('p', 'de-trigger-note', typeHint));
@@ -398,6 +412,8 @@ export function createDraftEdit(ctx) {
     }
 
     for (const target of form.executors) {
+      // review 节点的执行者即 reviewerHarness，由下方「复核者」单一控件编辑，避免同一字段两个下拉。
+      if (form.reviewer.kind === 'review' && target.field === 'reviewerHarness') continue;
       const canAuto = target.kind === 'field';
       const options = modelOptions(
         draft,
@@ -452,6 +468,20 @@ export function createDraftEdit(ctx) {
       const options = [1, 2, 3, 4, 5].map((n) => [String(n), t('{n} 轮', { n })]);
       frag.append(
         renderField(t('轮数'), selectEl('rounds', options, valueOf('rounds', form.rounds), t('轮数'))),
+      );
+    }
+    if (form.maxRevisions !== null) {
+      const options = [0, 1, 2, 3].map((n) => [String(n), String(n)]);
+      frag.append(
+        renderField(
+          t('最多修订'),
+          selectEl(
+            'maxRevisions',
+            options,
+            valueOf('maxRevisions', String(form.maxRevisions)),
+            t('最多修订'),
+          ),
+        ),
       );
     }
     if (form.consensus !== null) {
@@ -591,6 +621,8 @@ export function createDraftEdit(ctx) {
     }
     box.parentElement?.classList.toggle('has-draft-inspector', true);
     if (nodeId !== lastNodeId) resetLocal(nodeId);
+    const inlineEditingId = ctx.getInlineEditingNodeId?.() || '';
+    const inlineConflict = !isReadonly(draft) && Boolean(nodeId) && inlineEditingId === nodeId;
     const sig = JSON.stringify([
       draft.id,
       draft.revision,
@@ -604,6 +636,7 @@ export function createDraftEdit(ctx) {
       deleteConfirm,
       riskPending ? Object.keys(riskPending.impact || {}) : null,
       isReadonly(draft),
+      inlineConflict,
       (state.harnesses || []).map((h) => h.id).join(','),
     ]);
     if (!force && sig === lastRenderSig) return;
@@ -613,7 +646,8 @@ export function createDraftEdit(ctx) {
     box.dataset.kind = node.kind || 'agent';
     box.dataset.dirty = Object.keys(dirty).length ? 'true' : 'false';
     box.dataset.readonly = isReadonly(draft) ? 'true' : 'false';
-    box.setAttribute('aria-label', t('节点编辑'));
+    box.dataset.inlineConflict = inlineConflict ? 'true' : 'false';
+    box.setAttribute('aria-label', inlineConflict ? t('节点详情') : t('节点编辑'));
     const frag = document.createDocumentFragment();
     const head = el('div', 'de-head');
     const titleWrap = el('div', 'de-title-wrap');
@@ -627,6 +661,7 @@ export function createDraftEdit(ctx) {
     head.append(titleWrap, close);
     frag.append(head);
     if (isReadonly(draft)) renderReadonly(draft, node, frag);
+    else if (inlineConflict) renderInlineConflict(draft, node, frag);
     else renderEditable(draft, node, frag);
     box.replaceChildren(frag);
   }
@@ -820,6 +855,10 @@ export function createDraftEdit(ctx) {
     const node = selectedNode(draft);
     if (action === 'de-close') {
       event.stopPropagation();
+      if (Object.keys(dirty).length) {
+        showUnsavedWarning();
+        return undefined;
+      }
       resetLocal('');
       ctx.clearSelectedNode?.();
       return;
@@ -831,6 +870,60 @@ export function createDraftEdit(ctx) {
     }
     if (!node) return;
     event.stopPropagation();
+    if (action === 'de-takeover') {
+      const transferred = ctx.onTakeOverRightEdit?.(node.id);
+      if (transferred && typeof transferred === 'object') {
+        if (
+          Object.prototype.hasOwnProperty.call(transferred, 'nodeTitle') &&
+          String(transferred.nodeTitle ?? '').trim() !== String(node.title || '')
+        ) {
+          dirty.title = String(transferred.nodeTitle ?? '');
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(transferred, 'nodeDesc') &&
+          String(transferred.nodeDesc ?? '').trim() !== String(node.description || '')
+        ) {
+          dirty.description = String(transferred.nodeDesc ?? '');
+        }
+        if (node.kind === 'panel' || node.kind === 'loop') {
+          const currentRounds = String(
+            node.kind === 'panel' ? node.params?.maxRounds || 2 : node.params?.maxIterations || 1,
+          );
+          if (
+            Object.prototype.hasOwnProperty.call(transferred, 'rounds') &&
+            String(transferred.rounds) !== currentRounds
+          ) {
+            dirty.rounds = String(transferred.rounds);
+          }
+        }
+        if (
+          node.kind === 'panel' &&
+          Object.prototype.hasOwnProperty.call(transferred, 'consensus') &&
+          String(transferred.consensus) !== String(node.params?.consensus?.strategy || 'all')
+        ) {
+          dirty.consensus = String(transferred.consensus);
+        }
+        if (
+          node.kind === 'review' &&
+          Object.prototype.hasOwnProperty.call(transferred, 'reviewerHarness') &&
+          String(transferred.reviewerHarness ?? '') !== String(node.params?.reviewerHarness || '')
+        ) {
+          dirty.reviewer = String(transferred.reviewerHarness ?? '');
+        }
+        if (
+          node.kind === 'review' &&
+          Object.prototype.hasOwnProperty.call(transferred, 'maxRevisions') &&
+          String(transferred.maxRevisions) !== String(Number(node.params?.maxRevisions ?? 1))
+        ) {
+          dirty.maxRevisions = String(transferred.maxRevisions);
+        }
+      }
+      render(true);
+      window.requestAnimationFrame(() => {
+        box?.querySelector('[data-field="title"]')?.focus?.();
+      });
+      return undefined;
+    }
     if (action === 'de-apply') return handleApply();
     if (action === 'de-cancel') {
       resetLocal(selectedId());
@@ -949,14 +1042,25 @@ export function createDraftEdit(ctx) {
     return Boolean(box && !box.hidden);
   }
 
+  function isDirtyForNode(nodeId) {
+    return Boolean(nodeId && selectedId() === nodeId && Object.keys(dirty).length > 0);
+  }
+
+  function showUnsavedWarning() {
+    notice = t('右栏有未保存的修改，请先应用或取消。');
+    render(true);
+  }
+
   return {
     bind,
     render,
     selectNode,
     syncDraft,
     clearNotice,
+    showUnsavedWarning,
     getDraft: getDraft,
     isDirty: () => Object.keys(dirty).length > 0,
+    isDirtyForNode,
     isInspectorOpen,
   };
 }

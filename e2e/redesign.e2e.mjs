@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function -- 端到端旅程按阶段线性展开，便于逐段核对断言与截图语义。 */
+﻿/* eslint-disable max-lines-per-function -- 端到端旅程按阶段线性展开，便于逐段核对断言与截图语义。 */
 /**
  * R3 极简外壳端到端验收：无 48px 图标栏、空会话无右栏/无大标题/无第二输入、
  * 输入区仅 Harness + 附件 + 发送、侧栏 footer（cwd/收件箱/更多）、顶部 + 菜单、
@@ -717,7 +717,9 @@ test('R4 侧栏与窄屏：常驻搜索/筛选/收件箱/390 抽屉/图标栏入
   assert.deepEqual(railInfo.bottom, ['使用指南', '切换主题', '设置']);
   await page.click('#nav-triggers');
   await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
-  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await page.waitForSelector('#trg-note:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#trg-form').isHidden(), true, '总览不显示技术表单');
+  assert.equal(await page.locator('#trg-new').count(), 0, '总览无「新建」大表单入口');
   assert.equal(await page.locator('#view-triggers').count(), 0, '旧独立触发器整页已移除');
   assert.equal(await page.locator('#nav-workflows').count(), 0, '流程独立导航已移除');
   assert.equal(await page.locator('#side-triggers').isVisible(), true, '自动化列表位于总览抽屉内');
@@ -788,7 +790,7 @@ test('R4 宽屏折叠侧栏后，右侧工作台模板库与自动化总览仍�
   assert.equal(await page.locator('#rail-more-btn').count(), 0, '自动化总览直接从图标栏进入');
   await page.click('#nav-triggers');
   await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
-  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await page.waitForSelector('#trg-note:not([hidden])', { timeout: 5_000 });
   await page.evaluate(() => document.getElementById('hide-sidebar')?.click());
   await page.waitForFunction(() =>
     document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),

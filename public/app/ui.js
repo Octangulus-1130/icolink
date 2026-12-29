@@ -74,7 +74,7 @@ export const ui = {
   doctorChecks: document.getElementById('doctor-checks'),
   doctorDone: document.getElementById('doctor-done'),
   // 工作流编辑器（A-404）：入口不随运行变化，永远可见。
-  // 目的地导航（会话 / 工作流 / 触发器）
+  // 目的地导航（会话 / 工作流 / 自动化）
   navSessions: document.getElementById('nav-sessions'),
   navTriggers: document.getElementById('nav-triggers'),
   automationDrawer: document.getElementById('automation-drawer'),
@@ -122,15 +122,6 @@ export const ui = {
   knowledgeMore: document.getElementById('knowledge-more'),
   knowledgeNote: document.getElementById('knowledge-note'),
   closeKnowledge: document.getElementById('close-knowledge'),
-  compareBtn: document.getElementById('compare-btn'),
-  compareDialog: document.getElementById('compare-dialog'),
-  compareSub: document.getElementById('compare-sub'),
-  compareTarget: document.getElementById('compare-target'),
-  compareRunBtn: document.getElementById('compare-run-btn'),
-  compareNote: document.getElementById('compare-note'),
-  compareBody: document.getElementById('compare-body'),
-  closeCompare: document.getElementById('close-compare'),
-  compareDone: document.getElementById('compare-done'),
   artifactsBtn: document.getElementById('artifacts-btn'),
   artifactsCount: document.getElementById('artifacts-count'),
   artifactsDialog: document.getElementById('artifacts-dialog'),
@@ -426,7 +417,6 @@ export const ui = {
   unsavedCancel: document.getElementById('unsaved-cancel'),
   settingsForm: document.getElementById('settings-form'),
   setLocale: document.getElementById('set-locale'),
-  setTheme: document.getElementById('set-theme'),
   setHistory: document.getElementById('set-history'),
   setRetention: document.getElementById('set-retention'),
   setArtifactDays: document.getElementById('set-artifact-days'),

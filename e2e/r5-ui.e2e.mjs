@@ -312,30 +312,48 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   assert.ok(drawerMeta.width >= 480 && drawerMeta.width <= 640, `抽屉宽度克制：${drawerMeta.width}`);
   assert.equal(drawerMeta.overlays, true, '使用现有 overlay 遮罩');
   const emptyText = (await page.locator('#trg-note').innerText()).trim();
-  assert.equal(emptyText, '还没有自动化，点「新建自动化」创建第一条。', '空态一行简洁');
-  assert.equal(await page.locator('#trg-form').isVisible(), true, '紧凑表单子面板可见');
+  assert.equal(
+    emptyText,
+    '还没有自动化。在对话里生成计划后，从「更多」选择「设为自动化」。',
+    '空态一行引导从计划更多创建',
+  );
+  assert.equal(await page.locator('#trg-form').isHidden(), true, '总览不显示技术表单');
+  assert.equal(await page.locator('#trg-new').count(), 0, '总览无「新建」大表单入口');
+  assert.equal(
+    (await page.locator('#automation-drawer').innerText()).includes('触发器'),
+    false,
+    '总览不出现触发器字样',
+  );
 
-  // 新建自动化（抽屉内紧凑表单，不跳页/不弹模态）
-  await page.click('#trg-new');
-  await page.waitForFunction(() => document.getElementById('trg-form-title')?.textContent === '新建自动化');
-  await page.fill('#trg-name', 'R5 每五分钟巡检');
-  await page.selectOption('#trg-type', 'schedule');
-  assert.equal(await page.locator('#trg-workflow option').count(), 1);
-  await page.fill('#trg-every', '300');
-  await page.fill('#trg-params', 'target=release');
-  await page.check('#trg-enabled');
-  await page.click('#trg-save');
-  await page.waitForSelector('#trg-list .trg-item', { timeout: 5_000 });
-  assert.equal(await page.locator('#trg-count').innerText(), '1');
-  const created = core.triggers.list()[0];
-  assert.ok(created, '抽屉内创建触发器中转后端成功');
+  // 创建一条自动化（后台能力不变）；重开总览后按人话列表管理
+  const workflow = core.workflows.list()[0];
+  const createRes = core.triggers.create(
+    {
+      name: 'R5 每五分钟巡检',
+      workflowId: workflow.id,
+      type: 'schedule',
+      enabled: true,
+      schedule: { everySec: 300 },
+      params: { target: 'release' },
+      limits: { minIntervalSec: 60, maxRunsPerHour: 6 },
+    },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  if (!createRes.ok) throw new Error(createRes.error);
+  const created = core.triggers.get(createRes.trigger.id);
+  assert.ok(created, '创建自动化成功');
   assert.equal(created.name, 'R5 每五分钟巡检');
   assert.equal(created.schedule.everySec, 300);
   assert.equal(core.triggers.get(created.id).params.target, 'release');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  await page.click('#nav-triggers');
+  await page.waitForSelector(`#trg-list .trg-item[data-id="${created.id}"]`, { timeout: 5_000 });
+  assert.equal(await page.locator('#trg-count').innerText(), '1');
   assert.equal(await page.locator('#trg-note').isHidden(), true, '有数据后空态隐藏');
-  const row = page.locator('#trg-list .trg-row').first();
-  assert.equal(await row.locator('.trg-act').count(), 4, '每行紧凑操作：运行/开关/测试/删除');
-  for (const action of ['fire', 'toggle', 'test', 'delete']) {
+  const row = page.locator(`#trg-list .trg-item[data-id="${created.id}"]`).locator('xpath=..');
+  assert.equal(await row.locator('.trg-act').count(), 3, '每行紧凑操作：运行/开关/删除');
+  for (const action of ['fire', 'toggle', 'delete']) {
     const button = row.locator(`[data-action="${action}"]`);
     assert.equal(
       await button.getAttribute('aria-label'),
@@ -343,15 +361,6 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
       `${action} 有可访问名`,
     );
   }
-
-  // 行内测试（不启动）
-  const beforeTest = started.length;
-  await row.locator('[data-action="test"]').click();
-  await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 5_000 });
-  assert.equal(started.length, beforeTest, '测试不启动运行');
-  assert.match(await page.locator('#trg-test-body').innerText(), /权限与模板/);
-  await page.click('#trg-test-close');
-  await page.waitForFunction(() => document.getElementById('trg-test-panel')?.hidden === true);
 
   // 行内暂停/启用
   await row.locator('[data-action="toggle"]').click();
@@ -372,39 +381,6 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
     { timeout: 5_000 },
   );
   assert.equal(core.triggers.get(created.id).enabled, true, '启用后持久化 enabled=true');
-
-  // 脏表单 + 行内切换：当前正在编辑的触发器被行内暂停时，表单勾选同步服务端值；
-  // 随后保存不会把暂停状态悄悄改回启用。
-  await page.fill('#trg-name', 'R5 每五分钟巡检（草稿）');
-  await page.waitForSelector('#trg-form-hint:not([hidden])');
-  await page
-    .locator(`#trg-list .trg-item[data-id="${created.id}"]`)
-    .locator('xpath=..')
-    .locator('[data-action="toggle"]')
-    .click();
-  await page.waitForFunction(
-    (id) => !document.querySelector(`#trg-list .trg-item[data-id="${id}"]`)?.classList.contains('is-on'),
-    created.id,
-    { timeout: 5_000 },
-  );
-  assert.equal(await page.locator('#trg-enabled').isChecked(), false, '行内暂停同步表单启用勾选');
-  await page.click('#trg-save');
-  await page.waitForFunction(() => document.getElementById('trg-form-hint')?.hidden === true, null, {
-    timeout: 5_000,
-  });
-  assert.equal(core.triggers.get(created.id).name, 'R5 每五分钟巡检（草稿）');
-  assert.equal(core.triggers.get(created.id).enabled, false, '保存不会把行内暂停改回启用');
-  await page
-    .locator(`#trg-list .trg-item[data-id="${created.id}"]`)
-    .locator('xpath=..')
-    .locator('[data-action="toggle"]')
-    .click();
-  await page.waitForFunction(
-    (id) => document.querySelector(`#trg-list .trg-item[data-id="${id}"]`)?.classList.contains('is-on'),
-    created.id,
-    { timeout: 5_000 },
-  );
-  assert.equal(await page.locator('#trg-enabled').isChecked(), true);
 
   // 行内立即运行
   const beforeFire = started.length;
@@ -970,21 +946,10 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
     'true',
     'rail 入口 aria-expanded 同步打开状态',
   );
-  // 抽屉打开时触发的未保存确认框（模态）必须保留自己的 Tab 导航，不能被抽屉抢走。
-  await page.fill('#trg-name', '临时草稿');
-  await page.waitForSelector('#trg-form-hint:not([hidden])');
+  // 关闭后焦点回到图标栏入口
   await page.click('#automation-close');
-  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
-  for (let index = 0; index < 8; index += 1) {
-    await page.keyboard.press('Tab');
-    assert.equal(
-      await page.evaluate(() => Boolean(document.activeElement?.closest('#unsaved-dialog'))),
-      true,
-      '模态确认框打开时 Tab 留在确认框内',
-    );
-  }
-  await page.click('#unsaved-discard');
   await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'nav-triggers');
   await page.evaluate(() => document.getElementById('nav-triggers')?.click());
   await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
   await page.evaluate(() => document.getElementById('knowledge-btn')?.click());
@@ -1085,12 +1050,7 @@ test('R5 截图矩阵：自动化总览/知识库/工作目录/运行态（亮�
       await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
       await page.waitForSelector('#trg-list .trg-item', { timeout: 5_000 });
       await shoot(page, `${scheme}-r5-automation-list-${width}`);
-      await page.click('#trg-new');
-      await page.waitForFunction(
-        () => document.getElementById('trg-form-title')?.textContent === '新建自动化',
-      );
-      await shoot(page, `${scheme}-r5-automation-new-${width}`);
-      // 空态（同一页拦截空列表后重新打开）
+      // 空态
       let emptyTriggers = true;
       await page.route('**/api/triggers', async (route) => {
         if (route.request().method() !== 'GET') return route.continue();

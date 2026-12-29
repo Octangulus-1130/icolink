@@ -776,7 +776,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     '状态区应把定义、调度与执行历史分开',
   );
   assert.equal(await page.locator('#trg-status .trg-status-block').count(), 3);
-  assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /仅手动/);
+  assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /手动/);
   await page.click('#trg-test');
   await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 5_000 });
 
@@ -915,34 +915,30 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#trg-test-close');
   await page.waitForFunction(() => document.getElementById('trg-test-panel')?.hidden === true);
 
-  // 新建自动化（R5）：在当前抽屉内用紧凑表单子面板创建，不跳页、不弹模态。
-  await page.click('#trg-new');
-  await page.waitForFunction(
-    () => document.getElementById('trg-form-title')?.textContent === '新建自动化',
-    null,
-    { timeout: 5_000 },
+  // G1：自动化总览不再有新建大表单；创建走计划的「设为自动化」。
+  assert.equal(await page.locator('#trg-new').count(), 0, '总览无新建大表单入口');
+  assert.equal(await page.locator('#view-triggers').count(), 0, '旧独立自动化整页已移除');
+  const wizRes = core.triggers.create(
+    {
+      name: 'E2E 向导',
+      workflowId: workflow.id,
+      type: 'schedule',
+      schedule: { everySec: 600 },
+      params: { target: 'docs' },
+      limits: { minIntervalSec: 60, maxRunsPerHour: 6 },
+    },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
   );
-  assert.equal(await page.locator('#view-triggers').count(), 0, '旧独立触发器整页已移除');
-  await page.fill('#trg-name', 'E2E 向导');
-  await page.selectOption('#trg-workflow', workflow.id);
-  await page.selectOption('#trg-type', 'schedule');
-  await page.fill('#trg-every', '600');
-  await page.fill('#trg-params', 'target=docs');
-  await page.click('#trg-save');
-  await page.waitForFunction(
-    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已保存')),
-    null,
-    { timeout: 5_000 },
-  );
-  await page.waitForSelector('#trg-list .trg-item.is-current', { timeout: 5_000 });
-  await page.click('#trg-test');
-  await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 10_000 });
-  assert.match(await page.locator('#trg-test-body').innerText(), /权限与模板/);
-  await page.click('#trg-test-close');
+  assert.equal(wizRes.ok, true, wizRes.error);
+  await page.click('#nav-sessions');
+  await clickRail(page, '#nav-triggers');
+  await page.waitForSelector(`#trg-list .trg-item[data-id="${wizRes.trigger.id}"]`, { timeout: 5_000 });
+  assert.equal(await page.locator('#trg-form').isHidden(), true, '重开总览默认只显示列表，不展示技术表单');
   const wizCreated = core.triggers.list().find((item) => item.name === 'E2E 向导');
-  assert.ok(wizCreated, '抽屉内保存后应该有一条触发器');
+  assert.ok(wizCreated, '保存后应该有一条自动化');
   assert.equal(wizCreated.schedule.everySec, 600);
   assert.equal(wizCreated.workflowId, workflow.id);
+  await page.click(`#trg-list .trg-item[data-id="${wizCreated.id}"]`);
   // 状态面板先回答「在不在监听」，而不是只写「已启用」。
   await page.waitForFunction(
     () => document.querySelector('.trg-health')?.textContent.includes('正在监听'),
@@ -1307,7 +1303,12 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
     segmentLabels.join(' | '),
   );
   assert.match(await page.locator('#ro-progress-note').innerText(), /共 3 个任务/);
-  assert.match(await page.locator('#ro-human').innerText(), /其中 1 个任务需要人工处理/);
+  assert.match(await page.locator('#ro-human').innerText(), /1 个步骤没有顺利完成.*需要你决定怎么继续/);
+  assert.equal(
+    await page.locator('#ro-human .ro-human-btn').isVisible(),
+    true,
+    '需要人工处理必须给出可操作入口',
+  );
   assert.match(await page.locator('#ro-problem-kind').innerText(), /执行失败/);
 
   // 任务明细折叠在运行概况里；不再另设与之重复的「查看任务」按钮。
@@ -1330,7 +1331,7 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   );
   // 任务行状态固定在右侧，不再混在 meta 文本里。
   assert.equal(await page.locator('.run-task .rt-aside').count(), 3);
-  assert.match(await page.locator('.run-task.is-needs-human .rt-state').innerText(), /待人工/);
+  assert.match(await page.locator('.run-task.is-needs-human .rt-state').innerText(), /需要你决定/);
   // 点有输出卡片的一行：跳到对话里的对应卡片，而不必先切页签。
   await page.click('.run-task[data-step-id="s1"]');
   await page.waitForTimeout(150);
@@ -1527,7 +1528,8 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
 
   // UI-07 窄屏：两栏改为上下堆叠，状态/配置落到下方，页面不横向溢出。
   await clickRail(page, '#nav-triggers');
-  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
+  await page.waitForSelector('#side-triggers', { timeout: 5_000 });
   await page.setViewportSize({ width: 760, height: 900 });
   // 侧栏收起有 220ms 过渡：等它走完再量，否则会量到动画中的位置。
   await page.waitForTimeout(320);
@@ -1537,13 +1539,8 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
   );
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 1, `窄屏不应横向溢出，实际多出 ${overflow}px`);
-  const formBox = await page.locator('#trg-form').boundingBox();
-  const statusBox = await page.locator('#trg-status').boundingBox();
-  assert.ok(statusBox.y >= formBox.y + 120, '状态面板应落在表单下方');
-  assert.ok(
-    Math.abs(statusBox.width - formBox.width) <= 2 && statusBox.width >= 400,
-    `状态面板应占满可用宽度：${JSON.stringify({ status: statusBox.width, form: formBox.width })}`,
-  );
+  const overviewBox = await page.locator('#side-triggers').boundingBox();
+  assert.ok(overviewBox.width >= 400 && overviewBox.width <= 760, '窄屏总览内容占满可用宽度');
 
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.evaluate(() => document.getElementById('nav-sessions')?.click());
@@ -1568,22 +1565,28 @@ test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导�
     await page.click('#show-sidebar');
     await page.waitForTimeout(260);
   }
-  // VIS-07 主题矩阵：显式深色 / 浅色都要落到 <html data-theme>。
-  await clickRail(page, '#open-settings');
-  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-  await page.selectOption('#set-theme', 'dark');
-  // 主题预览会改 CSS 变量；用 DOM 点击避开 Playwright 的稳定性重试。
-  await page.evaluate(() => document.querySelector('#save-settings')?.click());
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, {
-    timeout: 5_000,
-  });
-  await page.selectOption('#set-theme', 'light');
-  await page.evaluate(() => document.querySelector('#save-settings')?.click());
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, {
-    timeout: 5_000,
-  });
+  // VIS-07 主题矩阵：左侧栏唯一主题按钮在亮/暗之间切换并持久化。
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+  assert.equal(await page.locator('#set-theme').count(), 0, '设置里不再重复主题控件');
+  await page.click('#rail-theme');
+  await page.waitForFunction(
+    () => ['light', 'dark'].includes(document.documentElement.dataset.theme || ''),
+    null,
+    { timeout: 5_000 },
+  );
+  const firstTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  await page.click('#rail-theme');
+  await page.waitForFunction((prior) => document.documentElement.dataset.theme !== prior, firstTheme, {
+    timeout: 5_000,
+  });
+  const secondTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  assert.notEqual(firstTheme, secondTheme);
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('icolink.theme')),
+    secondTheme,
+    '主题状态持久化',
+  );
 
   // UI-07 全语言：切到英文后，新加的三块界面不应残留中文。
   await clickRail(page, '#open-settings');
@@ -3294,7 +3297,7 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   );
   assert.equal(await plain.locator('.field-group.is-risky .risk-badge').innerText(), '高风险选项');
   assert.equal(await plain.locator('#set-allow-full-access').isVisible(), true, '完全访问归到权限类');
-  await plain.fill('#set-search', '主题');
+  await plain.fill('#set-search', '语言');
   assert.equal(await plain.locator('#set-locale').isVisible(), true, '命中的常用组应保留');
   assert.equal(
     await plain.locator('#settings-form .field-group').nth(1).isVisible(),
@@ -3391,7 +3394,7 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   await desk.keyboard.press('Escape');
   await desk.waitForFunction(() => document.querySelector('#workspace-pop')?.hidden === true);
   await clickRail(desk, '#nav-triggers');
-  await desk.waitForSelector('#trg-form', { timeout: 5_000 });
+  await desk.waitForSelector('#side-triggers', { timeout: 5_000 });
   const overlap = await desk.evaluate(() => {
     const controls = document.getElementById('win-controls').getBoundingClientRect();
     const close = document.getElementById('automation-close').getBoundingClientRect();
@@ -3983,10 +3986,10 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
   );
   await scan('工作流（节点检查器）');
 
-  // 5) 触发器视图
+  // 5) 自动化总览
   await clickRail(page, '#nav-triggers');
-  await page.waitForSelector('#trg-form', { timeout: 5_000 });
-  await scan('触发器');
+  await page.waitForSelector('#side-triggers', { timeout: 5_000 });
+  await scan('自动化总览');
 
   // 6) 图标去重：几个关键按钮不再共用同一个图标符号
   const iconRefs = await page.evaluate(() => {
@@ -4475,6 +4478,9 @@ test('UI 冒烟：可靠性——触发器保存遇到在途刷新不被旧列�
   while (!heldSnapshot && Date.now() < deadline) await page.waitForTimeout(30);
   assert.equal(heldSnapshot, true, '应有一轮刷新被按住在途');
   const getsAtHold = getCount;
+  // 总览默认只显示列表，点击该条自动化展开编辑区
+  await page.click(`#trg-list .trg-item[data-id="${created.trigger.id}"]`);
+  await page.waitForSelector('#trg-form:not([hidden])', { timeout: 5_000 });
 
   await page.fill('#trg-name', '改名后的触发器');
   await page.click('#trg-save');
@@ -10179,7 +10185,7 @@ test('UI 冒烟：布局回归——窄屏触发器/工作流侧栏入口与设�
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await narrow.evaluate(() => document.querySelector('#nav-triggers')?.click());
   await narrow.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
-  await narrow.waitForSelector('#trg-form', { timeout: 5_000 });
+  await narrow.waitForSelector('#side-triggers', { timeout: 5_000 });
   await wait(280);
   const trigMenu = await narrow.evaluate(() => {
     const drawer = document.getElementById('automation-drawer').getBoundingClientRect();
@@ -10646,15 +10652,15 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
 
   // 触发器页：第 6 步框住页头动作，卡片换到它下方。
   await clickRail(page, '#nav-triggers');
-  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await page.waitForSelector('#side-triggers', { timeout: 5_000 });
   await wait(260);
   await openTour();
   for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
   await wait(80);
-  state = await tourSnapshot(page, '.automation-toolbar');
+  state = await tourSnapshot(page, '#automation-drawer #side-triggers');
   assert.equal(state.step, 6);
-  assert.equal(state.hasSpot, true, '自动化总览抽屉应框住抽屉工具条');
-  assert.equal(state.place, 'bottom');
+  assert.equal(state.hasSpot, true, '自动化总览抽屉应框住抽屉内容区');
+  assert.equal(state.place, 'left', '右侧抽屉旁卡片换到左侧，避免遮挡内容');
   assertTourInside(state, '第 6 步（触发器页）');
   assertTourFramed(state, '第 6 步（触发器页）');
   assertTourApart(state, '第 6 步（触发器页）');
@@ -12133,51 +12139,12 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.click('#history-list .history[data-run-id="run_audit241"]');
   await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
 
-  // P1-02 + P2-04 + P2-23：单轮话题面板可见且默认收起，可加带行范围的文件引用与带筛选的知识引用
-  await page.waitForSelector('#thread-context:not([hidden])', { timeout: 10_000 });
-  const contextInit = await page.evaluate(() => {
+  // G1：话题上下文技术面板默认隐藏，不在主流程暴露；多轮注入能力仍由后端保留。
+  const contextHidden = await page.evaluate(() => {
     const box = document.getElementById('thread-context');
-    const details = box.querySelector('details');
-    const label = box.querySelector('.thread-context-pins label');
-    const input = box.querySelector('.thread-pins-input');
-    return {
-      open: details?.open,
-      summary: box.querySelector('summary')?.innerText || '',
-      labelFor: label?.htmlFor || '',
-      inputId: input?.id || '',
-      fileAria: box.querySelector('.thread-ref-file-input')?.getAttribute('aria-label') || '',
-    };
+    return { hidden: box?.hidden === true, empty: (box?.childElementCount || 0) === 0 };
   });
-  assert.equal(contextInit.open, false, '单轮面板默认应收起');
-  assert.match(contextInit.summary, /将注入 1\/1 轮/);
-  assert.ok(
-    contextInit.labelFor && contextInit.labelFor === contextInit.inputId,
-    '固定约束 label 应与 textarea 关联',
-  );
-  assert.ok(contextInit.fileAria, '文件引用输入应有 aria-label');
-  await page.click('#thread-context summary');
-  await page.fill('#thread-context .thread-ref-file-input', 'docs/notes.md');
-  await page.fill('#thread-context .thread-ref-file-from', '2');
-  await page.fill('#thread-context .thread-ref-file-to', '4');
-  await page.click('#thread-context .thread-ref-add button.btn-quiet');
-  await page.waitForFunction(
-    () => document.querySelectorAll('#thread-context .thread-ref-item').length === 1,
-    null,
-    { timeout: 5000 },
-  );
-  assert.equal(contextBodies.at(-1).refs.at(-1).from, 2);
-  assert.equal(contextBodies.at(-1).refs.at(-1).to, 4);
-  await page.selectOption('#thread-context .thread-ref-knowledge-verification', 'verified');
-  await page.fill('#thread-context .thread-ref-knowledge-input', '构建命令');
-  await page.locator('#thread-context .thread-ref-add button', { hasText: '添加知识引用' }).click();
-  await page.waitForFunction(
-    () => document.querySelectorAll('#thread-context .thread-ref-item').length === 2,
-    null,
-    { timeout: 5000 },
-  );
-  const lastKnowledge = contextBodies.at(-1).refs.at(-1);
-  assert.equal(lastKnowledge.kind, 'knowledge');
-  assert.equal(lastKnowledge.verification, 'verified');
+  assert.deepEqual(contextHidden, { hidden: true, empty: true }, '话题上下文面板不再出现在主流程');
 
   // P2-05：汇总步骤提供全文/原始输出入口
   await page.waitForSelector('#synthesis:not([hidden])', { timeout: 10_000 });
@@ -12214,31 +12181,11 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   assert.equal(eventsPersistPosts, 1);
   assert.match(await page.locator('#ro-events-persist').innerText(), /已开启（本运行）.*已落盘/);
 
-  // P2-18 + P2-13：对比负耗时/负费用格式正常，质量列中文化
+  // G1：技术对比对话框与入口已从主界面移除；后端 run-compare 能力与测试保留。
   await page.click('#run-more-btn');
-  await page.waitForSelector('#compare-btn:not([hidden])', { timeout: 5000 });
-  await page.click('#compare-btn');
-  await page.waitForSelector('#compare-dialog[open]', { timeout: 5000 });
-  await page.waitForFunction(
-    () => document.querySelectorAll('#compare-body .compare-table tbody tr').length >= 6,
-    null,
-    { timeout: 5000 },
-  );
-  const compareRows = await page.evaluate(() =>
-    [...document.querySelectorAll('#compare-body .compare-table tbody tr')].map((tr) =>
-      [...tr.children].map((td) => td.textContent || ''),
-    ),
-  );
-  const durationRow = compareRows.find((row) => row[0].includes('耗时'));
-  const costRow = compareRows.find((row) => row[0].includes('费用'));
-  const qualityRow = compareRows.find((row) => row[0].includes('质量'));
-  assert.ok(durationRow && durationRow[3].startsWith('-'), `负耗时差异应带负号：${durationRow?.[3]}`);
-  assert.notEqual(durationRow[3], '未知');
-  assert.match(costRow[3], /^-\$\d/);
-  assert.match(qualityRow.join('|'), /正常/);
-  assert.match(qualityRow.join('|'), /有问题/);
-  await page.click('#compare-done');
-  await page.waitForFunction(() => !document.querySelector('#compare-dialog')?.open);
+  assert.equal(await page.locator('#compare-btn').count(), 0, '对比运行入口不再出现在主界面');
+  assert.equal(await page.locator('#compare-dialog').count(), 0, '对比两次运行技术对话框已移除');
+  await page.keyboard.press('Escape');
 
   // P1-03 + P2-01：知识库筛选参数与人工核验动作
   await clickRail(page, '#knowledge-btn');

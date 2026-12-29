@@ -1,10 +1,10 @@
-/* eslint-disable max-lines -- 触发器列表/表单/状态渲染按类型分支，集中一处便于对照旧入口。 */
-/* icolink · 触发器的列表与状态渲染
+/* eslint-disable max-lines -- 自动化列表/表单/状态渲染按类型分支，集中一处便于对照旧入口。 */
+/* icolink · 自动化的列表与状态渲染
    侧栏列表、工作流下拉框、口令状态、表单回填/新建、动作按钮可用性，
    以及主区状态面板（健康、文件监听、Webhook 接入信息）。
 
    状态仍由视图实例持有（dom/state 都是传入的引用）；这里只渲染，
-   切换触发器时通过 actions.select 回到控制器。
+   切换自动化时通过 actions.select 回到控制器。
 
    迁移说明：函数体从 triggers.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
@@ -115,13 +115,22 @@ function nextText(trigger, health) {
   return t('下次 · 约 {span}后', { span });
 }
 
+function applyEditorVisibility(ctx) {
+  const { dom, state } = ctx;
+  const show = state.editorOpen === true;
+  if (dom.formTitle) dom.formTitle.hidden = !show;
+  if (dom.form) dom.form.hidden = !show;
+  if (dom.status) dom.status.hidden = !show;
+}
+
 // eslint-disable-next-line complexity -- 列表行摘要与紧凑操作逐项组装，线性分支集中一处。
 function renderList(ctx) {
   const { dom, state } = ctx;
   if (!dom.list) return;
+  applyEditorVisibility(ctx);
   if (dom.count) dom.count.textContent = String(state.triggers.length);
   if (dom.formTitle) {
-    dom.formTitle.textContent = state.current ? t('编辑触发器') : t('新建自动化');
+    dom.formTitle.textContent = state.current ? t('编辑自动化') : t('新建自动化');
   }
   const signature = listSignature(state);
   if (signature === listSig) return;
@@ -134,7 +143,7 @@ function renderList(ctx) {
   if (!state.triggers.length) {
     if (dom.note) {
       dom.note.hidden = false;
-      dom.note.textContent = t('还没有自动化，点「新建自动化」创建第一条。');
+      dom.note.textContent = t('还没有自动化。在对话里生成计划后，从「更多」选择「设为自动化」。');
     }
     return;
   }
@@ -193,7 +202,6 @@ function renderList(ctx) {
     if (enabled && health.next) parts.push(nextText(trigger, health));
     else if (rowModel?.nextRunAt) parts.push(t('下次 · {time}', { time: formatTime(rowModel.nextRunAt) }));
     if (rowModel?.lastRunAt) parts.push(t('上次 · {time}', { time: formatTime(rowModel.lastRunAt) }));
-    if (rowModel?.versionText) parts.push(rowModel.versionText);
     meta.textContent = parts.join(' · ');
     text.append(head, meta);
     if (rowModel?.needsReauthorization) {
@@ -244,7 +252,6 @@ function renderList(ctx) {
     actions.append(
       makeAction('fire', 'i-play', '立即运行：{name}'),
       makeAction('toggle', '', enabled ? '暂停：{name}' : '启用：{name}', 'trg-switch'),
-      makeAction('test', 'i-check', '测试：{name}'),
       makeAction('delete', 'i-trash', '删除：{name}', 'is-danger'),
     );
     li.append(actions);
@@ -456,7 +463,7 @@ function applyFormValues(ctx, values, { workflowId = '', newForm = true } = {}) 
   renderClampNote(ctx, '');
 }
 
-/** 把一条触发器摘要填进主表单：select 与「放弃改动」共用同一条路径。 */
+/** 把一条自动化摘要填进主表单：select 与「放弃改动」共用同一条路径。 */
 function fillForm(ctx, trigger) {
   const { dom, state } = ctx;
   if (dom.testPanel) dom.testPanel.hidden = true;
@@ -549,6 +556,7 @@ function fillDraftForm(ctx, draft) {
 
 function newDraft(ctx) {
   const { dom, state } = ctx;
+  state.editorOpen = false;
   if (dom.testPanel) dom.testPanel.hidden = true;
   state.current = null;
   state.source = 'template';
@@ -603,7 +611,7 @@ function renderHealth(trigger) {
     disabled: {
       tone: 'off',
       title: t('已停用'),
-      detail: t('自动触发不会跑；点「立即触发」仍可人工跑一次，但不会重新启用。'),
+      detail: t('自动触发不会跑；点「立即运行」仍可人工跑一次，但不会重新启用。'),
     },
     'not-armed': {
       tone: 'warn',
@@ -792,7 +800,7 @@ function renderDefinitionBlock(trigger, health) {
   const { section, dl } = statusBlock('定义状态', 'definition');
   const row = automationRowModel(trigger) || {};
   statusRow(dl, t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
-  statusRow(dl, t('触发方式'), row.typeLabel || trigger.type || '');
+  statusRow(dl, t('何时运行'), row.typeLabel || trigger.type || '');
   statusRow(dl, t('模板'), trigger.workflowName || trigger.workflowId);
   if (row.versionText) statusRow(dl, t('模板版本'), row.versionText);
   if (row.needsReauthorization) statusRow(dl, t('授权'), reauthorizationNotice({ ...trigger, ...row }));
@@ -963,7 +971,9 @@ export function createTriggersView(ctx) {
     if (!item) return;
     const id = item.dataset.id || '';
     if (!id) return;
-    Promise.resolve(ctx.actions.select(id)).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
+    Promise.resolve(ctx.actions.select(id, { revealEditor: true })).catch((error) =>
+      ctx.notify(ctx.errorText(error), 'error'),
+    );
   });
   return {
     updateBadge: () => updateBadge(ctx),
@@ -981,6 +991,10 @@ export function createTriggersView(ctx) {
     renderDraftButton: () => renderDraftButton(ctx),
     closeHistory: () => {
       if (ctx.dom.history) ctx.dom.history.hidden = true;
+    },
+    hideEditor: () => {
+      ctx.state.editorOpen = false;
+      applyEditorVisibility(ctx);
     },
   };
 }

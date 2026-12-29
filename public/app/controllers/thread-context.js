@@ -54,15 +54,13 @@ function sync(run) {
   forkDraft = '';
   panelOpen = false;
   saving = false;
-  if (ui.threadContext) ui.threadContext.removeAttribute('aria-busy');
-  if (!run?.id || !ui.threadContext) {
-    if (ui.threadContext) {
-      ui.threadContext.hidden = true;
-      ui.threadContext.replaceChildren();
-    }
-    return;
+  if (ui.threadContext) {
+    ui.threadContext.removeAttribute('aria-busy');
+    ui.threadContext.hidden = true;
+    ui.threadContext.replaceChildren();
   }
-  reload(run.id);
+  // G1：话题上下文技术面板从主流程隐藏；多轮历史注入仍由后端自动完成，这里不再主动拉取/渲染。
+  void run;
 }
 
 function setBusy(busy) {

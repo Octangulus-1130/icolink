@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 运行视图渲染集中一处，新增待人工处理入口后略超 800 行。 */
 /* icolink · 运行视图（P-310 / A-406 / O-208）
    标题与预算、运行概况（含可折叠任务明细）、历史轮询、恢复条、质量面板。
    这一层把运行快照画成人能读的东西，不负责建立连接或取消运行。
@@ -452,7 +453,7 @@ function renderOverviewProgress(counts) {
   }
 }
 
-function renderOverviewNotes(counts) {
+function renderOverviewNotes(counts, list) {
   if (ui.roProgressNote) {
     ui.roProgressNote.hidden = !counts.total;
     ui.roProgressNote.textContent = counts.total
@@ -461,9 +462,27 @@ function renderOverviewNotes(counts) {
   }
   if (ui.roHuman) {
     ui.roHuman.hidden = !counts.waiting;
-    ui.roHuman.textContent = counts.waiting
-      ? t('其中 {n} 个任务需要人工处理，不会自动重试。', { n: counts.waiting })
-      : '';
+    ui.roHuman.replaceChildren();
+    if (counts.waiting) {
+      ui.roHuman.append(
+        document.createTextNode(t('有 {n} 个步骤没有顺利完成，需要你决定怎么继续。', { n: counts.waiting })),
+      );
+      const first = (Array.isArray(list) ? list : []).find((row) => row?.needsHuman === true);
+      if (!first) return;
+      const handle = document.createElement('button');
+      handle.type = 'button';
+      handle.className = 'btn btn-primary btn-sm ro-human-btn';
+      handle.dataset.action = 'needs-human-overview';
+      handle.textContent = t('去处理');
+      handle.addEventListener('click', () => {
+        window.dispatchEvent(
+          new CustomEvent('icolink:open-node', {
+            detail: { runId: state.currentRunId || state.run?.id || '', nodeId: first.id },
+          }),
+        );
+      });
+      ui.roHuman.append(handle);
+    }
   }
 }
 
@@ -520,7 +539,7 @@ function renderRunOverview(run, rows) {
   renderOverviewState(run);
   renderOverviewCounts(counts);
   renderOverviewProgress(counts);
-  renderOverviewNotes(counts);
+  renderOverviewNotes(counts, list);
   renderOverviewProblem(run, list);
 
   const canTasks = list.length > 0;
@@ -554,24 +573,33 @@ function restoreTaskFocus(stepId) {
   const target = [...(ui.runTasks?.querySelectorAll('.run-task[data-step-id]') || [])].find(
     (item) => item.dataset.stepId === stepId,
   );
-  if (target) target.focus({ preventScroll: true });
+  const focusable = target?.querySelector?.('.rt-main-btn') || target;
+  if (focusable) focusable.focus({ preventScroll: true });
 }
 
 /** 构建全部任务行（R2-16 抽出：渲染入口只负责比对指纹与恢复焦点）。 */
+// eslint-disable-next-line complexity -- 任务行按普通/需要人工/静态分支组装，集中一处。
 function buildTaskList(tasks) {
   const taskFrag = document.createDocumentFragment();
   for (const row of tasks) {
     // 只有能定位到 Agent 输出卡片的才做成按钮。条件/文件/汇合这类没有独立
     // Step 的节点用普通展示行——按钮点了没反应，比不可点更让人困惑。
     const interactive = Boolean(row.stepId);
-    const item = document.createElement(interactive ? 'button' : 'div');
+    const needsHuman = row.needsHuman === true;
+    const item = document.createElement(needsHuman ? 'div' : interactive ? 'button' : 'div');
     if (interactive) {
       item.type = 'button';
       item.dataset.stepId = row.stepId;
+    } else if (needsHuman && row.stepId) {
+      item.dataset.stepId = row.stepId;
     }
-    item.className = interactive ? 'run-task' : 'run-task is-static';
+    item.className = needsHuman
+      ? 'run-task is-group is-needs-human'
+      : interactive
+        ? 'run-task'
+        : 'run-task is-static';
     item.dataset.state = row.state;
-    if (row.needsHuman) item.classList.add('is-needs-human');
+    if (needsHuman) item.classList.add('is-needs-human');
     const dot = document.createElement('span');
     dot.className = 'rt-dot';
     const main = document.createElement('span');
@@ -598,7 +626,7 @@ function buildTaskList(tasks) {
     aside.className = 'rt-aside';
     const stateLabel = document.createElement('span');
     stateLabel.className = 'rt-state';
-    stateLabel.textContent = row.needsHuman ? t('待人工') : stepText(row.state);
+    stateLabel.textContent = row.needsHuman ? t('需要你决定') : stepText(row.state);
     if (row.needsHuman) stateLabel.classList.add('is-human');
     aside.append(stateLabel);
     if (row.durationMs) {
@@ -615,15 +643,48 @@ function buildTaskList(tasks) {
       if (row.error) error.title = row.error;
       main.append(error);
     }
-    item.append(dot, main, aside);
-    if (interactive) {
-      item.addEventListener('click', () => {
-        const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
-        target?.scrollIntoView({ block: 'center' });
+    const openNode = () => {
+      window.dispatchEvent(
+        new CustomEvent('icolink:open-node', {
+          detail: { runId: state.currentRunId || state.run?.id || '', nodeId: row.id },
+        }),
+      );
+    };
+    if (needsHuman) {
+      const mainBtn = document.createElement(row.stepId ? 'button' : 'div');
+      if (row.stepId) {
+        mainBtn.type = 'button';
+        mainBtn.dataset.stepId = row.stepId;
+        mainBtn.addEventListener('click', () => {
+          const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
+          target?.scrollIntoView({ block: 'center' });
+        });
+      }
+      mainBtn.className = 'rt-main-btn';
+      mainBtn.append(dot, main, aside);
+      const handle = document.createElement('button');
+      handle.type = 'button';
+      handle.className = 'btn btn-quiet btn-sm rt-human-btn';
+      handle.dataset.action = 'needs-human-open';
+      handle.dataset.nodeId = row.id;
+      handle.textContent = t('去处理');
+      handle.setAttribute('aria-label', t('去处理：{title}', { title: row.title }));
+      handle.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openNode();
       });
+      item.append(mainBtn, handle);
     } else {
-      // 没有输出卡片：说明它是什么，而不是留一个点了没反应的按钮。
-      item.title = t('这一步没有独立的输出卡片：依赖、状态与产物见本行');
+      item.append(dot, main, aside);
+      if (interactive) {
+        item.addEventListener('click', () => {
+          const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
+          target?.scrollIntoView({ block: 'center' });
+        });
+      } else {
+        // 没有输出卡片：说明它是什么，而不是留一个点了没反应的按钮。
+        item.title = t('这一步没有独立的输出卡片：依赖、状态与产物见本行');
+      }
     }
     taskFrag.append(item);
   }
@@ -912,7 +973,7 @@ let idleHistoryTimer = null;
 
 /**
  * 停留在会话视图且没有活动运行时，慢速补一次最近记录（R2-12 剩余）：
- * 触发器调度或别的窗口新建的运行，不必等下一次发送/刷新才出现在侧栏。
+ * 自动化调度或别的窗口新建的运行，不必等下一次发送/刷新才出现在侧栏。
  */
 function startIdleHistoryWatch() {
   if (idleHistoryTimer) return;

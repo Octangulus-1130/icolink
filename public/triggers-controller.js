@@ -1,5 +1,5 @@
-/* icolink · 触发器动作控制器
-   刷新、切换、保存、立即触发、取消最近一次、测试（只校验）、删除。
+/* icolink · 自动化动作控制器
+   刷新、切换、保存、立即运行、取消最近一次、测试（只校验）、删除。
    表单与列表的渲染在 triggers-view.js；这里只发请求、迁移状态、调渲染。
 
    状态仍由视图实例持有（state 是传入的引用）；未保存守卫与「先保存再动作」
@@ -17,7 +17,7 @@ import { buildDraftAutomationPayload, validateAutomationForm } from './app/autom
 async function refresh(ctx, { quiet = false } = {}) {
   const { state } = ctx;
   // 有一轮在飞不能静默 return（R2-06）：保存后的 await refresh() 会被跳过，
-  // 列表里没有刚保存的触发器；排队等当前这轮结束后再补跑一轮。
+  // 列表里没有刚保存的自动化；排队等当前这轮结束后再补跑一轮。
   if (state.refreshPromise) {
     state.refreshAgain = true;
     if (!quiet) state.refreshQueuedQuiet = false;
@@ -82,17 +82,17 @@ async function loadTriggers(ctx, { quiet = false } = {}) {
       view.renderStatus();
       view.updateActions();
     } else if (plan.action === 'orphan-draft') {
-      // 正在编辑的触发器被别的窗口删了。草稿留着，之后的保存按新建处理；
+      // 正在编辑的自动化被别的窗口删了。草稿留着，之后的保存按新建处理；
       // 静默清空等于把用户刚写的内容一起删掉。
       state.current = null;
       view.renderList();
       view.renderStatus();
       view.updateActions();
       dom.hint.hidden = false;
-      dom.hint.textContent = t('未保存（原触发器已被删除，保存会新建一条）');
-      notify(t('正在编辑的触发器已被删除，改动仍保留在表单里'), 'error');
+      dom.hint.textContent = t('未保存（原自动化已被删除，保存会新建一条）');
+      notify(t('正在编辑的自动化已被删除，改动仍保留在表单里'), 'error');
     } else if (plan.action === 'select') {
-      select(ctx, plan.id, { keepDirty: true });
+      select(ctx, plan.id, { keepDirty: true, revealEditor: state.editorOpen === true });
     } else {
       view.newDraft();
     }
@@ -104,7 +104,7 @@ async function loadTriggers(ctx, { quiet = false } = {}) {
 }
 
 /**
- * 视图内的「未保存」守卫（UI-01）：换触发器 / 新建都走同一套三选一。
+ * 视图内的「未保存」守卫（UI-01）：换自动化 / 新建都走同一套三选一。
  * @returns {Promise<boolean>} 是否可以继续
  */
 async function confirmDiscard(ctx, message) {
@@ -116,13 +116,14 @@ async function confirmDiscard(ctx, message) {
   return true;
 }
 
-async function select(ctx, id, { keepDirty = false } = {}) {
+async function select(ctx, id, { keepDirty = false, revealEditor } = {}) {
   const { state, t, view } = ctx;
   const trigger = state.triggers.find((item) => item.id === id);
   if (!trigger) return false;
   if (state.dirty && !keepDirty) {
     if (!(await confirmDiscard(ctx, t('当前改动还没保存，切换会丢失。')))) return false;
   }
+  if (revealEditor !== undefined) state.editorOpen = revealEditor === true;
   state.current = trigger;
   state.source = 'template';
   state.confirmDeleteId = '';
@@ -320,7 +321,7 @@ function skipReasonText(ctx, data) {
     case 'trigger_firing':
       return t('上一次触发还在启动中');
     case 'trigger_disabled':
-      return t('触发器已停用');
+      return t('自动化已停用');
     case 'trigger_deduped':
       return t('同一事件已在去抖窗口内触发过');
     case 'trigger_min_interval':
@@ -358,7 +359,7 @@ async function fire(ctx) {
     } else {
       state.rowErrors.delete(state.current.id);
       notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
-      // 触发器发起的运行也要认领：会话侧的发送锁、停止按钮与历史列表都得知道（R2-01）。
+      // 自动化发起的运行也要认领：会话侧的发送锁、停止按钮与历史列表都得知道（R2-01）。
       if (data.run?.id) ctx.onRunStarted?.(data.run.id, data.run);
     }
     view.renderList();
@@ -449,7 +450,7 @@ async function toggle(ctx, id) {
       if (at !== -1) state.triggers[at] = updated;
       if (state.current?.id === id) {
         state.current = updated;
-        // 正在编辑的当前触发器被行内开关切换：表单勾选同步到服务端值，避免稍后保存把开关改回去。
+        // 正在编辑的当前自动化被行内开关切换：表单勾选同步到服务端值，避免稍后保存把开关改回去。
         const { dom } = ctx;
         if (dom.enabled) dom.enabled.checked = updated.enabled !== false;
       }
@@ -505,10 +506,10 @@ async function remove(ctx) {
   if (!state.current || state.removing) return;
   const targetId = state.current.id;
   const ok = await askConfirm({
-    title: t('删除触发器'),
-    message: t('删除触发器「{name}」？', { name: state.current.name || state.current.id }),
+    title: t('删除自动化'),
+    message: t('删除自动化「{name}」？', { name: state.current.name || state.current.id }),
     detail: t('删除后不再监听；已经产生的运行记录会保留。'),
-    confirmLabel: t('删除触发器'),
+    confirmLabel: t('删除自动化'),
     danger: true,
   });
   if (!ok || state.removing) return;

@@ -50,12 +50,7 @@ export function renderChangeList(host, items, { selectedNodeId = '', compact = f
 function statusBadgeText(card) {
   if (card.status === 'loading') return t('正在预览改图…');
   if (card.status === 'applied') {
-    const rev = card.appliedRevision ?? '';
-    return card.savedAsNew
-      ? t('已另存为新草稿 · v{revision}', { revision: rev })
-      : card.kind === 'replan'
-        ? t('已重新规划 · v{revision}', { revision: rev })
-        : t('已应用 · v{revision}', { revision: rev });
+    return card.savedAsNew ? t('已另存为新草稿') : card.kind === 'replan' ? t('已重新规划') : t('已应用');
   }
   if (card.status === 'undone') return t('已撤销');
   if (card.kind === 'replan') return t('重新规划预览');
@@ -328,16 +323,7 @@ function renderAppliedCard(card, ctx) {
       : [];
   if (items.length) box.append(renderChangeList(box, items.slice(0, 3), { selectedNodeId, compact: true }));
   if (!applied) {
-    box.append(
-      el(
-        'p',
-        'patch-note',
-        card.undoneNotice ||
-          (card.undoneRevision
-            ? t('已撤销，当前为 v{revision}', { revision: card.undoneRevision })
-            : t('已撤销')),
-      ),
-    );
+    box.append(el('p', 'patch-note', t('已撤销')));
   }
   if (applied && cardCanUndo(card, draft)) {
     const actions = el('div', 'patch-actions');

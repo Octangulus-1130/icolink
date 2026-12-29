@@ -48,25 +48,30 @@ export function maskAutomationPath(value) {
   return masked.length > 80 ? masked.slice(0, 80) : masked;
 }
 
+function everyText(sec) {
+  const n = Math.max(1, Math.round(Number(sec) || 0));
+  if (n % 3600 === 0) return t('每 {n} 小时', { n: n / 3600 });
+  if (n % 60 === 0) return t('每 {n} 分钟', { n: n / 60 });
+  return t('每 {n} 秒', { n });
+}
+
 export function automationTriggerSummary(item) {
   const type = TRIGGER_TYPES.includes(item?.type) ? item.type : 'manual';
-  const bits = [t(TRIGGER_TYPE_LABEL[type] || '仅手动')];
-  if (type === 'schedule') {
-    bits.push(t('每 {n} 秒', { n: Number(item?.schedule?.everySec ?? 900) }));
-  } else if (type === 'file') {
+  if (type === 'manual') return t('手动运行');
+  if (type === 'schedule') return everyText(item?.schedule?.everySec ?? 900);
+  if (type === 'file') {
+    const bits = [t('文件变化时')];
     const paths = Array.isArray(item?.files?.paths) ? item.files.paths : [];
     if (paths.length) {
       bits.push(paths.slice(0, 2).map(maskAutomationPath).join('、'));
       if (paths.length > 2) bits.push(t('等 {n} 个路径', { n: paths.length }));
     }
-  } else if (type === 'webhook') {
-    bits.push(item?.hasSecret ? t('口令已配置（不回显）') : t('未设置口令'));
-  } else if (type === 'runComplete') {
-    bits.push(t('运行结束后触发'));
-  } else if (type === 'mcp') {
-    bits.push(t('由 MCP 调用'));
+    return bits.join(' · ');
   }
-  return bits.join(' · ');
+  if (type === 'webhook') return t('外部调用时');
+  if (type === 'runComplete') return t('上游完成后');
+  if (type === 'mcp') return t('被外部工具调用时');
+  return t('手动运行');
 }
 
 // eslint-disable-next-line complexity -- 列表行摘要/状态/版本绑定逐项派生，集中一处核对。
@@ -272,31 +277,31 @@ export function validateAutomationForm(
   const name = String(form.name || '')
     .trim()
     .slice(0, 60);
-  if (!name) problems.push(t('触发器需要一个名字'));
+  if (!name) problems.push(t('自动化需要一个名字'));
   const workflowId = String(form.workflowId || '').trim();
   if (!workflowId) problems.push(t('先选一个工作流模板'));
   else if (template === null && form.templateRequired === true)
     problems.push(t('绑定的模板不存在：{id}', { id: workflowId }));
   const type = String(form.type || 'manual');
   if (type === 'github') {
-    problems.push(t('GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）'));
+    problems.push(t('GitHub 自动化在 Phase 4 保持关闭（需网络台账与批准）'));
   } else if (!TRIGGER_TYPES.includes(type)) {
-    problems.push(t('未知触发器类型'));
+    problems.push(t('未知自动化类型'));
   }
   if (form.fullAccess === true || form.permissions?.fullAccess === true) {
     problems.push(t('自动化不允许完全访问权限'));
   }
   const everySec = Number(form.everySec);
   if (type === 'schedule' && (!Number.isInteger(everySec) || everySec < 60 || everySec > 604800)) {
-    problems.push(t('定时触发器间隔必须在 60–604800 秒之间'));
+    problems.push(t('定时自动化间隔必须在 60–604800 秒之间'));
   }
   const paths = String(form.paths || '')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
   if (type === 'file') {
-    if (!paths.length) problems.push(t('文件触发器至少需要一个监听路径'));
-    if (paths.length > 8) problems.push(t('文件触发器最多 8 个路径'));
+    if (!paths.length) problems.push(t('文件自动化至少需要一个监听路径'));
+    if (paths.length > 8) problems.push(t('文件自动化最多 8 个路径'));
     for (const item of paths) {
       if (item.length > 300 || item.includes('..') || /[\u0000-\u001f\u007f]/.test(item)) {
         problems.push(t('文件触发路径不合法'));

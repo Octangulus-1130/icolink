@@ -40,31 +40,44 @@ function sampleView() {
   };
 }
 
-test('layoutGraphNodes 给无坐标节点稳定坐标，boundsOfNodes 计算包围盒', () => {
+test('layoutGraphNodes 给无坐标节点稳定坐标（自上而下分层、同层并排）并计算包围盒', () => {
   const laid = layoutGraphNodes(sampleView());
   const a = laid.find((node) => node.id === 'a');
   const b = laid.find((node) => node.id === 'b');
   const c = laid.find((node) => node.id === 'c');
+  const d = laid.find((node) => node.id === 'd');
   assert.deepEqual(a.position, { x: 60, y: 40 });
-  assert.ok(b.position.x > a.position.x);
-  assert.ok(c.position.y > b.position.y);
+  assert.ok(b.position.y > a.position.y, '下游节点在源节点下方');
+  assert.equal(b.position.y, c.position.y, '同层并行节点同一行');
+  assert.ok(c.position.x > b.position.x, '同层并行节点左右并排');
+  assert.ok(d.position.y > b.position.y, '下一层继续向下');
   assert.equal(Number.isFinite(b.position.x), true);
   const bounds = boundsOfNodes(laid);
   assert.ok(bounds.minX <= 60);
-  assert.ok(bounds.maxX >= b.position.x + CANVAS_NODE.width);
+  assert.ok(bounds.maxX >= c.position.x + CANVAS_NODE.width);
   assert.ok(bounds.height >= CANVAS_NODE.height);
   assert.deepEqual(boundsOfNodes([]), { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 });
 });
 
-test('fitTransform 居中并夹紧缩放范围；空图安全', () => {
+test('fitTransform 宽度优先且不小于可读缩放；高度超出时顶部对齐可纵向滚动', () => {
   const laid = layoutGraphNodes(sampleView());
   const bounds = boundsOfNodes(laid);
   const fit = fitTransform(bounds, { width: 600, height: 400 });
-  assert.ok(fit.zoom >= 0.35 && fit.zoom <= 1.5);
+  assert.ok(fit.zoom >= 0.9 && fit.zoom <= 1.5);
   const centerX = (bounds.minX + bounds.maxX) / 2;
   const centerY = (bounds.minY + bounds.maxY) / 2;
   assert.ok(Math.abs(600 / 2 - (centerX * fit.zoom + fit.panX)) < 1);
   assert.ok(Math.abs(400 / 2 - (centerY * fit.zoom + fit.panY)) < 1);
+  const narrow = fitTransform(bounds, { width: 389, height: 780 });
+  assert.ok(narrow.zoom >= 0.9, `默认右栏宽度下缩放应可读：${narrow.zoom}`);
+  assert.equal(narrow.overflowX, false, '2 个并行节点在默认右栏宽度内无需横向溢出');
+  const tall = fitTransform(
+    { minX: 0, minY: 0, maxX: 360, maxY: 1400, width: 360, height: 1400 },
+    { width: 389, height: 480 },
+  );
+  assert.equal(tall.overflowY, true, '高度超出视口时允许纵向滚动');
+  assert.ok(tall.zoom >= 0.9, '高度超出也不把整图缩到不可读');
+  assert.ok(tall.panY < 20, '纵向溢出时初始定位在顶部');
   const single = fitTransform(
     { minX: 0, minY: 0, maxX: 100, maxY: 50, width: 100, height: 50 },
     { width: 600, height: 400 },
@@ -91,15 +104,21 @@ test('nodeStatusTone / nodeSignature / edgePath', () => {
   const path = edgePath({ x: 0, y: 0 }, { x: 300, y: 100 });
   assert.match(path, /^M /);
   assert.ok(path.includes('C'));
+  const vertical = edgePath({ x: 0, y: 0 }, { x: 0, y: 112 });
+  assert.match(vertical, /^M 86 78 C /, '自上而下依赖从源底部连到下游顶部');
 });
 
 test('方向键选节点：按几何最近邻移动，边界不越界', () => {
   const view = sampleView();
   const laid = layoutGraphNodes(view);
+  const down = nextNodeInDirection(laid, 'a', 'ArrowDown');
+  assert.ok(down && down.id !== 'a' && down.position.y > laid[0].position.y);
   const right = nextNodeInDirection(laid, 'a', 'ArrowRight');
-  assert.ok(right && right.id !== 'a' && right.position.x >= laid[0].position.x);
-  const fromD = nextNodeInDirection(laid, 'd', 'ArrowRight');
-  assert.equal(fromD, null);
+  assert.ok(right && right.id === 'c');
+  const left = nextNodeInDirection(laid, 'b', 'ArrowLeft');
+  assert.equal(left, null, '最左侧继续向左不越界');
+  const fromD = nextNodeInDirection(laid, 'd', 'ArrowDown');
+  assert.equal(fromD, null, '最底层继续向下不越界');
   const prev = moveSelection(laid, 'b', -1);
   assert.equal(prev.id, 'a');
   const next = moveSelection(laid, 'd', 1);

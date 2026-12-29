@@ -579,8 +579,46 @@ export function draftGraphView(draft) {
   const nodes = [];
   const edges = [];
   const ids = new Set(tasks.map((t) => t.id));
+  const byId = new Map(tasks.filter((t) => t && t.id).map((t) => [t.id, t]));
+  const depthMemo = new Map();
+  const depthOf = (task, seen = new Set()) => {
+    if (!task?.id) return 0;
+    if (depthMemo.has(task.id)) return depthMemo.get(task.id);
+    if (seen.has(task.id)) return 0;
+    seen.add(task.id);
+    let max = 0;
+    for (const dep of Array.isArray(task.dependencies) ? task.dependencies : []) {
+      const parent = byId.get(dep);
+      if (!parent || parent.id === task.id) continue;
+      max = Math.max(max, depthOf(parent, seen) + 1);
+    }
+    depthMemo.set(task.id, max);
+    return max;
+  };
+  const layers = new Map();
+  for (const task of tasks.slice(0, 32)) {
+    if (!task?.id) continue;
+    const layer = depthOf(task);
+    if (!layers.has(layer)) layers.set(layer, []);
+    layers.get(layer).push(task.id);
+  }
+  const maxCols = Math.max(1, ...[...layers.values()].map((list) => list.length));
+  const NODE_W = 172;
+  const NODE_H = 78;
+  const GAP_X = 16;
+  const GAP_Y = 34;
+  const PAD_X = 8;
+  const PAD_Y = 12;
+  // 右栏通常只有约 400px 宽：自上而下分层，同层并行左右并排，宽度控制在可读 fit 范围。
+  const contentW = maxCols * NODE_W + (maxCols - 1) * GAP_X;
   for (let i = 0; i < tasks.length && nodes.length < 32; i += 1) {
     const node = tasks[i];
+    if (!node?.id) continue;
+    const layer = depthOf(node);
+    const siblings = layers.get(layer) || [node.id];
+    const order = Math.max(0, siblings.indexOf(node.id));
+    const rowW = siblings.length * NODE_W + (siblings.length - 1) * GAP_X;
+    const startX = PAD_X + (contentW - rowW) / 2;
     const draftRole =
       node.kind === 'panel'
         ? 'discussion'
@@ -612,9 +650,15 @@ export function draftGraphView(draft) {
             },
           }
         : {}),
-      position: node.position || { x: 48 + (i % 4) * 260, y: 48 + Math.floor(i / 4) * 112 },
-      layer: 0,
-      order: i,
+      position:
+        node.position && typeof node.position === 'object'
+          ? node.position
+          : {
+              x: Math.round(startX + order * (NODE_W + GAP_X)),
+              y: PAD_Y + layer * (NODE_H + GAP_Y),
+            },
+      layer,
+      order,
       legacy: false,
       rawStatus: 'PENDING',
       review: node.reviewer ? { reviewer: node.reviewer } : null,
@@ -625,9 +669,16 @@ export function draftGraphView(draft) {
     });
     for (const dep of node.dependencies || []) {
       if (!ids.has(dep) || dep === node.id) continue;
-      edges.push({ id: `${dep}->${node.id}`, from: dep, to: node.id, kind: 'dependency' });
+      edges.push({
+        id: `${dep}->${node.id}`,
+        from: dep,
+        to: node.id,
+        kind: 'dependency',
+        type: 'dependency',
+      });
     }
   }
+  const layerCount = layers.size;
   return {
     v: 1,
     runId: '',
@@ -647,7 +698,7 @@ export function draftGraphView(draft) {
     nodes,
     edges,
     stepMap: {},
-    layers: 1,
+    layers: Math.max(1, layerCount),
     budget: draft?.defaults?.budget || null,
     decision: null,
     labels: { legacyNotice: '' },

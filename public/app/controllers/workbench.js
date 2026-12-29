@@ -131,19 +131,25 @@ export function createWorkbench(ctx) {
     return `draft:${draftId || ''}`;
   }
 
-  /** 草稿图在右栏默认按紧凑竖向（>6 节点两列）排布，避免横向拉太长把节点缩到看不清。 */
+  /** 草稿图：后端按依赖深度分层投影坐标（左→右、并行同列），这里原样使用，保证连线不出错。 */
   function compactDraftView(view) {
     if (!view || view.mode !== 'draft') return view;
     const nodes = Array.isArray(view.nodes) ? view.nodes : [];
-    const cols = nodes.length <= 6 ? 1 : 2;
-    const rows = Math.max(1, Math.ceil(nodes.length / cols));
+    if (!nodes.length) return view;
+    const hasPositions = nodes.every(
+      (node) =>
+        node?.position &&
+        Number.isFinite(Number(node.position.x)) &&
+        Number.isFinite(Number(node.position.y)),
+    );
+    if (hasPositions) return view;
     return {
       ...view,
       nodes: nodes.map((node, index) => ({
         ...node,
         position: {
-          x: CANVAS_NODE.padX + Math.floor(index / rows) * (CANVAS_NODE.width + CANVAS_NODE.gapX),
-          y: CANVAS_NODE.padY + (index % rows) * (CANVAS_NODE.height + CANVAS_NODE.gapY),
+          x: CANVAS_NODE.padX + index * (CANVAS_NODE.width + CANVAS_NODE.gapX),
+          y: CANVAS_NODE.padY,
         },
       })),
     };
@@ -266,6 +272,35 @@ export function createWorkbench(ctx) {
       if (button) button.focus();
       else toast(t('当前没有可操作的预算授权按钮'));
     },
+    onRerunNode: async (node, { runId }) => {
+      const taskId = node.taskId || node.id;
+      const data = await api(
+        `/api/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/rerun`,
+        { method: 'POST', body: {} },
+      );
+      window.dispatchEvent(new CustomEvent('icolink:inbox-refresh'));
+      if (data?.run?.id && typeof loadRun === 'function') {
+        void Promise.resolve(loadRun(data.run.id)).catch((error) => {
+          void error;
+        });
+      }
+      return data;
+    },
+    onResolveHuman: async (node, action, { runId }) => {
+      const taskId = node.taskId || node.id;
+      const itemId = `review_human:${runId}:${taskId}`;
+      const data = await api(`/api/inbox/${encodeURIComponent(itemId)}/resolve`, {
+        method: 'POST',
+        body: { action },
+      });
+      window.dispatchEvent(new CustomEvent('icolink:inbox-refresh'));
+      try {
+        await sync.loadGraph(runId, { setViewed: true });
+      } catch {
+        /* 图刷新失败不覆盖已处理结果 */
+      }
+      return data;
+    },
   });
 
   const canvas = createGraphCanvas({
@@ -289,6 +324,41 @@ export function createWorkbench(ctx) {
     onAction: (actionId) => runCommand(actionId),
   });
 
+  window.addEventListener('icolink:open-node', (event) => {
+    const detail = event?.detail || {};
+    const nodeId = String(detail.nodeId || '');
+    if (!nodeId) return;
+    const resolveNodeId = () => {
+      const view = currentGraphView();
+      const nodes = Array.isArray(view?.nodes) ? view.nodes : [];
+      const hit = nodes.find(
+        (node) =>
+          node &&
+          (node.id === nodeId ||
+            node.taskId === nodeId ||
+            (Array.isArray(node.stepIds) && node.stepIds.includes(nodeId))),
+      );
+      return hit?.id || nodeId;
+    };
+    const open = () =>
+      selectNode(resolveNodeId(), {
+        source: 'run-card',
+        openInspector: true,
+        focusInspector: true,
+      });
+    const viewed = selectViewedRunId(store.getState());
+    if (detail.runId && detail.runId !== viewed) {
+      sync
+        .loadGraph(detail.runId, { setViewed: true })
+        .then(open)
+        .catch((error) => {
+          void error;
+        });
+    } else {
+      open();
+    }
+  });
+
   const draftEditor = createDraftEdit({
     state,
     request: api,
@@ -296,6 +366,8 @@ export function createWorkbench(ctx) {
     errorText: errText,
     getDraft: () => state.draftPlan?.draft || draftSnapshot?.draft || null,
     getSelectedNodeId: () => ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '',
+    getInlineEditingNodeId: () => ctx.getInlineEditingNodeId?.() || '',
+    onTakeOverRightEdit: (nodeId) => ctx.closePlanInlineEdit?.(nodeId, { transfer: true }),
     clearSelectedNode: () => ctx.clearDraftNodeSelection?.(),
     adoptDraftData: (data, options) => ctx.applyDraftData?.(data, options),
     getMode: () => store.getState().ui.wbMode,
@@ -547,6 +619,12 @@ export function createWorkbench(ctx) {
     { openInspector = false, center = false, source = '', focusInspector = false } = {},
   ) {
     if (store.getState().ui.wbMode === 'draft') {
+      const currentSelectedId = ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '';
+      if (nodeId !== currentSelectedId && draftEditor?.isDirty?.()) {
+        draftEditor.showUnsavedWarning?.();
+        if (currentSelectedId) canvas.setSelected(currentSelectedId);
+        return;
+      }
       store.dispatch({
         type: 'ui/selectNode',
         nodeId: nodeId || '',
@@ -585,6 +663,12 @@ export function createWorkbench(ctx) {
 
   function clearSelection() {
     const inDraft = store.getState().ui.wbMode === 'draft';
+    if (inDraft && draftEditor?.isDirty?.()) {
+      draftEditor.showUnsavedWarning?.();
+      const currentSelectedId = ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '';
+      if (currentSelectedId) canvas.setSelected(currentSelectedId);
+      return;
+    }
     store.dispatch({ type: 'ui/clearSelection' });
     canvas.setSelected(null);
     highlightLeft(null);
@@ -622,8 +706,26 @@ export function createWorkbench(ctx) {
     return Boolean(draftEditor?.isInspectorOpen?.() || draftHistory?.isOpen?.());
   }
 
+  function onInlineEditChange() {
+    draftEditor?.render?.();
+  }
+
+  function warnUnsavedRightEdit() {
+    draftEditor?.showUnsavedWarning?.();
+  }
+
+  function hasUnsavedRightEdit(nodeId) {
+    if (nodeId) return draftEditor?.isDirtyForNode?.(nodeId) === true;
+    return draftEditor?.isDirty?.() === true;
+  }
+
   function syncDraftSelection(nodeId) {
     if (store.getState().ui.wbMode !== 'draft') return;
+    const currentSelectedId = ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '';
+    if (nodeId !== currentSelectedId && draftEditor?.isDirty?.()) {
+      draftEditor.showUnsavedWarning?.();
+      return;
+    }
     const key = draftKeyOf(draftSnapshot?.draft?.id || '');
     if (nodeId) {
       store.dispatch({
@@ -795,7 +897,7 @@ export function createWorkbench(ctx) {
       selectedNodeId: isDraft ? selectedId : selectedId,
       loading,
       error,
-      status: isDraft ? t('草稿 · 待确认') : workbenchRunStatus(view),
+      status: isDraft ? '' : workbenchRunStatus(view),
     });
     if (titleEl && storeState.ui.wbMode !== 'edit') {
       if (isDraft) {
@@ -808,13 +910,9 @@ export function createWorkbench(ctx) {
       }
     }
     if (draftBadge) {
-      draftBadge.hidden = !isDraft;
-      if (isDraft) {
-        draftBadge.textContent = t('草稿 · 待确认');
-        draftBadge.title = t('草稿 · 待确认 v{revision}', {
-          revision: draftSnapshot.draft.revision || 1,
-        });
-      }
+      draftBadge.hidden = true;
+      draftBadge.textContent = '';
+      draftBadge.removeAttribute('title');
     }
     if (turnBadge) {
       turnBadge.hidden = isDraft ? true : !isHistorical;
@@ -1310,6 +1408,9 @@ export function createWorkbench(ctx) {
     clearSelection,
     openBlackboard,
     syncDraftSelection,
+    onInlineEditChange,
+    hasUnsavedRightEdit,
+    warnUnsavedRightEdit,
     shouldAdoptDraftEvents,
     openPalette: () => palette.open(),
     getCurrentGraphView: () => currentGraphView(),

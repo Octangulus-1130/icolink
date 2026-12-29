@@ -104,22 +104,22 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
         ?.textContent.includes('dsh'),
     nodeId,
   );
-  const applied = await page.evaluate(
-    (id) => ({
-      exec: document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-btn`)?.textContent,
+  const applied = await page.evaluate((id) => {
+    const sel = document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-select`);
+    return {
+      exec: sel?.selectedOptions?.[0]?.textContent || '',
+      execValue: sel?.value || '',
       cardText: document.querySelector('#patch-cards .patch-card')?.textContent || '',
       undo: Boolean(document.querySelector('#patch-cards [data-action="patch-undo"]')),
-      planUndo: Boolean(document.querySelector('#plan-card [data-action="undo-draft"]')),
       notice: document.querySelector('#plan-card .plan-notice')?.textContent || '',
-    }),
-    nodeId,
-  );
+    };
+  }, nodeId);
   assert.equal(applied.exec, 'DeepSeek Harness');
-  assert.match(applied.cardText, /已应用 · v2/);
+  assert.equal(applied.execValue, 'dsh');
+  assert.match(applied.cardText, /已应用/);
+  assert.equal(/v\d/.test(applied.cardText), false, '差异卡不再显示版本号');
   assert.equal(applied.undo, true);
-  assert.equal(applied.planUndo, false, '差异卡提供撤销时计划卡不重复堆按钮');
-  assert.match(applied.notice, /已应用修改到 v2/);
-  assert.match(applied.notice, /需重新确认并运行/);
+  assert.equal(applied.notice, '', '应用后不再显示绿色/版本气泡');
 
   // 已应用差异卡撤销：与 F1 计划卡同一 /undo，确认失效。
   await page.click('#patch-cards [data-action="patch-undo"]');
@@ -131,17 +131,17 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
         ?.textContent.includes('workbuddy'),
     nodeId,
   );
-  const undone = await page.evaluate(
-    (id) => ({
-      exec: document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-btn`)?.textContent,
+  const undone = await page.evaluate((id) => {
+    const sel = document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-select`);
+    return {
+      exec: sel?.selectedOptions?.[0]?.textContent || '',
       status: document.querySelector('#patch-cards .patch-card')?.dataset.status,
       notice: document.querySelector('#plan-card .plan-notice')?.textContent || '',
-    }),
-    nodeId,
-  );
+    };
+  }, nodeId);
   assert.equal(undone.exec, 'WorkBuddy');
   assert.equal(undone.status, 'undone');
-  assert.match(undone.notice, /已撤销到 v3/);
+  assert.equal(undone.notice, '', '撤销后不再显示绿色/版本气泡');
   assert.equal(ready.started.length, 0);
 
   // 2) 加一步独立复核：差异人话 + 新增节点与右图同步。
@@ -221,8 +221,8 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
   await page.waitForSelector('#patch-cards .patch-card:last-child .patch-risk');
   await page.click('#patch-cards .patch-card:last-child [data-action="patch-apply-confirm"]');
   await waitRevision(page, 7);
-  const budgetMeta = await page.locator('#plan-card .plan-meta').innerText();
-  assert.ok(budgetMeta.includes('5000 tokens'));
+  const budgetMeta = await page.locator('#plan-card .plan-settings').textContent();
+  assert.ok(budgetMeta.includes('5000 tokens'), '预算收进默认折叠的运行设置中');
 
   // 5) 不支持：原因 + 替代说法建议；草稿不变；点击建议只填回输入框。
   await sendEdit(page, '把这条改得更好看一点');
@@ -462,9 +462,7 @@ test('F2 E2E 对话改图：选择上下文/候选/重规划/409/运行中另存
     revBeforeReplan,
     { timeout: 20_000 },
   );
-  const replanNotice = await page.locator('#plan-card .plan-notice').innerText();
-  assert.match(replanNotice, /已重新规划到 v\d+/);
-  assert.match(replanNotice, /需重新确认并运行/);
+  assert.equal(await page.locator('#plan-card .plan-notice').count(), 0, '重规划成功不显示绿色/版本气泡');
 
   // 6) 409 stale：预览后别处推进 revision → 应用时自动拉新草稿并内联提示重新提交。
   const revBeforeStale = await draftRevision(ready, draftId);
@@ -489,6 +487,7 @@ test('F2 E2E 对话改图：选择上下文/候选/重规划/409/运行中另存
   });
   assert.match(stale.text, new RegExp(`草稿已更新到 v${revAfterExternal}`));
   assert.match(stale.text, /请重新提交这条修改/);
+  assert.equal(stale.notice, '');
   assert.equal(stale.graphTitle, '别处改过的标题');
   assert.equal(await page.locator('#plan-card .plan-title').innerText(), '别处改过的标题');
   await page.click('#patch-cards .patch-card:last-child [data-action="patch-cancel"]');

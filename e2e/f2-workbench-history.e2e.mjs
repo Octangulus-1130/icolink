@@ -43,7 +43,8 @@ async function openHistory(page) {
 }
 
 async function selectGraphNode(page, nodeId) {
-  await page.click(`#graph-canvas .graph-node[data-node-id="${nodeId}"]`);
+  const current = await page.evaluate(() => document.getElementById('draft-inspector')?.dataset.nodeId || '');
+  if (current !== nodeId) await page.click(`#graph-canvas .graph-node[data-node-id="${nodeId}"]`);
   await page.waitForFunction(
     (id) => document.getElementById('draft-inspector')?.dataset.nodeId === id,
     nodeId,
@@ -141,8 +142,7 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
     inspectorTitle: document.querySelector('#draft-inspector .de-title')?.textContent || '',
     modal: Boolean(document.querySelector('dialog[open]')),
   }));
-  assert.match(afterTitle.notice, /已更新到 v2/);
-  assert.match(afterTitle.notice, /需重新确认并运行/);
+  assert.equal(afterTitle.notice, '', 'G1：编辑成功不再显示绿色/版本气泡');
   assert.equal(afterTitle.inspectorTitle, '节点新标题');
   assert.equal(afterTitle.modal, false);
 
@@ -167,8 +167,8 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
   await waitRevision(page, 3);
   await page.waitForFunction(
     ([id, hoped]) =>
-      document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-btn`)?.textContent ===
-      hoped,
+      document.querySelector(`#plan-card .plan-node[data-node-id="${id}"] .plan-exec-select`)
+        ?.selectedOptions?.[0]?.textContent === hoped,
     [nodeExec.id, otherName],
   );
   await page.waitForFunction(
@@ -218,7 +218,7 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
   await page.fill('#draft-inspector [data-field="budget.maxTokens"]', '1200');
   await page.click('#draft-inspector [data-action="de-apply"]');
   await page.waitForFunction(() => Number(document.getElementById('plan-card')?.dataset.revision) >= 5);
-  const budgetMeta = await page.locator('#plan-card .plan-meta').innerText();
+  const budgetMeta = await page.locator('#plan-card .plan-settings').textContent();
   assert.ok(budgetMeta.includes('1200 tokens'));
 
   // 6) dirty 冲突：本地改了标题未应用时，别处（对话改图）推进草稿 → 保留本地值 + 冲突提示；再应用成功。
@@ -334,6 +334,14 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
   await page.click('#draft-history-drawer [data-action="dh-rollback-confirm"]');
   await page.waitForFunction(() => document.getElementById('draft-history-drawer')?.hidden === true);
   await waitRevision(page, beforeHistoryRev + 1);
+  await page.waitForFunction(
+    ([id, title]) =>
+      document
+        .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-title`)
+        ?.textContent?.trim() === title,
+    [nodeA.id, nodeA.title],
+    { timeout: 5_000 },
+  );
   const rolled = await page.evaluate(
     (id) => ({
       notice: document.querySelector('#plan-card .plan-notice')?.textContent || '',
@@ -346,8 +354,7 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
     }),
     nodeA.id,
   );
-  assert.match(rolled.notice, /已回滚到 v1/);
-  assert.match(rolled.notice, /需重新确认并运行/);
+  assert.equal(rolled.notice, '', '回滚成功不再显示绿色/版本气泡');
   const rolledDraft = await draftInfo(ready, draftId);
   assert.equal(rolledDraft.revision, beforeHistoryRev + 1);
   assert.equal(rolledDraft.confirmedRevision, null);

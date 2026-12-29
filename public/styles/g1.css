@@ -1,0 +1,616 @@
+/* G1 体验重做：计划卡精简 / 右栏流程连线 / 人工处理入口 / 统一表面与焦点。
+   只使用现有中性令牌与低饱和语义色，不引入新饱和色、渐变或霓虹。 */
+
+/* ── 1. 计划卡：行内编辑、单一主按钮、克制静态提示 ───────────── */
+.plan-card {
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--content);
+}
+.plan-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.plan-badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator-strong);
+  background: transparent;
+  color: var(--content-2);
+  font: 500 12px/1.4 var(--font-ui);
+}
+.plan-title {
+  font: 600 14px/1.35 var(--font-ui);
+  color: var(--content);
+  overflow-wrap: anywhere;
+}
+.plan-module,
+.plan-node-meta,
+.plan-meta-item {
+  font: 400 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plan-node {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: transparent;
+  cursor: default;
+}
+.plan-node:hover {
+  background: color-mix(in srgb, var(--surface-2) 75%, transparent);
+}
+.plan-node.is-selected {
+  background: color-mix(in srgb, var(--content-3) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--content-3);
+}
+.plan-node-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.plan-node-kind {
+  display: inline-flex;
+  align-items: center;
+  min-width: 16px;
+  color: var(--content-3);
+}
+.plan-node-kind .ico {
+  width: 14px;
+  height: 14px;
+}
+.plan-node-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--content);
+  font: 500 13px/1.4 var(--font-ui);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.plan-node-title:focus-visible,
+.plan-node-edit:focus-visible,
+.plan-exec-select:focus-visible,
+.plan-add-item:focus-visible,
+.plan-more-item:focus-visible,
+.plan-inline-panel .plan-pop-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.plan-node-execs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.plan-exec-select {
+  height: 28px;
+  max-width: 200px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--content);
+  font: 500 12px/1.4 var(--font-ui);
+}
+.plan-node-edit {
+  flex: none;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  font: 400 12px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.plan-node-edit:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--content);
+}
+.plan-node-editor,
+.plan-inline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.plan-inline-title {
+  font: 600 13px/1.4 var(--font-ui);
+  color: var(--content);
+}
+.plan-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.plan-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font: 400 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-editor-field[hidden] {
+  display: none;
+}
+.plan-editor-label {
+  font: 400 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-editor-field input,
+.plan-editor-field select,
+.plan-editor-field textarea {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--content);
+  font: 400 13px/1.4 var(--font-ui);
+  box-sizing: border-box;
+}
+.plan-editor-field input:focus-visible,
+.plan-editor-field select:focus-visible,
+.plan-editor-field textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.plan-node-editor-actions,
+.plan-inline-panel,
+.plan-abandon-confirm {
+  align-items: flex-start;
+}
+.plan-node-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.plan-delete-btn {
+  margin-left: auto;
+  color: var(--err);
+}
+.plan-delete-confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--content-2);
+  font: 400 12px/1.4 var(--font-ui);
+}
+.plan-add-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.plan-add-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--content);
+  font: 500 12px/1.4 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.plan-add-item:hover:not(:disabled) {
+  border-color: var(--content-3);
+}
+.plan-add-item:disabled {
+  color: var(--content-3);
+  cursor: default;
+}
+.plan-add-item-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--content-3);
+}
+.plan-inline-panel .plan-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+.plan-inline-panel .plan-pop-item {
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content);
+  font: 400 13px/1.4 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.plan-inline-panel .plan-pop-item:hover:not(:disabled) {
+  background: var(--surface);
+}
+.plan-settings {
+  padding: 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: transparent;
+}
+.plan-settings-summary {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  cursor: pointer;
+  font: 500 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+.plan-budget {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.plan-reason,
+.plan-note,
+.plan-warning-inline,
+.plan-static-note {
+  margin: 0;
+  font: 400 12px/1.5 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-inline-warn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.plan-discard-confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--content-2);
+  font: 400 12px/1.4 var(--font-ui);
+}
+.plan-warning-inline {
+  color: var(--warn);
+}
+.plan-rationale {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--separator);
+}
+.plan-actions .plan-confirm {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 0 16px;
+  font-weight: 600;
+}
+.plan-actions .plan-btn {
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 400 12px/1.4 var(--font-ui);
+}
+.plan-actions .plan-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--content);
+}
+.plan-card.is-single-plan .plan-actions {
+  border-top-color: transparent;
+  padding-top: 0;
+}
+.plan-more-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.plan-more-item {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 400 13px/1.4 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.plan-more-item:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--content);
+}
+.plan-more-item.is-danger {
+  color: var(--err);
+}
+.plan-abandon-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--content-2);
+  font: 400 13px/1.4 var(--font-ui);
+}
+
+/* ── 2. 右栏流程图：有向箭头与清晰依赖方向 ──────────────────── */
+.graph-edge {
+  stroke: var(--separator-strong);
+  stroke-width: 1.6;
+  marker-end: url(#graph-arrow);
+  opacity: 0.9;
+}
+.graph-edge.is-dependency,
+.graph-edge.is-sequence {
+  stroke: color-mix(in srgb, var(--content-3) 72%, transparent);
+}
+.graph-edge.is-done {
+  stroke: var(--ok);
+}
+.graph-edge.is-failed {
+  stroke: var(--err);
+}
+.graph-edge.is-running {
+  stroke: var(--accent);
+}
+.graph-node {
+  padding: 8px 10px;
+  border: 1px solid var(--separator-strong);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: none;
+}
+.graph-node:hover {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.graph-node.is-selected {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ── 3. 需要人工处理：可操作入口与结果卡动作 ────────────────── */
+.inspector-human {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--separator));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 6%, var(--surface));
+}
+.inspector-human .inspector-alert {
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--content);
+  font: 500 13px/1.45 var(--font-ui);
+}
+.inspector-human-reason {
+  margin: 0;
+  color: var(--content-2);
+  font: 400 12px/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.inspector-human-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inspector-human-note {
+  margin: 0;
+  color: var(--content-3);
+  font: 400 12px/1.45 var(--font-ui);
+}
+.inspector-human-error {
+  margin: 0;
+  color: var(--err);
+  font: 400 12px/1.45 var(--font-ui);
+}
+.run-task.is-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: default;
+}
+.rt-main-btn {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rt-main-btn:focus-visible,
+.rt-human-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.rt-human-btn {
+  flex: none;
+  min-height: 28px;
+  font-size: 12px;
+}
+
+/* ── 4. 去绿色气泡/版本徽标：静态中性提示 ───────────────────── */
+.patch-badge[data-status='applied'],
+.patch-badge[data-status='undone'] {
+  border-color: var(--separator);
+  background: transparent;
+  color: var(--content-2);
+}
+.plan-notice {
+  color: var(--content-3);
+}
+
+/* ── 5. 表面层次统一：侧栏/右栏工作台/抽屉/弹层使用同一套中性令牌 ── */
+.rail {
+  border-right: 1px solid var(--separator);
+  background: var(--surface-2);
+  color: var(--content-2);
+}
+.sidebar {
+  border-right: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--content);
+}
+.r5-drawer,
+.knowledge-drawer,
+.automation-drawer {
+  border-left: 1px solid var(--separator-strong);
+  background: var(--surface);
+  color: var(--content);
+}
+.r5-drawer-head {
+  border-bottom: 1px solid var(--separator);
+}
+dialog.sheet .sheet-inner {
+  border: 1px solid var(--separator-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--content);
+}
+.node-inspector {
+  border-left: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--content);
+}
+.trg-item,
+.trg-row {
+  border-color: var(--separator);
+  background: transparent;
+  color: var(--content);
+}
+.trg-item:hover,
+.trg-item.is-current {
+  background: var(--surface-2);
+}
+.rail-btn:focus-visible,
+.sidebar button:focus-visible,
+.r5-drawer button:focus-visible,
+dialog.sheet button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* ── 6. 窄屏 390：避免按钮与行内编辑溢出 ─────────────────────── */
+#graph-pane {
+  container-type: inline-size;
+}
+@container (max-width: 700px) {
+  .graph-body.has-draft-inspector .graph-canvas-host {
+    right: 0;
+  }
+  .draft-inspector {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-height: 46%;
+  }
+}
+.automation-editor [hidden] {
+  display: none !important;
+}
+@media (max-width: 520px) {
+  .plan-card {
+    padding: 12px;
+  }
+  .plan-node-main {
+    align-items: flex-start;
+  }
+  .plan-node-edit {
+    margin-left: auto;
+  }
+  .plan-exec-select {
+    max-width: 150px;
+  }
+  .plan-actions {
+    gap: 4px;
+  }
+  .plan-actions .plan-confirm {
+    margin-left: 0;
+    flex: 1 1 100%;
+    order: 3;
+  }
+  .plan-delete-confirm {
+    margin-left: 0;
+  }
+  .rt-human-btn {
+    margin-left: 0;
+  }
+}

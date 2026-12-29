@@ -19,7 +19,7 @@ export const MODULE_LABEL = {
   mod_research_synth: '调研合成',
   mod_approval_gate: '人工确认闸门',
   mod_approval_flow: '带审批流程',
-  mod_trigger_flow: '带触发器流程',
+  mod_trigger_flow: '自动运行流程',
   mod_fallback_chain: '失败 fallback 链',
   mod_fanout_map: '并行展开/映射',
   mod_transform_pipeline: '模板/字段变换',
@@ -38,7 +38,7 @@ export const KIND_LABEL = {
   review: '独立复核',
   loop: '循环',
   aggregate: '汇总主持',
-  trigger: '触发器',
+  trigger: '自动运行',
   switch: '多分支条件',
   'fan-out': '并行映射',
   approval: '人工确认',
@@ -218,15 +218,27 @@ export function budgetOp(draft, { maxTokens, maxCostUsd, policy } = {}) {
   return { op: 'updateBudget', budget: { policy: nextPolicy, limits } };
 }
 
+/** 当前流程末端：没有后继依赖的节点（多个并行末端则全部作为新步骤的上游）。 */
+export function flowTailIds(tasks) {
+  const list = (Array.isArray(tasks) ? tasks : []).filter((node) => node?.id && node.kind !== 'trigger');
+  const referenced = new Set();
+  for (const node of list) {
+    for (const dep of node?.dependencies || []) referenced.add(dep);
+  }
+  const tails = list.map((node) => node.id).filter((id) => !referenced.has(id));
+  return tails.length ? tails : list.map((node) => node.id).slice(-1);
+}
+
 export function addTaskOp(draft, models) {
   const first = (Array.isArray(models) ? models : [])[0];
   if (!first?.id) return null;
+  const tails = flowTailIds(draft?.graph?.tasks);
   const task = {
     kind: 'agent',
     title: '新任务',
     description: '补充任务',
     assignedHarness: first.id,
-    dependencies: [],
+    dependencies: tails,
   };
   return { op: 'addNode', node: task };
 }
@@ -270,6 +282,7 @@ export function addDiscussionOp(draft, models) {
     title: '讨论/圆桌',
     topic: String(draft?.title || draft?.prompt || '讨论主题').slice(0, 500),
     participants,
+    from: flowTailIds(draft?.graph?.tasks),
     maxRounds: 2,
     minRounds: 1,
     consensus: { strategy: 'all', quorum: 0, untilField: 'continue' },
@@ -286,6 +299,7 @@ export function addParallelOp(draft, models) {
     aggregate: true,
     synthesizerHarness: list[0].id,
     instruction: String(draft?.title || draft?.prompt || '').slice(0, 1000),
+    connectFrom: flowTailIds(draft?.graph?.tasks),
   };
 }
 

@@ -427,7 +427,7 @@ test('R4 外壳与唯一入口：图标栏/搜索侧栏/无更多菜单/模型 �
   await page.click('#wb-add-btn');
   await page.waitForSelector('#wb-add-menu:not([hidden])');
   const addItems = await page.locator('#wb-add-menu .wb-menu-item').allInnerTexts();
-  for (const label of ['任务', '并行组', '复核', '条件', '迭代', '汇总', '触发器']) {
+  for (const label of ['任务', '并行组', '复核', '条件', '迭代', '汇总', '自动化']) {
     assert.ok(
       addItems.some((text) => text.includes(label)),
       `添加菜单包含 ${label}`,

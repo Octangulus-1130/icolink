@@ -55,14 +55,15 @@ test('计划卡：勾选子集自动规划不越界、内联警告可见、手�
   const initial = await page.evaluate(() => {
     const warning = document.querySelector('#plan-card .plan-warnings-inline .plan-warning-inline');
     const plan = document.getElementById('plan-card');
+    const sel = plan.querySelector('.plan-node .plan-exec-select');
     return {
       nodes: plan.querySelectorAll('.plan-node').length,
-      exec: plan.querySelector('.plan-node .plan-exec-btn')?.textContent?.trim() || '',
+      exec: sel?.selectedOptions?.[0]?.textContent?.trim() || '',
       graphMeta: document.querySelector('#graph-canvas .graph-node .gn-meta')?.textContent || '',
       warningText: warning?.textContent || '',
       warningVisible: warning ? warning.offsetParent !== null : false,
       warningInDetails: Boolean(warning?.closest('details')),
-      detailsOpen: Boolean(plan.querySelector('details.plan-rationale')?.open),
+      detailsOpen: Boolean(plan.querySelector('details.plan-settings')?.open),
       modal: Boolean(document.querySelector('dialog[open]')),
     };
   });
@@ -72,18 +73,12 @@ test('计划卡：勾选子集自动规划不越界、内联警告可见、手�
   assert.match(initial.warningText, /已选模型集合不足以组成并行\/讨论/);
   assert.equal(initial.warningVisible, true, '警告内联可见，不藏在折叠详情里');
   assert.equal(initial.warningInDetails, false);
-  assert.equal(initial.detailsOpen, false, '理由详情仍默认折叠');
+  assert.equal(initial.detailsOpen, false, '运行设置/理由仍默认折叠');
   assert.equal(initial.modal, false, '不新增模态');
   await saveShot(page, 'plan-card-inline-warning-fix-01.png');
 
   // 手动改派到未勾选但已安装的 dsh：允许并可见，不改变自动规划约束。
-  await page.click('#plan-card .plan-node .plan-exec-btn');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="choose-executor"]');
-  assert.equal(
-    await page.locator('#plan-card .plan-pop [data-action="choose-executor"][data-harness-id="dsh"]').count(),
-    1,
-  );
-  await page.click('#plan-card .plan-pop [data-action="choose-executor"][data-harness-id="dsh"]');
+  await page.selectOption('#plan-card .plan-node .plan-exec-select', 'dsh');
   await page.waitForFunction(() => document.getElementById('plan-card')?.dataset.revision === '2', null, {
     timeout: 10_000,
   });
@@ -92,10 +87,13 @@ test('计划卡：勾选子集自动规划不越界、内联警告可见、手�
     null,
     { timeout: 5000 },
   );
-  const after = await page.evaluate(() => ({
-    exec: document.querySelector('#plan-card .plan-node .plan-exec-btn')?.textContent?.trim() || '',
-    warningText: document.querySelector('#plan-card .plan-warning-inline')?.textContent || '',
-  }));
+  const after = await page.evaluate(() => {
+    const sel = document.querySelector('#plan-card .plan-node .plan-exec-select');
+    return {
+      exec: sel?.selectedOptions?.[0]?.textContent?.trim() || '',
+      warningText: document.querySelector('#plan-card .plan-warning-inline')?.textContent || '',
+    };
+  });
   assert.equal(after.exec, 'DeepSeek Harness', '手动改派到集合外成功并可见');
   assert.match(after.warningText, /已选模型集合不足以组成并行\/讨论/);
   await page.setViewportSize({ width: 430, height: 900 });
@@ -117,8 +115,8 @@ test('计划卡：勾选子集只有 1 个时省略独立复核并内联警告�
   await page.waitForSelector('#plan-card .plan-warnings-inline .plan-warning-inline', { timeout: 10_000 });
   const info = await page.evaluate(() => ({
     kinds: [...document.querySelectorAll('#plan-card .plan-node')].map((n) => n.dataset.kind),
-    execs: [...document.querySelectorAll('#plan-card .plan-node .plan-exec-btn')].map((b) =>
-      b.textContent.trim(),
+    execs: [...document.querySelectorAll('#plan-card .plan-node .plan-exec-select')].map(
+      (s) => s.selectedOptions?.[0]?.textContent?.trim() || '',
     ),
     warnings: [...document.querySelectorAll('#plan-card .plan-warnings-inline .plan-warning-inline')].map(
       (n) => ({

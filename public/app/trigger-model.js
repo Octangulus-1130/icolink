@@ -164,9 +164,9 @@ export function buildTriggerPatch(node, form = {}, { globalSandbox = 'off' } = {
   const problems = [];
   const type = String(pick('type', base.type) || 'manual');
   if (type === 'github') {
-    problems.push(t('GitHub 触发器在 Phase 4 保持关闭（需网络台账与批准）'));
+    problems.push(t('GitHub 自动化在 Phase 4 保持关闭（需网络台账与批准）'));
   } else if (!TRIGGER_TYPES.includes(type)) {
-    problems.push(t('未知触发器类型'));
+    problems.push(t('未知自动化类型'));
   }
   if (Object.prototype.hasOwnProperty.call(form, 'secret')) {
     problems.push(t('口令是只写字段，不能写入草稿或模板'));
@@ -177,15 +177,15 @@ export function buildTriggerPatch(node, form = {}, { globalSandbox = 'off' } = {
   const enabled = pick('enabled', base.enabled) === true || pick('enabled', base.enabled) === 'true';
   const everySec = Number(pick('everySec', base.everySec));
   if (type === 'schedule' && (!Number.isInteger(everySec) || everySec < 60 || everySec > 604800)) {
-    problems.push(t('定时触发器间隔必须在 60–604800 秒之间'));
+    problems.push(t('定时自动化间隔必须在 60–604800 秒之间'));
   }
   const paths = String(pick('paths', base.paths) || '')
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
   if (type === 'file') {
-    if (!paths.length) problems.push(t('文件触发器至少需要一个监听路径'));
-    if (paths.length > MAX_PATHS) problems.push(t('文件触发器最多 8 个路径'));
+    if (!paths.length) problems.push(t('文件自动化至少需要一个监听路径'));
+    if (paths.length > MAX_PATHS) problems.push(t('文件自动化最多 8 个路径'));
     for (const item of paths) {
       if (item.length > MAX_PATH_LEN || item.includes('..') || /[\u0000-\u001f\u007f]/.test(item)) {
         problems.push(t('文件触发路径不合法'));

@@ -238,8 +238,8 @@ export function createInboxController({
     if (view.summary && view.summary !== view.title)
       main.append(elem('span', 'inbox-item-summary', view.summary));
     const metaParts = [];
-    if (view.runId) metaParts.push(t('运行 {id}', { id: view.runId.slice(-10) }));
-    else if (view.automationId) metaParts.push(t('自动化 {id}', { id: view.automationId }));
+    if (view.runId) metaParts.push(t('关联运行'));
+    else if (view.automationId) metaParts.push(t('关联自动化'));
     if (view.createdAt) metaParts.push(formatTime(view.createdAt));
     if (view.expiresAt && view.pending)
       metaParts.push(t('截止 {time}', { time: formatTime(view.expiresAt) }));
@@ -673,6 +673,9 @@ export function createInboxController({
     document.getElementById('inbox-close')?.addEventListener('click', () => close());
     overlay?.addEventListener('click', () => close());
     body?.addEventListener('click', handleClick);
+    window.addEventListener('icolink:inbox-refresh', () => {
+      void refreshQuiet();
+    });
     kindEl?.addEventListener('change', handleChange);
     for (const button of tabs) button.addEventListener('click', handleChange);
     moreBtn?.addEventListener('click', () => void loadList({ reset: false }));

@@ -26,7 +26,7 @@ const OP_LABEL = {
   addDiscussion: '添加讨论/圆桌',
   updateParams: '调整参数',
   updateBudget: '调整预算',
-  updateTrigger: '调整触发器',
+  updateTrigger: '调整自动化',
   updateLayout: '调整布局',
   updateParticipant: '调整参与者',
 };
@@ -231,7 +231,7 @@ function describeChangedNode(change, models, push) {
     }
   }
   if (fields.includes('trigger')) {
-    pushNode('trigger', t('修改「{title}」的触发器', { title }));
+    pushNode('trigger', t('修改「{title}」的自动化', { title }));
   }
   if (fields.includes('params')) {
     describeParamChanges(

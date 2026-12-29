@@ -1,5 +1,5 @@
 /**
- * 触发器视图的纯格式化：类型标签、提示语、时间/间隔/状态文案。
+ * 自动化视图的纯格式化：类型标签、提示语、时间/间隔/状态文案。
  *
  * 这些函数不碰 DOM、不读 state，只依赖 i18n；视图与向导共用同一份，
  * 避免「列表里说每 15 分钟、状态面板说每 900 秒」这种口径漂移。
@@ -15,12 +15,12 @@ export const TYPE_LABEL = {
   manual: '仅手动',
 };
 
-/** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
+/** 每种何时运行的一句话说明。跟着语言走，所以是函数不是常量表。 */
 export function typeHint(type) {
   if (type === 'schedule') return t('按间隔自动跑。桌面端在跑的时候才生效。');
   if (type === 'file') return t('监听路径变化，去抖后跑一次。');
   if (type === 'webhook') return t('外部系统调用 /fire 时跑，可设口令。');
-  return t('不自动跑，只在点「立即触发」时执行。');
+  return t('不自动跑，只在点「立即运行」时执行。');
 }
 
 export function formatEvery(sec) {
@@ -79,7 +79,7 @@ export const TRIGGER_REASON_TEMPLATE = Object.freeze({
 
 export const SKIP_DETAIL_TEMPLATE = Object.freeze({
   trigger_firing: '上一次触发还在启动中',
-  trigger_disabled: '触发器已停用',
+  trigger_disabled: '自动化已停用',
   trigger_deduped: '同一事件已在去抖窗口内触发过',
   trigger_min_interval: '距离上次触发不足 {min} 秒，还要等 {wait} 秒',
   trigger_max_runs: '一小时内已触发 {recent} 次，达到上限 {max}',
@@ -92,11 +92,11 @@ export const SKIP_DETAIL_TEMPLATE = Object.freeze({
   watch_truncated: '目录过多或层级过深，只监听了前 {dirs} 个目录（上限 {maxDirs} 个 / 深度 {maxDepth}）',
 });
 
-/** 触发器「测试」检查项（第三轮 B-03）：code → 中文模板，英文界面按模板拼。 */
+/** 自动化「测试」检查项（第三轮 B-03）：code → 中文模板，英文界面按模板拼。 */
 export const TRIGGER_TEST_TEMPLATE = Object.freeze({
   trg_test_disabled: {
-    label: '触发器已停用',
-    detail: '自动触发不会跑；「立即触发」仍可人工跑一次（不会重新启用自动触发）',
+    label: '自动化已停用',
+    detail: '自动触发不会跑；「立即运行」仍可人工跑一次（不会重新启用自动触发）',
   },
   trg_test_template_missing: { label: '模板', detail: '绑定的模板 {templateId} 已经不存在' },
   trg_test_ready: {
@@ -105,7 +105,7 @@ export const TRIGGER_TEST_TEMPLATE = Object.freeze({
   },
   trg_test_sandbox_failed: { label: '沙箱', detail: '要求隔离但本机做不到' },
   trg_test_blocked: { label: '权限与模板', detail: '当前设置无法启动这个工作流' },
-  trg_test_no_paths: { label: '监听路径', detail: '文件触发器没有配置路径' },
+  trg_test_no_paths: { label: '监听路径', detail: '文件自动化没有配置路径' },
   trg_test_watch: { label: '监听路径 {target}', detail: '' },
   trg_test_webhook_secret_ok: {
     label: 'webhook 口令',
@@ -218,7 +218,7 @@ export function describeReason(reason) {
     case 'partial-watch':
       return t('监听范围不完整：{detail}', { detail });
     case 'disabled':
-      return t('触发器已停用，自动触发不会跑。');
+      return t('自动化已停用，自动触发不会跑。');
     default:
       return t('上次被跳过：{detail}', { detail });
   }
@@ -238,5 +238,5 @@ export function listeningDetail(trigger) {
     });
   }
   if (trigger.type === 'webhook') return t('外部系统 POST /fire 时会触发。');
-  return t('不自动触发，只在你点「立即触发」时执行。');
+  return t('不自动触发，只在你点「立即运行」时执行。');
 }

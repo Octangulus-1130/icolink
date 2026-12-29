@@ -268,3 +268,31 @@ test('F2 draft-edit：已应用差异卡撤销唯一（仅最新版本卡片可�
   assert.match(rollbackNotice(2, 5), /v5/);
   assert.match(rollbackNotice(2, 5), /v2/);
 });
+
+test('F2 draft-edit：复核节点最多修订在右栏可编辑并生成 params op（接管计划卡草稿不丢）', () => {
+  const review = {
+    id: 'rv1',
+    kind: 'review',
+    title: '独立复核',
+    description: '',
+    dependencies: ['n1'],
+    params: { targetId: 'n1', reviewerHarness: 'dsh', maxRevisions: 1 },
+  };
+  const draft = makeDraft([AGENT, review]);
+  const form = buildEditForm(review, draft, [
+    { id: 'workbuddy', name: 'WorkBuddy' },
+    { id: 'dsh', name: 'DeepSeek Harness' },
+  ]);
+  assert.equal(form.maxRevisions, 1);
+  assert.equal(form.reviewer.kind, 'review');
+  const changed = buildDirtyOps(review, draft, { maxRevisions: '3', reviewer: 'workbuddy' });
+  assert.deepEqual(changed.problems, []);
+  assert.deepEqual(changed.ops, [
+    { op: 'updateNode', id: 'rv1', patch: { params: { reviewerHarness: 'workbuddy' } } },
+    { op: 'updateNode', id: 'rv1', patch: { params: { maxRevisions: 3 } } },
+  ]);
+  const unchanged = buildDirtyOps(review, draft, { maxRevisions: '1', reviewer: 'dsh' });
+  assert.deepEqual(unchanged.ops, []);
+  const invalid = buildDirtyOps(review, draft, { maxRevisions: '9' });
+  assert.ok(invalid.problems.length >= 1);
+});

@@ -92,7 +92,13 @@ const TOUR_TARGETS = {
   3: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
   4: ['.section-history', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
   5: ['.wf-toolbar', '#wb-more-btn', '#new-btn', '#graph-pane', '#show-sidebar', '.nav-drawer-btn'],
-  6: ['.automation-toolbar', '#nav-triggers', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
+  6: [
+    '#automation-drawer #side-triggers',
+    '#nav-triggers',
+    '#sidebar-status',
+    '#show-sidebar',
+    '.nav-drawer-btn',
+  ],
   7: ['#open-settings', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
   8: ['#open-doctor', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
   9: ['#harness-picker-btn', '#harness-popover', '#sidebar-status', '#show-sidebar', '.nav-drawer-btn'],
@@ -106,7 +112,7 @@ const TOUR_PLACE_BY_TARGET = {
   '#new-btn': 'bottom',
   '#wb-more-btn': 'bottom',
   '.wf-toolbar': 'bottom',
-  '.automation-toolbar': 'bottom',
+  '#automation-drawer #side-triggers': 'left',
 };
 const TOUR_SIDES = ['right', 'bottom', 'top', 'left'];
 const TOUR_EDGE = 12; // 卡片离视口边缘

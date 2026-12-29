@@ -419,7 +419,7 @@ test('R4 空会话→保存校验→运行绑定线程 全流程 + 头部精简'
   // 5) ＋ 添加：复核自动接在选中节点后（无需拖线/填字段）。
   await openAdd(page);
   const ops = await page.locator('#wb-add-menu .wb-menu-item').allInnerTexts();
-  for (const label of ['任务', '并行组', '复核', '条件', '迭代', '汇总', '触发器']) {
+  for (const label of ['任务', '并行组', '复核', '条件', '迭代', '汇总', '自动化']) {
     assert.ok(
       ops.some((text) => text.includes(label)),
       `添加菜单应包含 ${label}`,

@@ -679,6 +679,9 @@ function createViewControllers() {
     ui,
     refreshComposer: () => composerController?.refresh?.(),
     onDraftSelection: (nodeId) => workbenchController?.syncDraftSelection?.(nodeId),
+    onInlineEditChange: () => workbenchController?.onInlineEditChange?.(),
+    hasUnsavedRightEdit: (nodeId) => workbenchController?.hasUnsavedRightEdit?.(nodeId) === true,
+    warnUnsavedRightEdit: () => workbenchController?.warnUnsavedRightEdit?.(),
     shouldAdoptDraftEvents: () => workbenchController?.shouldAdoptDraftEvents?.() === true,
     onDraftReady: () => {
       composerController.refresh();
@@ -756,6 +759,8 @@ function createViewControllers() {
     loadRun: (id) => runStreamController.loadRun(id),
     onDraftNodeSelected: (nodeId) => planCardController?.setSelectedNode?.(nodeId, { source: 'graph' }),
     getDraftSelectedNode: () => planCardController?.getSelectedNodeId?.() || '',
+    getInlineEditingNodeId: () => planCardController?.getInlineEditingNodeId?.() || '',
+    closePlanInlineEdit: (nodeId, opts) => planCardController?.closeInlineEditFor?.(nodeId, opts),
     clearDraftNodeSelection: () => planCardController?.clearSelectedNode?.(),
     applyDraftData: (data, options) => planCardController?.adoptDraftData?.(data, options),
     onDraftStreamEvent: (event) => planCardController?.handleDraftEvent?.(event),
@@ -1007,7 +1012,6 @@ async function toggleRailTheme() {
   const applyLocal = (theme) => {
     applyTheme(theme === 'system' ? '' : theme);
     if (state.settings) state.settings = { ...state.settings, theme };
-    if (ui.setTheme) ui.setTheme.value = theme;
   };
   const seq = ++railThemeSeq;
   applyLocal(next);
@@ -1220,7 +1224,7 @@ function bindInteractionEvents() {
   bindShellChromeEvents();
   ui.hideSidebar.addEventListener('click', () => toggleSidebar());
   ui.showSidebar.addEventListener('click', () => toggleSidebar(false));
-  // 工作流 / 触发器在窄屏不显示公共工具栏，页头各有一个只在窄屏露面的
+  // 工作流 / 自动化在窄屏不显示公共工具栏，页头各有一个只在窄屏露面的
   // 展开侧栏入口：否则侧栏自动收起后进得了这两页却出不去（也没法开指南）。
   for (const button of document.querySelectorAll('[data-open-sidebar]')) {
     button.addEventListener('click', () => toggleSidebar(false));

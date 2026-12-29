@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { apiJson, boot, openPage } from './f3-helpers.mjs';
+import { apiJson, boot, createTrigger, openPage } from './f3-helpers.mjs';
 
 async function pickHarnesses(page, wanted) {
   await page.click('#harness-picker-btn');
@@ -47,10 +47,10 @@ test('F3 trigger 节点：草稿图中识别/编辑/校验/高风险内联确认
   const draftId = await page.locator('#plan-card').getAttribute('data-draft-id');
   assert.match(draftId, /^drf_/);
 
-  // 计划卡添加 trigger 节点（风险内联确认）
-  await page.click('#plan-card [data-action="add-node"]');
-  await page.waitForSelector('#plan-card .plan-pop [data-action="add-trigger"]');
-  await page.click('#plan-card .plan-pop [data-action="add-trigger"]');
+  // 计划卡添加自动运行步骤（风险内联确认）
+  await page.click('#plan-card [data-action="toggle-add"]');
+  await page.waitForSelector('#plan-card .plan-add-choices [data-action="add-trigger"]');
+  await page.click('#plan-card .plan-add-choices [data-action="add-trigger"]');
   await page.waitForSelector('#plan-card .plan-risk, #plan-card [data-action="risk-ack"]', {
     timeout: 10_000,
   });
@@ -168,18 +168,29 @@ test('F3 trigger 节点：草稿图中识别/编辑/校验/高风险内联确认
   assert.match(graphNow.meta, /2 个监听路径/);
   assert.equal(graphNow.enabled, 'true');
 
-  // 保存自动化：从当前草稿保存（绑定当前版本与指纹；列表出现）
-  await page.click('#nav-triggers');
-  await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
-  await page.waitForSelector('#trg-from-draft:not([hidden])', { timeout: 5_000 });
-  await page.click('#trg-from-draft');
+  // 保存自动化：计划卡「更多 → 设为自动化」，沿用草稿触发条件（列表出现）
+  await page.click('#plan-card [data-action="toggle-more"]');
+  await page.click('#plan-card [data-action="open-automation"]');
+  await page.waitForSelector('#plan-card .plan-inline-panel [data-auto-field="name"]', { timeout: 5_000 });
+  const autoDefaults = await page.evaluate(() => ({
+    type: document.querySelector('#plan-card [data-auto-field="type"]')?.value || '',
+    paths: document.querySelector('#plan-card [data-auto-field="paths"]')?.value || '',
+    text: document.querySelector('#plan-card .plan-inline-panel')?.innerText || '',
+  }));
+  assert.equal(autoDefaults.type, 'file', '从草稿带入已配置的自动运行方式');
+  assert.ok(autoDefaults.paths.includes('src/'));
+  assert.equal(autoDefaults.text.includes('触发器'), false, '设为自动化表单不出现触发器字样');
+  await page.fill('#plan-card [data-auto-field="name"]', '草稿自动化');
+  await page.click('#plan-card [data-action="save-automation"]');
   await page.waitForFunction(
-    () => (document.getElementById('trg-form-hint')?.textContent || '').includes('当前草稿'),
+    () =>
+      (document.querySelector('#plan-card .plan-static-note')?.textContent || '').includes(
+        '已保存到自动化总览',
+      ),
     null,
-    { timeout: 5_000 },
+    { timeout: 8_000 },
   );
-  await page.fill('#trg-name', '草稿自动化');
-  await page.click('#trg-save');
+  await page.click('#nav-triggers');
   await page.waitForSelector('#trg-list .trg-item', { timeout: 8_000 });
   const rowText = await page.locator('#trg-list .trg-item').first().innerText();
   assert.match(rowText, /草稿自动化/);
@@ -203,96 +214,55 @@ test('F3 自动化总览：列表/状态/脱敏/启停暂停/立即运行/历史
   const { page, errors } = opened;
   await page.click('#nav-triggers');
   await page.waitForSelector('#automation-drawer:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#trg-from-draft').isHidden(), true, '无当前草稿时不显示从草稿保存');
+  const overview = await page.evaluate(() => ({
+    newBtn: document.getElementById('trg-new'),
+    editorHidden: document.getElementById('trg-form')?.hidden === true,
+    text: document.getElementById('automation-drawer')?.innerText || '',
+  }));
+  assert.equal(overview.newBtn, null, '总览不再有大表单新建入口');
+  assert.equal(overview.editorHidden, true, '自动化编辑器在总览隐藏');
+  assert.equal(overview.text.includes('触发器'), false, '可见文案不再叫触发器');
 
-  // 新建自动化：类型选项禁用 GitHub；沙箱仅继承或更严；fullAccess 禁止说明；预算夹紧提示
-  await page.click('#trg-new');
-  const formInfo = await page.evaluate(() => {
-    const type = document.getElementById('trg-type');
-    const sandbox = document.getElementById('trg-sandbox');
-    return {
-      githubDisabled: type?.querySelector('option[value="github"]')?.disabled,
-      types: [...(type?.options || [])].map((o) => o.value),
-      sandboxOffDisabled: sandbox?.querySelector('option[value="off"]')?.disabled,
-      sandboxOptions: [...(sandbox?.options || [])].map((o) => [o.value, o.disabled]),
-      note: document.getElementById('trg-auth-note')?.textContent || '',
-    };
+  // 创建自动化（后台授权边界不变）：列表人话展示何时运行、绑定版本指纹
+  const workflow = ready.workflows.list()[0];
+  const created = createTrigger(ready, {
+    name: '定时巡检自动化',
+    type: 'schedule',
+    enabled: true,
+    schedule: { everySec: 300 },
+    params: { target: 'release' },
+    permissions: { fullAccess: false, sandboxMode: 'required' },
   });
-  assert.equal(formInfo.githubDisabled, true);
-  assert.deepEqual(formInfo.types, ['schedule', 'file', 'webhook', 'manual', 'runComplete', 'mcp', 'github']);
-  assert.equal(formInfo.sandboxOffDisabled, true, '全局 prefer 时 off 不可选');
-  assert.deepEqual(formInfo.sandboxOptions, [
-    ['inherit', false],
-    ['off', true],
-    ['prefer', false],
-    ['required', false],
-  ]);
-  assert.match(formInfo.note, /完全访问|重新授权/);
-
-  await page.fill('#trg-name', '定时巡检自动化');
-  await page.selectOption('#trg-type', 'schedule');
-  await page.fill('#trg-every', '300');
-  await page.fill('#trg-params', 'target=release');
-  await page.click('#trg-form details.trg-advanced summary');
-  await page.fill('#trg-budget-tokens', '5000');
-  await page.fill('#trg-budget-cost', '100');
-  await page.waitForFunction(() =>
-    (document.getElementById('trg-clamp-note')?.textContent || '').includes('夹紧'),
-  );
-  const clampText = await page.locator('#trg-clamp-note').innerText();
-  assert.match(clampText, /Token 上限/);
-  assert.match(clampText, /费用上限/);
-  await page.selectOption('#trg-sandbox', 'required');
-  await page.click('#trg-save');
-  await page.waitForSelector('#trg-list .trg-item', { timeout: 8_000 });
-  const created = ready.triggers.all().find((item) => item.name === '定时巡检自动化');
-  assert.ok(created, '已创建自动化');
-  assert.equal(created.budget.limits.maxTokens, 1000, '预算被全局上限夹紧');
-  assert.equal(created.budget.limits.maxCostUsd, 5, '预算被全局上限夹紧');
   assert.equal(created.permissions.fullAccess, false);
   assert.equal(created.permissions.sandboxMode, 'required');
   assert.equal(created.workflowVersion, 1);
   assert.ok(created.workflowFingerprint);
-
-  const row = page.locator(`#trg-list .trg-item[data-id="${created.id}"]`);
-  const rowText = await row.innerText();
-  assert.match(rowText, /定时巡检自动化/);
-  assert.match(rowText, /定时/);
-  assert.match(rowText, /已启用/);
-  assert.match(rowText, /绑定 v1/);
-
-  // 口令只写不回显：新建 webhook 自动化
-  await page.click('#trg-new');
-  await page.fill('#trg-name', '外部事件自动化');
-  await page.selectOption('#trg-type', 'webhook');
-  await page.waitForSelector('#trg-secret-field:not([hidden])');
-  await page.fill('#trg-secret', 'sup3r-secret-value');
-  await page.click('#trg-save');
-  await page.waitForFunction(() => document.querySelectorAll('#trg-list .trg-item').length === 2, null, {
-    timeout: 8_000,
+  const webRes = await apiJson(ready, 'POST', '/api/automations', {
+    name: '外部事件自动化',
+    workflowId: workflow.id,
+    type: 'webhook',
+    enabled: true,
+    confirm: true,
+    secret: 'sup3r-secret-value',
+    permissions: { fullAccess: false, sandboxMode: 'inherit' },
   });
+  assert.ok(webRes.status === 201 || webRes.status === 200, `webhook 创建失败: ${webRes.status}`);
   const webhook = ready.triggers.all().find((item) => item.name === '外部事件自动化');
   assert.ok(webhook);
   assert.equal(webhook.secret, 'sup3r-secret-value');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('automation-drawer')?.hidden === true);
+  await page.click('#nav-triggers');
+  await page.waitForSelector(`#trg-list .trg-item[data-id="${created.id}"]`, { timeout: 8_000 });
+  const row = page.locator(`#trg-list .trg-item[data-id="${created.id}"]`);
+  const rowText = await row.innerText();
+  assert.match(rowText, /定时巡检自动化/);
+  assert.match(rowText, /每 5 分钟/);
+  assert.match(rowText, /已启用/);
+  assert.equal(/绑定 v\d/.test(rowText), false, '列表不显示技术版本号');
   const listText = await page.locator('#trg-list').innerText();
   assert.equal(listText.includes('sup3r-secret-value'), false, '列表不回显口令');
-  assert.match(listText, /口令已配置/);
-  await page.locator(`#trg-list .trg-item[data-id="${webhook.id}"]`).click();
-  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '外部事件自动化');
-  assert.equal(await page.inputValue('#trg-secret'), '', '编辑时口令输入框为空');
-  assert.match(await page.locator('#trg-secret-state').innerText(), /已设置口令/);
-
-  // 未保存守卫：行内「运行历史」也不能绕过确认悄悄丢掉当前编辑
-  await page.fill('#trg-name', '未保存-临时名称');
-  const otherRow = page.locator(`#trg-list .trg-item[data-id="${created.id}"]`).locator('xpath=..');
-  await otherRow.locator('[data-action="history"]').click();
-  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
-  await page.click('#unsaved-cancel');
-  await page.waitForFunction(() => !document.querySelector('#unsaved-dialog')?.open);
-  assert.equal(await page.inputValue('#trg-name'), '未保存-临时名称');
-  assert.equal(await page.locator('#trg-history').isHidden(), true);
-  await page.click('#trg-revert');
-  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '外部事件自动化');
+  assert.match(listText, /外部调用时/);
 
   // 文件触发路径脱敏（绝对路径只显示末段名）
   const file = ready.triggers.create(
