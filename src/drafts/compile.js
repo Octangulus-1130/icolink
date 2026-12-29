@@ -88,6 +88,21 @@ function resolveDesign(core) {
 /**
  * 校验并编译 Draft 为 orchestrator.start 输入。纯计算，不启动任何进程。
  */
+function defaultHarnessesOf(draft) {
+  return Array.isArray(draft.defaults?.harnesses)
+    ? draft.defaults.harnesses.filter((id) => typeof id === 'string' && id)
+    : [];
+}
+
+/** 草稿显式给出 defaults.harnesses 时，自动补人/裁判/复核也只能在其中选择（已安装集合内）。 */
+function expansionHarnessIds(available, draft) {
+  const list = Array.isArray(available) ? available : [];
+  const defaults = defaultHarnessesOf(draft);
+  if (!defaults.length || !list.length) return list;
+  const known = new Set(list);
+  return defaults.filter((id) => known.has(id));
+}
+
 export function compileDraft(core, inputDraft, options = {}) {
   const draft = normalizeDraft(inputDraft, { id: inputDraft?.id || '' });
   const shape = validateDraftShape(inputDraft || draft);
@@ -104,8 +119,12 @@ export function compileDraft(core, inputDraft, options = {}) {
   let available = hasHarnessConfig ? availableHarnessIds(core) : null;
   if (allowedSet && available) available = available.filter((id) => allowedSet.has(id));
   const known = hasHarnessConfig ? allKnownHarnessIds(core) : [];
+  const expandable = expansionHarnessIds(available || [], draft);
+  if (available && defaultHarnessesOf(draft).length && !expandable.length) {
+    throw new HttpError(400, '默认 Harness 不存在或未安装', 'draft_harness_unknown');
+  }
   const graphCheck = validateDraftGraph(draft.graph.tasks, {
-    harnessIds: available || [],
+    harnessIds: expandable,
     rawTasks: inputDraft?.graph?.tasks,
   });
   if (!graphCheck.ok) {
@@ -119,7 +138,7 @@ export function compileDraft(core, inputDraft, options = {}) {
     );
   }
 
-  const expanded = expandComposites(draft.graph.tasks, { harnessIds: available || [], problems: [] });
+  const expanded = expandComposites(draft.graph.tasks, { harnessIds: expandable, problems: [] });
   if (expanded.problems.length) {
     const first = expanded.problems[0];
     throw new HttpError(400, first.message, first.code || 'draft_invalid', {
@@ -138,7 +157,7 @@ export function compileDraft(core, inputDraft, options = {}) {
   const moduleExpanded = expandModuleCalls(renderedExpanded, {
     prompt: renderText(draft.prompt, values) || draft.title,
     title: draft.title,
-    harnessIds: available || [],
+    harnessIds: expandable,
     roster: Array.isArray(draft.defaults?.harnesses) ? draft.defaults.harnesses : [],
     capabilityProfiles: core?.config?.capabilityProfiles?.() || {},
     scores: null,
@@ -160,7 +179,7 @@ export function compileDraft(core, inputDraft, options = {}) {
     });
   }
   // 模组/子流程可能引入复合块（parallel/loop/panel/approval 等）：再展开一次，保证只含普通节点。
-  const finalExpand = expandComposites(subflowExpanded.tasks, { harnessIds: available || [], problems: [] });
+  const finalExpand = expandComposites(subflowExpanded.tasks, { harnessIds: expandable, problems: [] });
   if (finalExpand.problems.length) {
     const first = finalExpand.problems[0];
     throw new HttpError(400, first.message, first.code || 'draft_invalid', {

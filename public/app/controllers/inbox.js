@@ -57,6 +57,9 @@ export function createInboxController({
   let itemErrors = new Map();
   let noticeText = '';
   let countTimer = null;
+  let refreshTimer = null;
+  let countInFlight = false;
+  let countQueued = false;
   let bound = false;
   let recoveryBound = false;
 
@@ -85,15 +88,41 @@ export function createInboxController({
   }
 
   async function refreshCount() {
-    if (!state?.token) return;
-    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    if (!state?.token || (document.visibilityState && document.visibilityState !== 'visible')) {
+      countQueued = false;
+      return;
+    }
+    if (countInFlight) {
+      countQueued = true;
+      return;
+    }
+    countInFlight = true;
     try {
       const data = await request('/api/inbox/count');
       state.inboxPendingCount = Math.max(0, Number(data?.pending) || 0);
     } catch {
       /* 计数失败保留上次值，不弹错；列表打开时再显示错误 */
+    } finally {
+      countInFlight = false;
     }
     updateBadge();
+    if (countQueued) {
+      countQueued = false;
+      void refreshCount();
+    }
+  }
+
+  /** 事件触发时的防抖刷新：合并短时间内的审批/运行状态多条更新，避免请求风暴。 */
+  function scheduleCountRefresh(delay = 120) {
+    if (!state?.token) return;
+    if (refreshTimer) window.clearTimeout(refreshTimer);
+    refreshTimer = window.setTimeout(
+      () => {
+        refreshTimer = null;
+        void refreshCount();
+      },
+      Math.max(0, Number(delay) || 0),
+    );
   }
 
   function inboxErrorText(error) {
@@ -673,7 +702,9 @@ export function createInboxController({
 
   window.addEventListener('beforeunload', () => {
     if (countTimer) window.clearInterval(countTimer);
+    if (refreshTimer) window.clearTimeout(refreshTimer);
     countTimer = null;
+    refreshTimer = null;
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void refreshCount();
@@ -693,6 +724,7 @@ export function createInboxController({
     refresh: () => loadList({ reset: true }),
     refreshQuiet,
     refreshCount,
+    scheduleCountRefresh,
     updateBadge,
     bindRecovery: () => {
       recoveryBound = true;

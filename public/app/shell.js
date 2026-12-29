@@ -89,6 +89,36 @@ let approvalCards = null,
   blackboardSummary = null;
 let currentView = '',
   switchingView = false;
+let lastInboxRunSig = '';
+
+/** 只提取会影响收件箱派生条目（审批/决定/预算/人工复核/失败）的运行字段，避免流式更新造成轮询风暴。 */
+function inboxRunSignature(run) {
+  const approvals = Array.isArray(run?.approvals) ? run.approvals : [];
+  const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  return JSON.stringify([
+    run?.id || '',
+    run?.state || '',
+    run?.outcome || '',
+    run?.decisionGate?.pending ? 'decision-pending' : '',
+    run?.budget?.paused ? 'budget-paused' : '',
+    approvals.map((approval) => `${approval?.nodeId || ''}:${approval?.status || ''}`),
+    tasks.filter((task) => task?.needsHuman === true).map((task) => task.id),
+    steps.map((step) => {
+      const reviews = Array.isArray(step?.reviews) ? step.reviews : [];
+      return `${step?.id || ''}:${step?.needsHuman ? 1 : 0}:${reviews.length}:${reviews
+        .map((review) => review?.status || '')
+        .join('+')}`;
+    }),
+  ]);
+}
+
+function refreshInboxOnRunChange(run) {
+  const sig = inboxRunSignature(run);
+  if (sig === lastInboxRunSig) return;
+  lastInboxRunSig = sig;
+  inboxController?.scheduleCountRefresh?.();
+}
 
 /** 工作目录切换后同步所有读取 state.cwd 的组件（composer 标签 / 侧栏状态分组 / Workbench / 预检）。 */
 function syncCwdChrome() {
@@ -603,11 +633,13 @@ function createViewControllers() {
     onRunUpdated: (run) => {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
       blackboardSummary?.show(run?.id || '', run);
+      refreshInboxOnRunChange(run);
     },
     onRunSettled: (run) => {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
       blackboardSummary?.show(run?.id || '', run);
       blackboardSummary?.refresh?.({ force: true });
+      refreshInboxOnRunChange(run);
     },
     notify: toast,
     errorText: errText,
@@ -736,6 +768,9 @@ function createViewControllers() {
     },
     onLocate: (nodeId) => {
       if (state.run?.id) workbenchController?.openBlackboard?.(state.run.id, nodeId);
+    },
+    onPendingChange: () => {
+      inboxController?.scheduleCountRefresh?.();
     },
   });
   blackboardSummary = createBlackboardSummary({

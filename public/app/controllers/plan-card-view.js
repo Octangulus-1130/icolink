@@ -547,15 +547,21 @@ export function renderPlanCard({
     frag.append(meta);
 
     const rationale = draft.rationale;
-    if (rationale?.summary || (rationale?.reasons || []).length || (rationale?.warnings || []).length) {
+    const planWarnings = Array.isArray(rationale?.warnings) ? rationale.warnings.slice(0, 8) : [];
+    if (planWarnings.length) {
+      const warningBox = el('div', 'plan-warnings-inline');
+      warningBox.setAttribute('role', 'status');
+      for (const warn of planWarnings) {
+        warningBox.append(el('p', 'plan-warning-inline', `⚠ ${t(String(warn?.text || warn?.code || ''))}`));
+      }
+      frag.append(warningBox);
+    }
+    if (rationale?.summary || (rationale?.reasons || []).length) {
       const details = el('details', 'plan-rationale');
       details.append(el('summary', '', t('理由与说明')));
       if (rationale.summary) details.append(el('p', 'plan-reason', rationale.summary));
       for (const reason of (rationale.reasons || []).slice(0, 8)) {
         details.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
-      }
-      for (const warn of (rationale.warnings || []).slice(0, 8)) {
-        details.append(el('p', 'plan-warning', `⚠ ${warn.text || warn.code}`));
       }
       frag.append(details);
     }

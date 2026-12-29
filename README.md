@@ -153,6 +153,17 @@ Phase F3 在 F1/F2 基础上补齐前端收尾能力；只改前端与最小样�
 - **测试与视觉**：纯模型单测 `test/f3-models.test.js`（审批卡状态/动作/过期/错误、inbox 条目/动作/过滤/分页/脱敏、黑板归一/过滤/冲突/容量/安全渲染/panel 摘要、trigger 校验/摘要、自动化授权/预算夹紧/沙箱/重授权/脱敏）与 `test/f3-backend.test.js`（GraphPatch updateTrigger 允许 trigger.permissions/params 且拒绝越权字段、draftGraphView trigger 投影、模板模型 trigger 往返）；E2E `e2e/f3-approval-inbox.e2e.mjs`、`e2e/f3-blackboard.e2e.mjs`、`e2e/f3-automations.e2e.mjs` 已纳入 `npm run test:e2e`；多视口截图矩阵 `e2e/f3-visual.mjs`（light/dark × 1440/1280/960/390，输出 `e2e/shots/*-f3-*.png`，覆盖 trigger 节点、审批卡、收件箱、黑板摘要/检查器、自动化总览）带横向溢出/越界/小字/模态审计。
 - **最终 Phase F 状态与已知限制（诚实说明）**：F1/F2/F3 前端批次已全部交付，但**未做/限制**：① 未进行真实 Harness CLI 真机端到端验证（测试全部使用假 Harness/受控 orchestrator 模拟，不消耗真实额度）；② GitHub 触发器保持禁用/不可选，未启用任何 GitHub 轮询或公网 webhook 监听；③ `auto` 派活/探索采样与工作区隔离/合并者未实现（需后续单独批准）；④ 运行期原生 `loop` 仍为展开式等价实现，`nodes steer` 仅写有界日志未做运行期模型上下文注入；⑤ 模板编辑器仅对 trigger 做最小属性识别/编辑，完整 trigger 编辑与自动化保存以草稿/自动化总览为主；⑥ 黑板检查器展示运行级条目，面板轮次/早停/共识来自运行任务与主持人结构化输出，未额外持久化新的总结字段；⑦ 收件箱抽屉对非当前查看运行的处置同步依赖运行快照/列表刷新（SSE 仅覆盖当前线程），未做跨运行全局推送；⑧ 未新增后端契约，现有 `/api/triggers` 兼容别名仍被前端总览内部沿用（与 `/api/automations` 共用同一服务层）。
 
+## 真机验收后修复（2026-12-29，未发版，版本号仍为 2.5.0）
+
+针对 2026-12-29 真实 Harness 真机验收报告中的非阻塞项做的最小修复；不改已冻结 API 契约语义、不自动放行复核、不宣称已发版：
+
+- **自动规划/补足限定在用户勾选的 Harness 集合**：用户显式勾选非空集合（`harnessIds`，前端「模型 · 已选 N」）时，`src/planner/*` 与 `src/modules/builders.js` 的自动规划、模组补足、讨论/并行/复核/测试修复的候选只从勾选且在册可用的集合中选择；未勾选（空数组/全部）时仍使用全部已探测可用 Harness。勾选集合不足以满足硬约束时不静默越界、也不放宽独立性：讨论/并行降级单任务并给出 `selected_subset_insufficient` 警告；计划-执行-复核省略独立复核并给出 `selected_subset_missing_reviewer` 警告；测试-修复省略独立验证并给出 `selected_subset_missing_verifier` 警告（均拒绝同 Harness 自审/自验）。计划卡把警告以紧凑内联提示显示（不藏在折叠详情、不弹模态），中文/英文文案已同步 `public/i18n.js`。计划卡/改图的手动改派仍可显式选择集合外但已安装的 Harness，并保持可见。
+- **复核范围收敛到上游节点交付物**：`mod_plan_execute_summary` 的执行节点说明标注「本节点职责/复核范围/用户需求背景/交付要求」，复核说明只针对被复核的上游执行节点产出；`buildReviewPrompt`/`deriveReviewCriteria` 增加「评审范围」并明确不把未执行的下游步骤、其他并行节点、独立复核或最终汇总当作本节点缺失；`mod_review_revise`/review 规则的复核说明同样收敛。独立复核、PASS/REQUEST_CHANGES/REJECT/UNREVIEWED 语义及 REJECT 阻断下游的既有安全行为保持不变（不放宽、不无条件放行）。
+- **改图负例的 422 浏览器 console 提示（契约冻结下的如实说明）**：歧义/不支持/普通消息回退/未知 Harness 等负例仍由后端返回 422（API 契约不变）；Chromium 会把任意 4xx `fetch` 响应记录为浏览器原生的 `Failed to load resource: 422`，前端 JavaScript 无法在不改状态码或跳过服务端校验的前提下消除。前端已确认这些负例走内联差异卡/回退逻辑，不弹重复 toast、不产生 JS `pageerror` 或 `unhandledrejection`；相关断言见 `e2e/postacceptance-fixes.e2e.mjs`。如需彻底消除需后续版本明确允许调整 API 状态契约（本轮不做）。
+- **收件箱徽标在审批/决定/预算/人工复核出现时及时刷新**：审批卡首次渲染出 pending 审批，或当前运行更新出现决定闸门待处理、预算暂停、人工复核/复核状态变化时，经 120ms 防抖 + 在途合并调用既有 `GET /api/inbox/count`（`inboxController.scheduleCountRefresh`），与 15s 低频轮询并存但不叠加请求风暴；`e2e/postacceptance-fixes.e2e.mjs` 断言审批/决定/预算/人工复核打开后无需手动刷新徽标即更新且后续倒计时重绘不再发请求。
+- **测试与视觉**：新增 `test/postacceptance-fixes.test.js`、`e2e/postacceptance-fixes.e2e.mjs`（已纳入 `npm run test:e2e`），并更新 `test/planner-phase1.test.js` 中依赖旧「勾选单 Harness 仍自动补足集合外复核者」行为的用例；UI 警告样式见 `public/styles/f1.css`，截图 `e2e/shots/*-fix-*.png`（本地）。
+- **已知限制更新**：①②仍保留：GitHub 触发器禁用/未启用任何 GitHub 轮询或公网 webhook；`auto` 派活/探索、工作区隔离/合并、原生运行期 loop、`nodes steer` 运行期注入、完整 trigger 模板编辑器、收件箱跨运行全局推送等仍为后续项；真实 Harness 真机验收已另行完成（见工作区根 `真实Harness验收报告-2026-12-29.md`）。
+
 ## 同一话题继续多轮对话
 
 一次协作结束后，输入框里**再发一条会接着当前话题往下讲**（第 N+1 轮），不再一输入就另开话题；新流程把每一轮作为普通 Thread Turn/Draft 管理，旧四模式兼容运行也支持同话题续轮（由旧模式策略/旧运行投影只读兼容）。

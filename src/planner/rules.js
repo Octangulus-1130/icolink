@@ -2,19 +2,35 @@
 import { instantiateModule } from '../modules/registry.js';
 import { evidenceOf, EVIDENCE } from '../task-graph/assign.js';
 import { cnToInt } from './complexity.js';
+import {
+  MISSING_REVIEWER_TEXT,
+  MISSING_VERIFIER_TEXT,
+  SUBSET_INSUFFICIENT_TEXT,
+  activeRoster,
+  makeWarnings,
+  missingReviewerWarning,
+  missingVerifierWarning,
+  selectedHarnessIds,
+  subsetInsufficientWarning,
+} from './warnings.js';
+
+export { MISSING_REVIEWER_TEXT, MISSING_VERIFIER_TEXT, SUBSET_INSUFFICIENT_TEXT };
 
 const CAP_REQUIRES = [''];
 
+function insufficientSingle(ctx, warning) {
+  const base = singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
+  const extra = warning ? [warning] : [];
+  return { ...base, warnings: makeWarnings(ctx, [...(base.warnings || []), ...extra]) };
+}
+
 function rosterPool(ctx) {
-  const roster = Array.isArray(ctx.roster) ? ctx.roster : [];
   const profiles = ctx.capabilityProfiles || {};
   const patterns = ctx.scores && typeof ctx.scores === 'object' ? ctx.scores : {};
-  const preference = new Map((ctx.harnessIds || []).map((id, index) => [id, index]));
+  const preference = new Map(selectedHarnessIds(ctx).map((id, index) => [id, index]));
   const items = [];
-  for (const item of roster) {
-    const id = item?.id;
-    if (!id || item.detected === false) continue;
-    if (item.enabled === false) continue;
+  for (const item of activeRoster(ctx)) {
+    const id = item.id;
     const profile = profiles[id] || null;
     let hardReject = false;
     let proven = 0;
@@ -170,31 +186,9 @@ function scoreWhy(ctx, harnessId, base) {
   return base;
 }
 
-function makeWarnings(ctx, warnCodes) {
-  const out = [];
-  for (const item of warnCodes) {
-    if (!item) continue;
-    if (typeof item === 'string') {
-      if (item === 'token_unresolved') {
-        out.push({
-          code: 'token_unresolved',
-          text: ctx.unresolvedText || '未找到指定 Harness，已按能力自动选择',
-        });
-      } else if (item === 'harness_auto_filled') {
-        out.push({ code: 'harness_auto_filled', text: '参与者未全部指定，已按能力自动补足' });
-      } else if (item === 'value_clamped') {
-        out.push({ code: 'value_clamped', text: '参数超出范围，已自动调整' });
-      } else {
-        out.push({ code: 'planner_warning', text: String(item).slice(0, 200) });
-      }
-    } else if (item && item.code) out.push(item);
-  }
-  return out;
-}
-
 function singleRule(ctx, { ruleId = 'single', mode = 'fast-path' } = {}) {
   const ranked = rankHarnesses(ctx);
-  const harness = (ctx.harnessIds || [])[0] || ranked[0]?.id || '';
+  const harness = ranked[0]?.id || (ctx.harnessIds || [])[0] || '';
   const result = instantiateModule(
     'mod_single_task',
     {
@@ -243,8 +237,8 @@ function pickParticipants(ctx, ranked, excludeIds, count) {
 
 function discussRule(ctx, mode) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
-  const reviewHit = parseNamedPerson(ctx.prompt, ctx.roster, { review: true });
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
+  const reviewHit = parseNamedPerson(ctx.prompt, activeRoster(ctx), { review: true });
   const unresolved = [];
   const reviewer = reviewHit?.item?.id || '';
   if (reviewHit && !reviewHit.resolved) {
@@ -266,7 +260,7 @@ function discussRule(ctx, mode) {
   }
   participantIds = [...new Set(participantIds)].slice(0, 8);
   if (participantIds.length < 2) {
-    return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
+    return insufficientSingle(ctx, subsetInsufficientWarning(ctx));
   }
   const rounds = parseRounds(ctx.prompt, 2);
   const consensus = parseConsensus(ctx.prompt);
@@ -373,8 +367,8 @@ function discussRule(ctx, mode) {
 
 function parallelCompareRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
-  const reviewHit = parseNamedPerson(ctx.prompt, ctx.roster, { review: true });
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
+  const reviewHit = parseNamedPerson(ctx.prompt, activeRoster(ctx), { review: true });
   const exclude = new Set([reviewHit?.item?.id].filter(Boolean));
   let ids = mentions.map((x) => x.id).filter((id) => !exclude.has(id));
   const versionCount = /([两二三四])\s*版/.exec(ctx.prompt || '');
@@ -383,7 +377,7 @@ function parallelCompareRule(ctx) {
     ids = [...ids, ...pickParticipants(ctx, ranked, new Set([...exclude, ...ids]), want - ids.length)];
   }
   ids = [...new Set(ids)].slice(0, 8);
-  if (ids.length < 2) return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
+  if (ids.length < 2) return insufficientSingle(ctx, subsetInsufficientWarning(ctx));
   const synthesizer = reviewHit?.item?.id || ranked.find((h) => !ids.includes(h.id))?.id || ids[0];
   const result = instantiateModule(
     'mod_parallel_compare',
@@ -435,8 +429,8 @@ function parallelCompareRule(ctx) {
 
 function planExecuteRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const reviewHit = parseNamedPerson(ctx.prompt, ctx.roster, { review: true });
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const reviewHit = parseNamedPerson(ctx.prompt, activeRoster(ctx), { review: true });
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
   const exclude = new Set([reviewHit?.item?.id].filter(Boolean));
   let execIds = mentions.map((x) => x.id).filter((id) => !exclude.has(id));
   const planner = execIds.length
@@ -450,11 +444,7 @@ function planExecuteRule(ctx) {
   }
   if (!execIds.length) return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
   let reviewer = reviewHit?.item?.id || '';
-  if (!reviewer)
-    reviewer =
-      ranked.find((h) => h.id !== planner && !execIds.includes(h.id))?.id ||
-      ranked.find((h) => h.id !== planner)?.id ||
-      '';
+  if (!reviewer) reviewer = ranked.find((h) => h.id !== planner && !execIds.includes(h.id))?.id || '';
   const result = instantiateModule(
     'mod_plan_execute_summary',
     {
@@ -516,11 +506,14 @@ function planExecuteRule(ctx) {
 
 function reviewRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
-  const reviewHit = parseNamedPerson(ctx.prompt, ctx.roster, { review: true });
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
+  const reviewHit = parseNamedPerson(ctx.prompt, activeRoster(ctx), { review: true });
   const maker = mentions[0]?.id || ranked[0]?.id || '';
   let reviewer = reviewHit?.item?.id || '';
   if (!reviewer) reviewer = ranked.find((h) => h.id !== maker)?.id || '';
+  if (!reviewer && selectedHarnessIds(ctx).length) {
+    return insufficientSingle(ctx, missingReviewerWarning(ctx));
+  }
   const unresolved = reviewHit && !reviewHit.resolved ? [reviewHit.token] : [];
   const parsedRevisions = parseMaxRevisions(ctx.prompt, 1);
   const result = instantiateModule(
@@ -531,7 +524,7 @@ function reviewRule(ctx) {
       reviewerHarness: reviewer,
       maxRevisions: parsedRevisions,
       independence: 'different-harness',
-      acceptance: String(ctx.prompt || '').slice(0, 400),
+      acceptance: `只评审实现节点自身产出是否满足该任务要求（不要把未执行的下游步骤/整段流程当作本节点缺失）：${String(ctx.prompt || '').slice(0, 300)}`,
     },
     ctx,
     'm1',
@@ -585,9 +578,11 @@ function reviewRule(ctx) {
 
 function testFixRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
   const fixer = mentions[0]?.id || ranked[0]?.id || '';
-  const verifier = ranked.find((h) => h.id !== fixer)?.id || fixer || '';
+  const distinctVerifier = ranked.find((h) => h.id !== fixer)?.id || '';
+  if (!distinctVerifier) return insufficientSingle(ctx, missingVerifierWarning(ctx));
+  const verifier = distinctVerifier;
   const maxIterations = Math.max(1, Math.min(5, parseRounds(ctx.prompt, 2) || 2));
   const result = instantiateModule(
     'mod_test_fix_loop',
@@ -635,7 +630,7 @@ function testFixRule(ctx) {
 
 function researchRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
   const sources = (mentions.length ? mentions.map((m) => m.id) : ranked.map((h) => h.id)).slice(0, 6);
   if (!sources.length) return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
   const synthesizer = ranked.find((h) => !sources.includes(h.id))?.id || sources[0];
@@ -683,7 +678,7 @@ function researchRule(ctx) {
 
 function approvalRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const harness = (ctx.harnessIds || [])[0] || ranked[0]?.id || '';
+  const harness = ranked[0]?.id || (ctx.harnessIds || [])[0] || '';
   const promptText = String(ctx.prompt || '')
     .replace(/\s+/g, ' ')
     .slice(0, 120);
@@ -728,7 +723,7 @@ function approvalRule(ctx) {
 
 function fanoutRule(ctx) {
   const ranked = rankHarnesses(ctx);
-  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const mentions = mentionsInOrder(ctx.prompt, activeRoster(ctx));
   const participants = (
     mentions.length
       ? mentions.map((m) => ({ harnessId: m.id }))
@@ -814,4 +809,4 @@ export function selectRule(ctx, { planMode = 'auto' } = {}) {
   return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
 }
 
-export { singleRule as buildSingleRule };
+export { singleRule as buildSingleRule, makeWarnings };

@@ -15,11 +15,13 @@ export function createApprovalCards({
   approvalService,
   onRefreshRun = () => {},
   onLocate = () => {},
+  onPendingChange = () => {},
 } = {}) {
   const box = host || document.getElementById('approval-cards');
   let runRef = null;
   let graphViewRef = null;
   let lastSig = '';
+  let lastPendingSig = '';
   let busyKey = '';
   let rejectArmed = '';
   let errors = new Map();
@@ -167,6 +169,7 @@ export function createApprovalCards({
       box.hidden = true;
       box.replaceChildren();
       lastSig = '';
+      lastPendingSig = '';
       stopTimer();
       return;
     }
@@ -176,7 +179,20 @@ export function createApprovalCards({
       box.replaceChildren();
       lastSig = '';
       stopTimer();
+      if (lastPendingSig) {
+        lastPendingSig = '';
+        onPendingChange({ runId: run.id, pending: 0 });
+      }
       return;
+    }
+    const pendingSig = models
+      .filter((model) => model.pending)
+      .map((model) => `${run.id}:${model.nodeId}`)
+      .sort()
+      .join(',');
+    if (pendingSig !== lastPendingSig) {
+      lastPendingSig = pendingSig;
+      onPendingChange({ runId: run.id, pending: pendingSig ? pendingSig.split(',').length : 0 });
     }
     const sig = JSON.stringify([
       run.id,
@@ -317,6 +333,7 @@ export function createApprovalCards({
       currentRunIdBound = '';
       graphViewRef = null;
       lastSig = '';
+      lastPendingSig = '';
       errors.clear();
       noticed.clear();
       busyKey = '';

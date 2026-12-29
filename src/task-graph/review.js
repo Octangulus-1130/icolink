@@ -196,7 +196,7 @@ export function deriveReviewCriteria(task, { artifacts = null } = {}) {
   if (requirements) {
     criteria.push({
       name: '任务要求已覆盖',
-      check: `逐条核对任务要求：${text(requirements, 200)}`,
+      check: `只按该节点职责核对任务要求（不把未执行的下游步骤、其他并行节点或最终汇总当作本节点缺失）：${text(requirements, 200)}`,
     });
   }
   const expected = Array.isArray(task?.expectedOutput) ? task.expectedOutput : [];
@@ -244,6 +244,11 @@ export function buildReviewPrompt(
     '你是一名独立复核者。你的职责是挑出问题，不是鼓励作者。',
     '只依据下面给出的材料判断，不要假设材料之外还有别的成果。',
     '',
+    '## 评审范围',
+    '- 只评审被复核节点自身交付物是否满足该节点的任务、职责与交付要求（上游交付物）。',
+    '- 不要把未执行的下游步骤、其他并行节点、独立复核或最终汇总当作本节点缺失。',
+    '- 如果节点要求里说明了本节点只是分工步骤，只按该步骤的职责判断；整段流程里属于其他节点的产出不是本节点的验收项。',
+    '',
     '## 任务要求',
     requirements,
     '',
@@ -267,7 +272,7 @@ export function buildReviewPrompt(
   }
   lines.push(
     '## 判断标准',
-    '- 是否完整覆盖了任务要求，有没有明显遗漏',
+    '- 是否完整覆盖了该节点自身的任务要求，有没有明显遗漏（下游/其他节点职责不算缺失）',
     '- 要求的产出文件是否真的存在',
     '- 结论是否有依据，还是只有断言',
     '- 是否存在明显错误或与要求矛盾之处',

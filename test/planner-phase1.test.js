@@ -121,7 +121,7 @@ test('Planner 快路径：单任务/讨论/并行/复核/计划执行/旧模式�
       expectRule: 'plan_parallel_review',
       expectMode: 'module',
     },
-    { prompt: '让不存在的人复核', harnessIds: ['alpha'], expectRule: 'review_loop', expectMode: 'module' },
+    { prompt: '让不存在的人复核', harnessIds: [], expectRule: 'review_loop', expectMode: 'module' },
   ];
   for (const item of cases) {
     const res = await planDraft(core, baseRequest({ prompt: item.prompt, harnessIds: item.harnessIds }));
@@ -161,7 +161,12 @@ test('Planner 快路径：单任务/讨论/并行/复核/计划执行/旧模式�
   );
   assert.ok(
     unknown.draft.rationale.warnings.some((w) =>
-      ['harness_auto_filled', 'token_unresolved'].includes(w.code),
+      [
+        'harness_auto_filled',
+        'token_unresolved',
+        'selected_subset_insufficient',
+        'selected_subset_missing_reviewer',
+      ].includes(w.code),
     ),
   );
   // planMode single 强制单节点

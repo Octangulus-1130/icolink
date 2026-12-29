@@ -11,15 +11,29 @@ function pid(prefix, local) {
 }
 
 function rosterIds(ctx) {
-  const ids = [];
+  const selected = [];
   for (const id of ctx?.harnessIds || []) {
-    if (typeof id === 'string' && id && !ids.includes(id)) ids.push(id);
+    if (typeof id === 'string' && id && !selected.includes(id)) selected.push(id);
   }
+  const available = [];
   for (const item of ctx?.roster || []) {
-    if (item && typeof item.id === 'string' && item.detected !== false && !ids.includes(item.id))
-      ids.push(item.id);
+    if (
+      item &&
+      typeof item.id === 'string' &&
+      item.detected !== false &&
+      item.enabled !== false &&
+      !available.includes(item.id)
+    ) {
+      available.push(item.id);
+    }
   }
-  return [...new Set(ids)];
+  // 用户显式勾选了子集：自动补足只从勾选且在册可用的集合里选；未勾选（空）才用全部可用。
+  if (selected.length) {
+    if (!available.length) return selected;
+    const known = new Set(available);
+    return selected.filter((id) => known.has(id));
+  }
+  return available;
 }
 
 function participantFrom(entry, fallbackRole, _index) {
@@ -135,7 +149,9 @@ export const BUILDERS = {
             reviewerHarness: reviewer,
             maxRevisions: params.maxRevisions ?? 1,
             independence: params.independence || 'different-harness',
-            instruction: params.acceptance || '独立复核实现是否正确、完整、可维护，指出问题并给出修订要求。',
+            instruction:
+              params.acceptance ||
+              '只复核被复核节点（上游交付物）是否满足该节点职责与要求，不要把未执行的下游步骤/整段流程当作本节点缺失；指出问题并给出修订要求。',
           },
         },
       ],
@@ -248,11 +264,17 @@ export const BUILDERS = {
     executors.forEach((harnessId, index) => {
       const id = pid(prefix, `exec${index + 1}`);
       execIds.push(id);
+      const execTitle = executors.length > 1 ? `执行 ${index + 1}` : '执行';
       nodes.push({
         id,
         kind: 'agent',
-        title: executors.length > 1 ? `执行 ${index + 1}` : '执行',
-        description: `${ctx.prompt || ''}\n\n按计划完成你的执行部分，输出改动要点、验证方式与遗留风险。`,
+        title: execTitle,
+        description: [
+          `【本节点职责】只完成「${execTitle}」这一分工步骤的产出，不要代替其他并行节点、独立复核或最终汇总。`,
+          '【复核范围】如本节点被独立复核，只评审本节点产出是否满足该节点职责与交付要求；不要把未执行的下游步骤、其他并行节点、最终汇总或整段流程要求当作本节点缺失。',
+          `【用户需求背景（仅供理解，不要求本节点独自完成整个流程）】\n${ctx.prompt || ''}`,
+          '【交付要求】按计划完成你的执行部分，输出改动要点、验证方式与遗留风险。',
+        ].join('\n\n'),
         assignedHarness: harnessId || null,
         dependencies: [planId],
       });
@@ -271,7 +293,8 @@ export const BUILDERS = {
           reviewerHarness: reviewer,
           maxRevisions: 1,
           independence: 'different-harness',
-          instruction: '独立复核执行结果是否正确、完整，指出问题并给出修订要求。',
+          instruction:
+            '只复核被复核节点（上游执行节点）自身的产出是否满足该节点职责与交付要求；不要把未执行的下游步骤、其他并行节点、最终汇总或整段流程要求当作本节点缺失；指出该节点产出自身的问题与修订要求。',
         },
       });
       reviewDeps = [...execIds, reviewId];
@@ -403,7 +426,7 @@ export const BUILDERS = {
   mod_test_fix_loop(params, ctx, prefix) {
     const pool = rosterIds(ctx);
     const fixer = params.fixerHarness || pool[0] || '';
-    const verifier = params.verifierHarness || pool.find((id) => id !== fixer) || fixer || '';
+    const verifier = params.verifierHarness || pool.find((id) => id !== fixer) || '';
     const acceptance = String(params.acceptance || 'PASS').slice(0, 40) || 'PASS';
     const maxIterations = Math.max(1, Math.min(5, Number(params.maxIterations) || 2));
     const instruction = [ctx.prompt || '', params.instruction || ''].filter(Boolean).join('\n\n');

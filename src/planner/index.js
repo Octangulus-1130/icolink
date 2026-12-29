@@ -5,7 +5,7 @@ import { normalizeDraft, normalizeNode } from '../drafts/schema.js';
 import { validateDraftGraph } from '../drafts/validate.js';
 import { expandComposites } from '../drafts/expand.js';
 import { scoreComplexity, overlapThresholds } from './complexity.js';
-import { rankHarnesses, selectRule, singleTaskFallback } from './rules.js';
+import { rankHarnesses, selectRule, singleTaskFallback, makeWarnings } from './rules.js';
 import { callPlannerLlm } from './llm.js';
 import { instantiateModule } from '../modules/registry.js';
 
@@ -173,10 +173,94 @@ function normalizePlannerNodes(nodes) {
   return (Array.isArray(nodes) ? nodes : []).map((item, index) => normalizeNode(item, index));
 }
 
+function addHarnessRef(used, value) {
+  if (typeof value === 'string' && value) used.add(value);
+}
+
+function addHarnessItems(used, list) {
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    if (typeof item === 'string') addHarnessRef(used, item);
+    else if (item && typeof item === 'object') addHarnessRef(used, item.harnessId);
+  }
+}
+
+function collectParamsRefs(used, params, visit) {
+  if (!params || typeof params !== 'object') return;
+  for (const key of ['participants', 'sources', 'executors']) addHarnessItems(used, params[key]);
+  for (const key of [
+    'harnessId',
+    'makerHarness',
+    'reviewerHarness',
+    'fixerHarness',
+    'verifierHarness',
+    'plannerHarness',
+    'synthesizerHarness',
+    'finalSynthesizer',
+    'primary',
+  ]) {
+    addHarnessRef(used, params[key]);
+  }
+  addHarnessItems(used, params.fallbacks);
+  if (params.body && Array.isArray(params.body.tasks)) params.body.tasks.forEach(visit);
+}
+
+function collectHarnessRefs(nodes) {
+  const used = new Set();
+  const visit = (node) => {
+    if (!node || typeof node !== 'object') return;
+    for (const key of [
+      'assignedHarness',
+      'reviewer',
+      'reviewerHarness',
+      'synthesizerHarness',
+      'finalSynthesizer',
+    ]) {
+      addHarnessRef(used, node[key]);
+    }
+    addHarnessItems(used, node.participants);
+    if (node.retryPolicy && typeof node.retryPolicy === 'object') {
+      addHarnessRef(used, node.retryPolicy.fallbackHarness);
+      addHarnessItems(used, node.retryPolicy.fallbackChain);
+    }
+    if (node.fanOut && typeof node.fanOut === 'object') addHarnessItems(used, node.fanOut.participants);
+    collectParamsRefs(used, node.params, visit);
+    if (Array.isArray(node.tasks)) node.tasks.forEach(visit);
+  };
+  (Array.isArray(nodes) ? nodes : []).forEach(visit);
+  return used;
+}
+
 function validateBuilt(ctx, nodes) {
   if (!nodes.length)
     return { ok: false, code: 'draft_empty', problems: [{ code: 'draft_empty', message: '规划未产出节点' }] };
-  return validateDraftGraph(nodes, { harnessIds: ctx.harnessIds || [] });
+  const check = validateDraftGraph(nodes, { harnessIds: ctx.harnessIds || [] });
+  if (!check.ok) return check;
+  // 自动规划的每个执行者/参与者/复核者都必须落在可用范围：
+  // 勾选非空时只能是勾选集合；未勾选时只能是已探测可用的 roster。
+  const allowed = new Set(
+    (ctx.harnessIds || []).length
+      ? ctx.harnessIds
+      : (ctx.roster || [])
+          .filter((item) => item && item.id && item.detected !== false && item.enabled !== false)
+          .map((item) => item.id),
+  );
+  if (allowed.size) {
+    const outside = [...collectHarnessRefs(nodes)].filter((id) => !allowed.has(id));
+    if (outside.length) {
+      return {
+        ok: false,
+        code: 'harness_outside_selection',
+        problems: [
+          {
+            code: 'harness_outside_selection',
+            message: `自动规划只能使用已选/可用 Harness，越界：${outside.slice(0, 4).join('、')}`,
+          },
+        ],
+      };
+    }
+  }
+  return check;
 }
 
 function fallbackPlan(ctx, { from, reason, message, harnessId, usage, durationMs, complexity }) {
@@ -263,8 +347,12 @@ export async function planDraft(core, request = {}) {
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
   if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
 
-  const roster = rosterOf(core, request);
-  const harnessIds = resolveHarnessIds(request, roster);
+  const fullRoster = rosterOf(core, request);
+  const harnessIds = resolveHarnessIds(request, fullRoster);
+  // 用户勾选了子集（非空）时，自动规划/补足只能看到这份子集；未勾选才用全部已探测 roster。
+  const roster = harnessIds.length
+    ? fullRoster.filter((item) => item && harnessIds.includes(item.id))
+    : fullRoster;
   const settings = request.settings?.planner || core?.config?.settings?.planner || {};
   const thresholds = { ...DEFAULT_THRESHOLDS, ...overlapThresholds(settings.thresholds || {}) };
   const llmEnabled = settings.llm?.enabled === 'off' ? 'off' : 'auto';
@@ -357,10 +445,7 @@ export async function planDraft(core, request = {}) {
         moduleId,
         summary: `使用模组 ${moduleId}`,
         reasons: [{ code: 'user_named_harness', text: `你显式选择了模组 ${moduleId}` }],
-        warnings: (result.warnings || []).map((text) => ({
-          code: 'planner_warning',
-          text: String(text).slice(0, 200),
-        })),
+        warnings: makeWarnings(ctx, result.warnings || []),
         assignment: [],
       };
       mode = 'module';

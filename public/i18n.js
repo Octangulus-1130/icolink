@@ -8,6 +8,12 @@
 
 const EN = {
   '计划卡模块不可用，无法生成草稿': 'Plan card is unavailable; cannot create a draft.',
+  '已选模型集合不足以组成并行/讨论，已降级为单任务；不会自动使用未勾选 Harness，可在计划卡手动改派。':
+    'The selected harness subset is too small for a parallel/discussion workflow; downgraded to a single task. Unselected harnesses are not used automatically; you can still reassign manually in the plan card.',
+  '已选模型集合缺少独立复核所需的其他 Harness；未执行独立复核（不会同 Harness 自审），可在计划卡手动改派或勾选更多模型。':
+    'The selected harness subset lacks another harness for independent review; independent review was skipped (no same-harness self-review). You can reassign manually in the plan card or select more models.',
+  '已选模型集合缺少独立验证所需的其他 Harness；已降级为单任务（不会同 Harness 自验），可在计划卡手动改派或勾选更多模型。':
+    'The selected harness subset lacks another harness for an independent verifier; downgraded to a single task (no same-harness self-verification). You can reassign manually in the plan card or select more models.',
   /* ── Phase F1 使用指南与计划卡补充 ─────────────────────── */
   '发送后先生成可编辑的计划卡（不会自动运行）；在计划卡里可以改执行者、调轮数/预算、添加或删除节点，再点唯一主按钮「确认并运行」。':
     'Sending first creates an editable plan card (nothing runs yet). Change the executor, rounds/budget, or add/remove nodes, then click the single primary button “Confirm and run”.',
