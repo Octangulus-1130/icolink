@@ -740,6 +740,19 @@ function checkBaseRevision(draft, body) {
 
 function currentRoster(core) {
   try {
+    if (typeof core?.config?.cachedHarnesses === 'function') {
+      const cached = core.config.cachedHarnesses();
+      // 有缓存读取能力即视为权威来源：空数组/探测失败按「全部不可用」处理，绝不回退成全部预设可用。
+      if (!Array.isArray(cached)) return [];
+      return cached
+        .filter((item) => item && item.id)
+        .map((item) => ({
+          id: item.id,
+          name: item.name || item.id,
+          detected: item.detected === true && item.enabled !== false,
+          enabled: item.enabled !== false,
+        }));
+    }
     const merged = core?.config?.mergeHarnesses?.() || [];
     const list = merged
       .map((item) => {
@@ -1349,6 +1362,12 @@ export async function patchDraft(core, id, body = {}, options = {}) {
 
 function currentHarnessIds(core) {
   try {
+    if (typeof core?.config?.cachedHarnesses === 'function') {
+      const cached = core.config.cachedHarnesses();
+      // 同上：缓存能力存在时只信它；空/失败 → 空集合（fail-closed），不回退全部预设。
+      if (!Array.isArray(cached)) return [];
+      return cached.filter((m) => m && m.id && m.detected === true && m.enabled !== false).map((m) => m.id);
+    }
     return (core?.config?.mergeHarnesses?.() || [])
       .map((x) => x.merged || x)
       .filter((m) => m.detected !== false && m.enabled !== false)

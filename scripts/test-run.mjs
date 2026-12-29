@@ -25,7 +25,17 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-test-home-'));
 // resolveDataDir() 先看 ICOLINK_HOME，CONDUCTOR_HOME 只是老名字，一并设上更稳。
 const env = { ...process.env, ICOLINK_HOME: home, CONDUCTOR_HOME: home };
 
-const args = ['--test', ...process.argv.slice(2)];
+const requested = process.argv.slice(2);
+// 默认有界并发：node --test 默认按 CPU 核数一次性拉起全部测试文件，
+// 在内存/句柄紧张的机器上会把系统压到 VirtualAlloc/spawn 失败。
+// 可用 ICOLINK_TEST_CONCURRENCY 覆盖；命令行显式传 --test-concurrency 时以命令行为准。
+const parsedConcurrency = Number.parseInt(String(process.env.ICOLINK_TEST_CONCURRENCY || ''), 10);
+const concurrency =
+  Number.isInteger(parsedConcurrency) && parsedConcurrency > 0 ? Math.min(parsedConcurrency, 16) : 4;
+const hasConcurrency = requested.some(
+  (arg) => arg === '--test-concurrency' || arg.startsWith('--test-concurrency='),
+);
+const args = ['--test', ...(hasConcurrency ? [] : [`--test-concurrency=${concurrency}`]), ...requested];
 const child = spawn(process.execPath, args, { stdio: 'inherit', env, windowsHide: true });
 
 const code = await new Promise((resolve) => {

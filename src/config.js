@@ -550,6 +550,12 @@ export class ConfigStore {
     // 而 mcp 进程拿到的还是旧权限。拆出去之后，settings 的写入永远不会碰它。
     this.mcpFile = mcpClientsFile || path.join(path.dirname(file), 'mcp-clients.json');
     this.legacyMcp = null;
+    // 最近一次异步探测的可用性摘要（只含 id/name/detected/enabled，不含命令或凭据）。
+    // 草稿修补需要同步判断哪些 Harness 真的装在本机，不能把 mergeHarnesses()
+    // 里尚未探测的预设（detected 为 undefined）当成都已安装。
+    // 配置变更会递增代数并清空摘要；在途异步探测只在代数未变时回写，避免旧结果覆盖新配置。
+    this.inspectedHarnesses = null;
+    this.harnessesGeneration = 0;
     this.data = this.#load();
     this.mcp = { clients: this.#loadMcpClients() };
     if (this.rewriteNeeded) {
@@ -566,6 +572,35 @@ export class ConfigStore {
     // 能力画像缓存：构造时读一次盘，之后探测结果直接覆盖写。
     // 它与 config.json 分家——「恢复默认配置」不该把花了十几秒测出来的画像清空。
     this.capabilityCache = new CapabilityCache(capabilitiesFile);
+  }
+
+  /** 配置（Harness 覆盖/自定义/启停等）一旦落盘，旧探测摘要立即失效。 */
+  #invalidateHarnesses() {
+    this.inspectedHarnesses = null;
+    this.harnessesGeneration += 1;
+  }
+
+  /**
+   * 同步读取最近一次探测的可用性摘要（返回拷贝，调用方改不坏缓存）。
+   * 尚未探测过时退回一次同步、不跑 --version 的命令解析探测；失败返回空数组（fail-closed）。
+   */
+  cachedHarnesses() {
+    if (Array.isArray(this.inspectedHarnesses) && this.inspectedHarnesses.length) {
+      return this.inspectedHarnesses.map((item) => ({ ...item }));
+    }
+    try {
+      const summary = this.listHarnesses({ probe: false }).map((item) => ({
+        id: item.id,
+        name: item.name || item.id,
+        detected: item.detected === true && item.enabled !== false,
+        enabled: item.enabled !== false,
+      }));
+      // 探测一次即记住；后续配置变更经 save() 失效，不重复阻塞调用路径。
+      if (summary.length) this.inspectedHarnesses = summary.map((item) => ({ ...item }));
+      return summary;
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -757,6 +792,8 @@ export class ConfigStore {
   }
 
   save() {
+    // 任何配置落盘都可能改变某个 Harness 的安装/启停/命令解析结果，旧摘要立即失效。
+    this.#invalidateHarnesses();
     atomicWriteJson(this.file, this.data, 0o600);
   }
 
@@ -1032,6 +1069,7 @@ export class ConfigStore {
    * 所以每起一个就让出一拍——总时长几乎不变，单次停顿落到一个进程的量级。
    */
   async listHarnessesAsync() {
+    const generation = this.harnessesGeneration || 0;
     const context = { secrets: this.data.secrets };
     const pending = [];
     for (const { merged, override } of this.mergeHarnesses()) {
@@ -1042,7 +1080,17 @@ export class ConfigStore {
       );
       await new Promise((resolve) => setImmediate(resolve));
     }
-    return Promise.all(pending);
+    const results = await Promise.all(pending);
+    // 探测期间配置被改过（覆盖/启停/自定义）就丢弃这次结果，不把旧可用性写回缓存。
+    if ((this.harnessesGeneration || 0) === generation) {
+      this.inspectedHarnesses = results.map((item) => ({
+        id: item.id,
+        name: item.name || item.id,
+        detected: item.detected === true && item.enabled !== false,
+        enabled: item.enabled !== false,
+      }));
+    }
+    return results;
   }
 
   /**
