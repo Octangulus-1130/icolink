@@ -281,6 +281,12 @@ function bind(ctx) {
     }
   });
   window.addEventListener('blur', () => setAttachMenu(ctx, false));
+  ui.composerScope?.addEventListener('click', (event) => {
+    const btn = event.target.closest?.('[data-action="clear-scope"]');
+    if (!btn) return;
+    event.stopPropagation();
+    ctx.clearDraftSelection?.();
+  });
 
   // 选完必须清空 value：否则连着选同一个文件，change 不会再次触发。
   ui.attachInput?.addEventListener('change', () => {
@@ -407,6 +413,7 @@ function renderComposerChrome(ctx, count, allowedCount) {
     if (ui.harnessPickerBtn) ui.harnessPickerBtn.title = hint;
   }
   ui.harnessPickerBtn?.classList.toggle('is-warn', count === 0 || allowedCount === 0);
+  renderDraftScope(ctx);
   // 空会话（还没有选中任何运行、没有待恢复/并行运行）走居中极简输入区；
   // 有运行、活跃会话或恢复条时回到线程视图，避免它们被空会话布局藏掉。
   const planVisible = Boolean(state.draftPlan && state.draftPlan.phase !== 'abandoned');
@@ -469,16 +476,66 @@ function renderSideCwd(ctx) {
   if (ui.wbCwdLabel) ui.wbCwdLabel.textContent = name;
 }
 
+/** 活跃草稿时显示极简「作用于：节点名 ×」chip（复用底部 composer，不新增输入框）。 */
+function draftEditingActive(state) {
+  const p = state.draftPlan;
+  if (!p) return false;
+  if (p.phase && p.phase !== 'draft_ready') return false;
+  if (!p.draft?.id) return false;
+  return ['draft', 'confirmed', 'modified'].includes(p.draft.status || 'draft');
+}
+
+function renderDraftScope(ctx) {
+  const { state, ui } = ctx;
+  const host = ui.composerScope;
+  if (!host) return;
+  const active = draftEditingActive(state);
+  const draft = state.draftPlan?.draft || null;
+  const nodeId = active ? state.draftSelectedNodeId || '' : '';
+  const node = nodeId ? (draft?.graph?.tasks || []).find((item) => item.id === nodeId) : null;
+  if (!active || !node) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  host.dataset.nodeId = node.id;
+  const chip = document.createElement('span');
+  chip.className = 'composer-scope-chip';
+  const label = document.createElement('span');
+  label.className = 'composer-scope-label';
+  label.textContent = t('作用于：{name}', { name: node.title || node.id });
+  label.title = t('作用于：{name}', { name: node.title || node.id });
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'composer-scope-clear';
+  clear.dataset.action = 'clear-scope';
+  clear.textContent = '×';
+  clear.setAttribute('aria-label', t('清除选中节点'));
+  clear.title = t('清除选中节点');
+  chip.append(label, clear);
+  host.replaceChildren(chip);
+}
+
 function renderContinueNote(ctx) {
   const { state, ui, isRunActive } = ctx;
   if (!ui.continueNote) return;
+  const activeDraft = draftEditingActive(state);
   const continuing = Boolean(state.run) && !isRunActive() && !state.busy;
   ui.continueNote.hidden = !continuing;
   const defaultPlaceholder = t('描述任务…');
+  if (activeDraft && !state.run) {
+    ui.continueNote.textContent = t('可描述如何修改草稿，或直接说下一步任务');
+    ui.continueNote.title = '';
+    if (ui.prompt) ui.prompt.placeholder = t('可描述如何修改草稿，或直接说下一步任务');
+    return;
+  }
   if (!continuing) {
     ui.continueNote.textContent = '';
     ui.continueNote.title = '';
-    if (ui.prompt) ui.prompt.placeholder = defaultPlaceholder;
+    if (ui.prompt) {
+      ui.prompt.placeholder = activeDraft ? t('可描述如何修改草稿，或直接说下一步任务') : defaultPlaceholder;
+    }
     return;
   }
   const ownTurn = Number(state.run.turn) > 0 ? Number(state.run.turn) : 1;
@@ -486,5 +543,9 @@ function renderContinueNote(ctx) {
   // 续写语义放进输入区占位符与屏幕阅读器提示，不再在输入区上方堆胶囊。
   ui.continueNote.textContent = t('继续第 {n} 轮对话', { n: next });
   ui.continueNote.title = t('发送后会接着这个话题聊，不会新开话题；要换话题请点侧栏顶部「+」新建会话。');
-  if (ui.prompt) ui.prompt.placeholder = t('继续第 {n} 轮对话，描述下一步…', { n: next });
+  if (ui.prompt) {
+    ui.prompt.placeholder = activeDraft
+      ? t('可描述如何修改草稿，或直接说下一步任务')
+      : t('继续第 {n} 轮对话，描述下一步…', { n: next });
+  }
 }

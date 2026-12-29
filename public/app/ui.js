@@ -393,6 +393,7 @@ export const ui = {
   preflightStrip: document.getElementById('preflight-strip'),
   prompt: document.getElementById('prompt'),
   composer: document.getElementById('composer'),
+  composerScope: document.getElementById('composer-scope'),
   attachBtn: document.getElementById('attach-btn'),
   attachPicker: document.getElementById('attach-picker'),
   attachMenu: document.getElementById('attach-menu'),

@@ -23,6 +23,8 @@ import {
   pickReviewTarget,
 } from '../plan-card-model.js';
 import { renderPlanCard, isEditablePlan } from './plan-card-view.js';
+import { createChatEdit } from './chat-edit.js';
+import { createDraftStream } from './draft-stream.js';
 
 export function createPlanCardController(ctx) {
   const { state, ui, request, notify, errorText } = ctx;
@@ -31,6 +33,23 @@ export function createPlanCardController(ctx) {
   let panel = null;
   let pendingRisk = null;
   let notice = '';
+  let selectedNodeId = '';
+  let chatEdit = null;
+  const draftStream = createDraftStream({
+    getToken: () => state.token,
+    onEvent: (event) => {
+      void handleDraftEvent(event);
+    },
+  });
+
+  function watchDraftStream(p) {
+    const threadId = p?.threadId || p?.draft?.threadId || '';
+    if (!p?.draft?.id || !threadId || ['abandoned', 'error', 'submitting'].includes(p.phase)) {
+      draftStream.stop();
+      return;
+    }
+    draftStream.watch(threadId);
+  }
 
   function plan() {
     return state.draftPlan && typeof state.draftPlan === 'object' ? state.draftPlan : null;
@@ -55,8 +74,11 @@ export function createPlanCardController(ctx) {
       pendingRisk,
       notice,
       abandonArmed,
+      selectedNodeId,
+      hideUndo: p?.draft ? chatEdit?.planCardHasUndo?.(p.draft) === true : false,
       models: p?.draft ? modelsFor(p.draft) : [],
     });
+    chatEdit?.render?.();
   }
 
   function focusPanel() {
@@ -82,12 +104,117 @@ export function createPlanCardController(ctx) {
     if (data?.validation) p.validation = data.validation;
   }
 
+  /* ── F2：选中上下文 / 统一草稿响应 / 差异卡与右栏编辑器桥接 ─ */
+
+  function setSelectedNode(nodeId, { source = '' } = {}) {
+    const p = plan();
+    const tasks = Array.isArray(p?.draft?.graph?.tasks) ? p.draft.graph.tasks : [];
+    const next = nodeId && tasks.some((node) => node.id === nodeId) ? nodeId : '';
+    const changed = next !== selectedNodeId;
+    selectedNodeId = next;
+    state.draftSelectedNodeId = next;
+    if (source !== 'graph') ctx.onDraftSelection?.(next);
+    if (changed || source !== 'graph') {
+      chatEdit?.render?.();
+      render();
+      ctx.refreshComposer?.();
+    }
+  }
+
+  function clearSelectedNode() {
+    setSelectedNode('', { source: 'other' });
+  }
+
+  function getSelectedNodeId() {
+    return selectedNodeId;
+  }
+
+  function adoptDraftData(data, { noticeText = '', newDraft = false } = {}) {
+    const p = plan();
+    if (!p) return;
+    const previousDraftId = p.draft?.id || '';
+    if (data?.draft) p.draft = data.draft;
+    if (data?.graphView) p.graphView = data.graphView;
+    if (data?.plan) p.plan = { ...(p.plan || {}), ...data.plan };
+    if (data?.validation) p.validation = data.validation;
+    if (data?.threadId) p.threadId = data.threadId;
+    if (data?.thread?.id) p.threadId = data.thread.id;
+    if (data?.turn?.id) p.turnId = data.turn.id;
+    if (data?.draft?.id && newDraft) {
+      p.phase = 'draft_ready';
+      p.error = '';
+      p.errorProblems = [];
+    }
+    if (noticeText) {
+      notice = noticeText;
+      p.error = '';
+      p.errorProblems = [];
+    } else if (data?.draft) {
+      notice = '';
+      p.error = '';
+      p.errorProblems = [];
+    }
+    const tasks = Array.isArray(p.draft?.graph?.tasks) ? p.draft.graph.tasks : [];
+    if (selectedNodeId && !tasks.some((node) => node.id === selectedNodeId)) {
+      selectedNodeId = '';
+      state.draftSelectedNodeId = '';
+      ctx.onDraftSelection?.('');
+    }
+    panel = null;
+    pendingRisk = null;
+    abandonArmed = false;
+    if (previousDraftId && p.draft?.id && previousDraftId !== p.draft.id) {
+      chatEdit?.clearForDraft?.(p.draft.id);
+    }
+    ctx.onDraftUpdated?.(p);
+    watchDraftStream(p);
+    render();
+    ctx.refreshComposer?.();
+  }
+
+  async function handleDraftEvent(event) {
+    if (!event || event.v !== 2) return false;
+    const type = String(event.type || '');
+    if (!['draft.updated', 'draft.patch_applied', 'draft.confirmed', 'draft.created'].includes(type)) {
+      return false;
+    }
+    const p = plan();
+    if (!p?.draft?.id) return false;
+    const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
+    const eventDraftId = payload.draftId || event.draftId || payload.draft?.id || '';
+    if (eventDraftId && eventDraftId !== p.draft.id) return false;
+    if (!ctx.shouldAdoptDraftEvents?.()) return false;
+    const rev = Number(payload.revision || payload.draft?.revision || 0);
+    if (rev && rev <= Number(p.draft.revision || 0)) return false;
+    const expectedId = p.draft.id;
+    try {
+      const fresh = await request(`/api/drafts/${encodeURIComponent(expectedId)}`, { method: 'GET' });
+      if (
+        fresh?.draft &&
+        plan() === p &&
+        p.draft?.id === expectedId &&
+        fresh.draft.id === expectedId &&
+        Number(fresh.draft.revision || 0) > Number(p.draft.revision || 0)
+      ) {
+        adoptDraftData(fresh, {
+          noticeText: t('已更新到 v{revision}，需重新确认并运行', {
+            revision: fresh.draft.revision,
+          }),
+        });
+      }
+    } catch {
+      /* 背景刷新失败保留当前状态 */
+    }
+    return true;
+  }
+
   async function refreshStale(p, error) {
     p.error = errorText(error);
     if (!p.draft?.id) return;
+    const expectedId = p.draft.id;
     try {
-      const fresh = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}`, { method: 'GET' });
-      if (fresh?.draft && plan() === p) {
+      const fresh = await request(`/api/drafts/${encodeURIComponent(expectedId)}`, { method: 'GET' });
+      if (fresh?.draft && plan() === p && p.draft?.id === expectedId && fresh.draft.id === expectedId) {
         p.draft = fresh.draft;
         p.graphView = fresh.graphView;
         p.error = t('计划已更新到 v{revision}，请重新确认。', { revision: fresh.draft.revision });
@@ -134,7 +261,7 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return false;
       applyDraftResponse(p, data);
-      notice = t('已更新到 v{revision}', { revision: p.draft.revision });
+      notice = t('已更新到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
       panel = null;
       pendingRisk = null;
       abandonArmed = false;
@@ -180,8 +307,9 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return;
       applyDraftResponse(p, data);
-      notice = t('已撤销到 v{revision}', { revision: p.draft.revision });
+      notice = t('已撤销到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
       panel = null;
+      chatEdit?.syncAfterExternalUpdate?.();
       ctx.onDraftUpdated?.(p);
     } catch (error) {
       if (plan() !== p) return;
@@ -210,8 +338,9 @@ export function createPlanCardController(ctx) {
       });
       if (plan() !== p) return;
       applyDraftResponse(p, data);
-      notice = t('已重新规划到 v{revision}', { revision: p.draft.revision });
+      notice = t('已重新规划到 v{revision}，需重新确认并运行', { revision: p.draft.revision });
       panel = null;
+      chatEdit?.syncAfterExternalUpdate?.();
       ctx.onDraftUpdated?.(p);
     } catch (error) {
       if (plan() !== p) return;
@@ -314,6 +443,9 @@ export function createPlanCardController(ctx) {
     const draft = p?.draft;
     if (!p || !draft) return;
     const models = modelsFor(draft);
+    if (action === 'select-node') {
+      return setSelectedNode(btn.dataset.nodeId || '', { source: 'card' });
+    }
     if (action === 'confirm-run') return confirmAndRun();
     if (action === 'abandon') {
       abandonArmed = true;
@@ -434,7 +566,16 @@ export function createPlanCardController(ctx) {
     const box = ui.planCard;
     box?.addEventListener('click', (event) => {
       const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
-      if (!btn || btn.disabled) return;
+      if (!btn || btn.disabled) {
+        const row = event.target instanceof Element ? event.target.closest('.plan-node') : null;
+        if (
+          row &&
+          !(event.target instanceof Element && event.target.closest('button, select, input, textarea, a'))
+        ) {
+          setSelectedNode(row.dataset.nodeId || '', { source: 'card' });
+        }
+        return;
+      }
       event.stopPropagation();
       void handleAction(btn.dataset.action, btn);
     });
@@ -455,6 +596,16 @@ export function createPlanCardController(ctx) {
       ) {
         event.preventDefault();
         if (panel?.type === 'budget') handleApplyBudget();
+        return;
+      }
+      if (
+        (event.key === 'Enter' || event.key === ' ') &&
+        event.target instanceof Element &&
+        event.target.matches('.plan-node') &&
+        !event.target.closest('button')
+      ) {
+        event.preventDefault();
+        setSelectedNode(event.target.dataset.nodeId || '', { source: 'card' });
       }
     });
     document.addEventListener('click', (event) => {
@@ -471,11 +622,15 @@ export function createPlanCardController(ctx) {
 
   async function sendDraftPrompt(input) {
     if (busy) return false;
+    draftStream.stop();
     // 已有草稿时重新发送：旧草稿图不能继续挂在右栏冒充当前草稿。
     if (state.draftPlan?.draft?.id) {
       ctx.onDraftCleared?.();
       if (ui.planCard) ui.planCard.removeAttribute('aria-busy');
     }
+    chatEdit?.clearAll?.();
+    selectedNodeId = '';
+    state.draftSelectedNodeId = '';
     const p = {
       phase: 'submitting',
       prompt: input.prompt,
@@ -517,6 +672,8 @@ export function createPlanCardController(ctx) {
       render();
       ctx.onDraftReady?.(current);
       ctx.onDraftUpdated?.(current);
+      watchDraftStream(current);
+      ctx.refreshComposer?.();
       return true;
     } catch (error) {
       if (state.draftPlan === p) {
@@ -551,6 +708,11 @@ export function createPlanCardController(ctx) {
       p.draft = data.draft || p.draft;
       p.threadId = data.thread?.id || p.threadId;
       p.lastConfirmation = data.confirmation || null;
+      selectedNodeId = '';
+      state.draftSelectedNodeId = '';
+      ctx.onDraftSelection?.('');
+      draftStream.stop();
+      ctx.refreshComposer?.();
       ctx.onRunStarted?.(data, p);
       return data;
     } catch (error) {
@@ -583,6 +745,7 @@ export function createPlanCardController(ctx) {
       p.error = '';
       panel = null;
       pendingRisk = null;
+      draftStream.stop();
       ctx.onDraftAbandoned?.(p);
     } catch (error) {
       if (error?.code === 'draft_stale') {
@@ -617,9 +780,39 @@ export function createPlanCardController(ctx) {
     panel = null;
     pendingRisk = null;
     notice = '';
+    selectedNodeId = '';
+    state.draftSelectedNodeId = '';
+    chatEdit?.clearAll?.();
+    draftStream.stop();
     render();
+    ctx.refreshComposer?.();
     ctx.onDraftCleared?.();
   }
+
+  chatEdit = createChatEdit({
+    state,
+    ui,
+    request,
+    notify,
+    errorText,
+    getPlan: plan,
+    getDraft: () => plan()?.draft || null,
+    getModels: (draft) => modelsFor(draft),
+    getSelectedNodeId,
+    setSelectedNode,
+    adoptDraftData,
+    setComposerText:
+      ctx.setComposerText ||
+      ((text) => {
+        if (ui.prompt) {
+          ui.prompt.value = text;
+          ui.prompt.dispatchEvent(new Event('input', { bubbles: true }));
+          ui.prompt.focus?.();
+        }
+        ctx.refreshComposer?.();
+      }),
+  });
+  chatEdit.bind();
 
   return {
     sendDraftPrompt,
@@ -630,5 +823,12 @@ export function createPlanCardController(ctx) {
     render,
     bind,
     getPlan: plan,
+    getSelectedNodeId,
+    setSelectedNode,
+    clearSelectedNode,
+    adoptDraftData,
+    handleDraftEvent,
+    handleComposerInput: (text) => chatEdit.handleComposerInput(text),
+    planCardShowsUndo: () => (plan()?.draft ? chatEdit.planCardHasUndo(plan().draft) : true),
   };
 }

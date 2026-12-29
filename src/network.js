@@ -60,6 +60,7 @@ export const NETWORK_BEHAVIOR = [
       'app/controllers/audit.js',
       'app/controllers/composer.js',
       'app/controllers/run-stream.js',
+      'app/controllers/draft-stream.js',
     ],
     target: '127.0.0.1:随机端口',
     trigger: 'always',

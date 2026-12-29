@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/styles/r5-drawers.css" />
     <link rel="stylesheet" href="/styles/r5-knowledge.css" />
     <link rel="stylesheet" href="/styles/f1.css" />
+    <link rel="stylesheet" href="/styles/f2.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -866,6 +867,14 @@
           <section class="thread-system" id="thread-system" aria-live="polite" hidden></section>
           <!-- Phase 1 极简计划卡：未确认不运行；唯一主按钮「确认并运行」。 -->
           <section class="plan-card" id="plan-card" aria-live="polite" aria-label="计划卡" hidden></section>
+          <!-- Phase F2 对话改图差异卡：嵌在线程时间线内联预览/已应用摘要，不弹模态 -->
+          <section
+            class="patch-cards"
+            id="patch-cards"
+            aria-live="polite"
+            aria-label="改图差异"
+            hidden
+          ></section>
           <!-- 同一话题此前各轮对话：只有多轮话题（第 2 轮起）才出现；最新一轮的
            参与者卡片与汇总仍由下面的 #channels / #synthesis 展示。 -->
           <section
@@ -1209,16 +1218,29 @@
                     分析 节点」「把 分析 改成 复核」）让对话改图；运行态是只读运行图，不会改写旧运行快照。
                   </li>
                   <li
-                    data-i18n="计划卡与右侧草稿图联动：线程有活跃草稿时右侧自动显示只读草稿图并标注「草稿 · 待确认」，计划卡每次编辑或撤销后右图同步更新，确认运行后切换为实时运行图。"
+                    data-i18n="计划卡与右侧草稿图联动：线程有活跃草稿时右侧自动显示草稿图并标注「草稿 · 待确认」，计划卡/对话改图/右栏编辑每次保存后右图同步更新，确认运行后切换为实时运行图。"
                   >
-                    计划卡与右侧草稿图联动：线程有活跃草稿时右侧自动显示只读草稿图并标注「草稿 ·
-                    待确认」，计划卡每次编辑或撤销后右图同步更新，确认运行后切换为实时运行图。
+                    计划卡与右侧草稿图联动：线程有活跃草稿时右侧自动显示草稿图并标注「草稿 ·
+                    待确认」，计划卡/对话改图/右栏编辑每次保存后右图同步更新，确认运行后切换为实时运行图。
                   </li>
                   <li
-                    data-i18n="F1 暂不提供自然语言对话改图 UI、完整 Workbench 草稿编辑器、版本回滚 UI、黑板 finding、审批与收件箱、自动化 trigger 节点 UI；旧运行仍以紧凑摘要与只读投影查看。"
+                    data-i18n="对话改图：线程有活跃草稿时，直接在输入框描述如何修改草稿（或直接说下一步任务）；先在时间线内显示差异预览卡（风险等级/预计影响/详情默认折叠），点「应用修改」才写入，高风险需内联确认；支持 /改图、/flow、/replan、歧义/未知 Harness 候选、不支持建议与安全拒绝；已应用差异卡可撤销，409 自动刷新，运行中可另存新草稿。"
                   >
-                    F1 暂不提供自然语言对话改图 UI、完整 Workbench 草稿编辑器、版本回滚 UI、黑板
-                    finding、审批与收件箱、自动化 trigger 节点 UI；旧运行仍以紧凑摘要与只读投影查看。
+                    对话改图：线程有活跃草稿时，直接在输入框描述如何修改草稿（或直接说下一步任务）；先在时间线内显示差异预览卡（风险等级/预计影响/详情默认折叠），点「应用修改」才写入，高风险需内联确认；支持
+                    /改图、/flow、/replan、歧义/未知 Harness
+                    候选、不支持建议与安全拒绝；已应用差异卡可撤销，409 自动刷新，运行中可另存新草稿。
+                  </li>
+                  <li
+                    data-i18n="右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与触发器启停，删除节点需内联确认；⋯ →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。"
+                  >
+                    右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与触发器启停，删除节点需内联确认；⋯
+                    →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。
+                  </li>
+                  <li
+                    data-i18n="F3 尚未实现：黑板 finding、审批卡与收件箱、自动化 trigger 节点与总览 UI、旧模式清理新项；旧运行仍以紧凑摘要与只读投影查看。"
+                  >
+                    F3 尚未实现：黑板 finding、审批卡与收件箱、自动化 trigger 节点与总览
+                    UI、旧模式清理新项；旧运行仍以紧凑摘要与只读投影查看。
                   </li>
                 </ul>
               </section>
@@ -1686,6 +1708,15 @@
                   <button
                     type="button"
                     role="menuitem"
+                    class="wb-menu-item wb-draft-only-item"
+                    id="draft-history-btn"
+                    data-i18n="版本历史"
+                  >
+                    版本历史
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     class="wb-menu-item wb-edit-only-item"
                     id="wb-history-btn"
                     data-i18n="版本历史"
@@ -1771,6 +1802,8 @@
           </header>
           <div class="graph-body">
             <div class="graph-canvas-host" id="graph-canvas-host"></div>
+            <!-- Phase F2 右栏草稿节点编辑：选中草稿节点后内联显示，非模态 -->
+            <aside class="draft-inspector" id="draft-inspector" aria-label="节点编辑" hidden></aside>
             <!-- 工作流：列表跟着目的地走。编辑器只留画布与配置，不再有第二份列表。 -->
             <div
               class="wb-library"
@@ -2021,6 +2054,7 @@
         </section>
         <footer class="composer" id="composer">
           <div class="composer-box">
+            <div class="composer-scope" id="composer-scope" hidden></div>
             <div class="attach-list" id="attach-list" hidden></div>
             <label class="visually-hidden" for="prompt" data-i18n="指令">指令</label>
             <textarea

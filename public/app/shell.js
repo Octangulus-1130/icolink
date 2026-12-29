@@ -438,6 +438,7 @@ function createSessionControllers() {
     renderEmpty,
     syncRunControls: sessionList.syncRunControls,
     refreshPreflight: () => budgetController?.refresh(),
+    clearDraftSelection: () => planCardController?.clearSelectedNode?.(),
   });
   runActionsController = createRunActionsController({
     request: api,
@@ -605,11 +606,15 @@ function createViewControllers() {
     errorText: errText,
     state,
     ui,
+    refreshComposer: () => composerController?.refresh?.(),
+    onDraftSelection: (nodeId) => workbenchController?.syncDraftSelection?.(nodeId),
+    shouldAdoptDraftEvents: () => workbenchController?.shouldAdoptDraftEvents?.() === true,
     onDraftReady: () => {
       composerController.refresh();
     },
     onDraftUpdated: () => {
       workbenchController?.onDraftUpdated?.();
+      composerController?.refresh?.();
     },
     onDraftAbandoned: () => {
       composerController.refresh();
@@ -674,6 +679,11 @@ function createViewControllers() {
     getRunStream: () => runStreamController,
     getWorkflowEditor: () => workflowEditor,
     loadRun: (id) => runStreamController.loadRun(id),
+    onDraftNodeSelected: (nodeId) => planCardController?.setSelectedNode?.(nodeId, { source: 'graph' }),
+    getDraftSelectedNode: () => planCardController?.getSelectedNodeId?.() || '',
+    clearDraftNodeSelection: () => planCardController?.clearSelectedNode?.(),
+    applyDraftData: (data, options) => planCardController?.adoptDraftData?.(data, options),
+    onDraftStreamEvent: (event) => planCardController?.handleDraftEvent?.(event),
   });
   threadContextController = createThreadContextController({
     request: api,

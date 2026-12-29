@@ -22,6 +22,9 @@ import { bindLegacyShortcuts, runPaletteAction, workbenchRunStatus } from '../gr
 import { createGraphSync } from '../store/sync.js';
 import { CANVAS_NODE } from '../graph/model.js';
 import { createWbEdit } from './wb-edit.js';
+import { createDraftEdit } from './draft-edit.js';
+import { createDraftHistory } from './draft-history.js';
+import { availableModels } from '../plan-card-model.js';
 import {
   selectActiveRun,
   selectActiveRunId,
@@ -146,7 +149,7 @@ export function createWorkbench(ctx) {
     };
   }
 
-  /** 草稿图联动（F1）：左栏计划卡创建/编辑/撤销后，右栏同步只读草稿图并显示「草稿 · 待确认」。 */
+  /** 草稿图联动（F2）：左栏计划卡/对话改图/右栏编辑器更新后同步草稿图、编辑面板与版本抽屉。 */
   function onDraftUpdated() {
     const p = state.draftPlan;
     if (!p?.draft || !p?.graphView) return;
@@ -172,16 +175,33 @@ export function createWorkbench(ctx) {
     });
     store.dispatch({ type: 'ui/setWbMode', mode: 'draft' });
     store.dispatch({ type: 'ui/setLibraryOpen', open: false });
-    store.dispatch({ type: 'ui/clearSelection' });
-    inspector.close();
-    highlightLeft(null);
+    draftEditor?.syncDraft(p.draft);
+    const selectedId = ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '';
+    const tasks = Array.isArray(p.draft.graph?.tasks) ? p.draft.graph.tasks : [];
+    const stillExists = Boolean(selectedId && tasks.some((node) => node.id === selectedId));
+    if (stillExists) {
+      store.dispatch({
+        type: 'ui/selectNode',
+        nodeId: selectedId,
+        openInspector: false,
+        runId: draftKeyOf(p.draft.id),
+        focusedPane: 'graph',
+      });
+    } else {
+      store.dispatch({ type: 'ui/clearSelection' });
+      inspector.close();
+      highlightLeft(null);
+    }
+    if (draftHistory?.isOpen?.()) void draftHistory.handleDraftChanged?.();
     if (!window.matchMedia(NARROW_MQ).matches) {
       store.dispatch({ type: 'ui/setGraphCollapsed', collapsed: false });
     } else {
       store.dispatch({ type: 'ui/setLayout', layout: 'chat' });
     }
     applyLayout();
+    draftEditor?.render?.();
     renderGraph();
+    if (stillExists) canvas.setSelected(selectedId);
     requestAnimationFrame(() => {
       canvas.fit();
       window.setTimeout(() => canvas.fit(), 140);
@@ -200,6 +220,8 @@ export function createWorkbench(ctx) {
     store.dispatch({ type: 'ui/clearSelection' });
     inspector.close();
     highlightLeft(null);
+    draftHistory?.close?.();
+    draftEditor?.syncDraft(null);
     if (store.getState().ui.wbMode === 'draft') {
       store.dispatch({ type: 'ui/setWbMode', mode: 'run' });
       if (!selectViewedRunId(store.getState())) {
@@ -266,6 +288,28 @@ export function createWorkbench(ctx) {
   const palette = createCommandPalette({
     onAction: (actionId) => runCommand(actionId),
   });
+
+  const draftEditor = createDraftEdit({
+    state,
+    request: api,
+    notify: toast,
+    errorText: errText,
+    getDraft: () => state.draftPlan?.draft || draftSnapshot?.draft || null,
+    getSelectedNodeId: () => ctx.getDraftSelectedNode?.() || state.draftSelectedNodeId || '',
+    clearSelectedNode: () => ctx.clearDraftNodeSelection?.(),
+    adoptDraftData: (data, options) => ctx.applyDraftData?.(data, options),
+    getMode: () => store.getState().ui.wbMode,
+  });
+  const draftHistory = createDraftHistory({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    getDraft: () => state.draftPlan?.draft || draftSnapshot?.draft || null,
+    getModels: (draft) => availableModels(draft, state.harnesses || []),
+    applyRolledBack: (data, options) => ctx.applyDraftData?.(data, options),
+  });
+  draftEditor.bind();
+  draftHistory.bind();
 
   // ── 右侧工作台：简化编辑（复用 workflow editor 实例，统一 store drafts） ──
   function activeRunForEdit() {
@@ -505,12 +549,15 @@ export function createWorkbench(ctx) {
     if (store.getState().ui.wbMode === 'draft') {
       store.dispatch({
         type: 'ui/selectNode',
-        nodeId,
+        nodeId: nodeId || '',
         openInspector: false,
         runId: draftKeyOf(draftSnapshot?.draft?.id || ''),
         focusedPane: 'graph',
       });
-      canvas.setSelected(nodeId, { center, focus: false });
+      canvas.setSelected(nodeId || '', { center, focus: false });
+      draftEditor?.selectNode?.(nodeId || '');
+      ctx.onDraftNodeSelected?.(nodeId || '');
+      renderGraph();
       return;
     }
     const view = currentGraphView();
@@ -537,10 +584,42 @@ export function createWorkbench(ctx) {
   }
 
   function clearSelection() {
+    const inDraft = store.getState().ui.wbMode === 'draft';
     store.dispatch({ type: 'ui/clearSelection' });
     canvas.setSelected(null);
     highlightLeft(null);
+    if (inDraft) {
+      draftEditor?.selectNode?.('');
+      ctx.onDraftNodeSelected?.('');
+      renderGraph();
+      return;
+    }
     inspector.close();
+  }
+
+  function shouldAdoptDraftEvents() {
+    return Boolean(draftEditor?.isInspectorOpen?.() || draftHistory?.isOpen?.());
+  }
+
+  function syncDraftSelection(nodeId) {
+    if (store.getState().ui.wbMode !== 'draft') return;
+    const key = draftKeyOf(draftSnapshot?.draft?.id || '');
+    if (nodeId) {
+      store.dispatch({
+        type: 'ui/selectNode',
+        nodeId,
+        openInspector: false,
+        runId: key,
+        focusedPane: 'graph',
+      });
+      canvas.setSelected(nodeId, { center: false, focus: false });
+    } else {
+      store.dispatch({ type: 'ui/clearSelection' });
+      canvas.setSelected(null);
+    }
+    draftEditor?.selectNode?.(nodeId || '');
+    draftEditor?.render?.();
+    renderGraph();
   }
 
   // ── 布局 ─────────────────────────────────────────────────────
@@ -586,6 +665,7 @@ export function createWorkbench(ctx) {
     }
     if (paneEl) paneEl.hidden = document.body.dataset.view && document.body.dataset.view !== 'sessions';
     wbEdit?.renderSystem?.();
+    draftEditor?.render?.();
   }
 
   function setRatio(ratio, { persist = true } = {}) {
@@ -861,7 +941,11 @@ export function createWorkbench(ctx) {
   function handleStreamEvent(event) {
     if (!event || typeof event !== 'object') return false;
     // store 派发会经订阅者按 rAF 合并渲染；这里不再每个 chunk/ping 同步重画。
-    return sync.handleEvent(event);
+    const handled = sync.handleEvent(event);
+    if (event.v === 2 && typeof ctx.onDraftStreamEvent === 'function') {
+      ctx.onDraftStreamEvent(event);
+    }
+    return handled;
   }
 
   function onView(name) {
@@ -1076,6 +1160,12 @@ export function createWorkbench(ctx) {
     modeEditBtn?.addEventListener('click', () => {
       void enterEditMode();
     });
+    document.getElementById('draft-history-btn')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const more = document.getElementById('wb-more-btn');
+      wbEdit.closeMenus();
+      void draftHistory.open(more);
+    });
   }
 
   function bindLinkageEvents() {
@@ -1197,6 +1287,8 @@ export function createWorkbench(ctx) {
     setFullscreen,
     selectNode,
     clearSelection,
+    syncDraftSelection,
+    shouldAdoptDraftEvents,
     openPalette: () => palette.open(),
     getCanvas: () => canvas,
     getInspector: () => inspector,

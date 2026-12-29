@@ -235,6 +235,18 @@ async function send() {
   const prompt = ui.prompt.value.trim();
   // 对话自然语言改图（最小 GraphPatch）：右侧正在编辑草稿时，先尝试把它当改图指令。
   if (consumeDraftCommand(prompt)) return;
+  // Phase F2：活跃草稿时输入先走改图/重规划预览；not_edit_instruction 回退为新 Turn。
+  if (typeof planCard?.handleComposerInput === 'function') {
+    const editResult = await planCard.handleComposerInput(prompt);
+    if (editResult?.handled) {
+      if (editResult.clearInput) {
+        ui.prompt.value = '';
+        autosizePrompt();
+        composerController.refresh();
+      }
+      return;
+    }
+  }
   const harnessIds = selectedHarnesses().map((harness) => harness.id);
   // A-408：附件不再自己拼进指令，改为随请求发给服务端统一登记。
   // 服务端会做三件前端做不了的事：按本次 cwd 校验路径、把「抽出了多少字 /

@@ -108,17 +108,26 @@ export function isEditablePlan(p) {
   );
 }
 
-function renderNodeRow(node, draft, models, single, busy) {
+function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
   const row = el('li', 'plan-node');
   row.dataset.nodeId = node.id || '';
   row.dataset.kind = node.kind || 'agent';
   if (single) row.classList.add('is-single');
+  if (node.id && node.id === selectedNodeId) {
+    row.classList.add('is-selected');
+    row.dataset.selected = 'true';
+  }
   const kind = el('span', 'plan-node-kind');
   kind.title = t(KIND_LABEL[node.kind] || node.kind || '任务');
   kind.append(svgIcon(KIND_ICON[node.kind] || 'i-kind-agent'));
   kind.append(el('span', 'visually-hidden', t(KIND_LABEL[node.kind] || node.kind || '任务')));
   row.append(kind);
-  row.append(el('span', 'plan-node-title', node.title || node.id || ''));
+  const titleBtn = el('button', 'plan-node-title', node.title || node.id || '');
+  titleBtn.type = 'button';
+  titleBtn.dataset.action = 'select-node';
+  titleBtn.dataset.nodeId = node.id || '';
+  titleBtn.setAttribute('aria-pressed', String(Boolean(node.id && node.id === selectedNodeId)));
+  row.append(titleBtn);
 
   const targets = executorTargets(node);
   const execWrap = el('span', 'plan-node-execs');
@@ -365,7 +374,19 @@ function renderPanel(panel, draft, models, busy) {
   return null;
 }
 
-export function renderPlanCard({ box, p, editable, busy, panel, pendingRisk, notice, abandonArmed, models }) {
+export function renderPlanCard({
+  box,
+  p,
+  editable,
+  busy,
+  panel,
+  pendingRisk,
+  notice,
+  abandonArmed,
+  selectedNodeId = '',
+  hideUndo = false,
+  models,
+}) {
   if (!box) return;
   if (!p) {
     box.hidden = true;
@@ -459,7 +480,7 @@ export function renderPlanCard({ box, p, editable, busy, panel, pendingRisk, not
     const tasks = Array.isArray(draft.graph?.tasks) ? draft.graph.tasks : [];
     const list = el('ol', `plan-nodes${tasks.length === 1 ? ' is-single' : ''}`);
     for (const node of tasks.slice(0, 8)) {
-      list.append(renderNodeRow(node, draft, models, tasks.length === 1, busy));
+      list.append(renderNodeRow(node, draft, models, tasks.length === 1, busy, selectedNodeId));
     }
     frag.append(list);
     if (tasks.length > 8) frag.append(el('p', 'plan-note', t('还有 {n} 步', { n: tasks.length - 8 })));
@@ -549,7 +570,7 @@ export function renderPlanCard({ box, p, editable, busy, panel, pendingRisk, not
     budgetBtn.dataset.action = 'edit-budget';
     budgetBtn.disabled = busy;
     actions.append(addBtn, budgetBtn);
-    if ((draft?.revision || 1) > 1) {
+    if ((draft?.revision || 1) > 1 && !hideUndo) {
       const undo = el('button', 'btn btn-quiet plan-btn', t('撤销'));
       undo.type = 'button';
       undo.dataset.action = 'undo-draft';

@@ -117,7 +117,7 @@ Phase 4 完成后端 Phase 1–4 的全部收尾能力（不做 Phase F 大规�
 - **收件箱（Inbox）后端**：`GET /api/inbox` / `GET /api/inbox/count` / `POST /api/inbox/:itemId/resolve` / `POST /api/inbox/read`；从运行/决定闸门/预算暂停/审批/待人工复核/知识冲突/自动化失败派生六类条目（不成为第二套 run 状态，有界分页、无敏感正文），统一处置分发到既有决定/预算/审批/知识裁决服务；同动作幂等重放、不同动作 409、过期 409、伪造 itemId 拒绝、阻塞项不可忽略、审计 `inbox.resolved`、不自动批准不伪造 `userDecision`；已读/忽略/处置记录落在有界 `inbox-state.json`（≤500 条）。
 - **旧四模式清理与退场**：外部 UI 无模式入口；旧 `mode` 请求映射为内置普通模组 DraftGraph 并继续走确认门；旧策略只保留兼容/旧运行投影（deprecated），不成为新功能载体；内置预设模板只是普通模板可查看/编辑/删除；旧运行/旧触发器/旧数据只读兼容不重写。
 - **CLI/MCP 全量对齐**：CLI 新增 `threads list|show`、`drafts create|show|edit`、`automations list|show|add|enable|disable|pause|resume|update|run|fire|test|history|cancel-last|rm`（`triggers` 保留兼容并转发新子动作）、`inbox list|count|resolve`（resolve 需 `--yes`）、`nodes approve|reject|rerun|reassign|steer`（需 `--confirm`）；全部写操作走写入租约、`--json` 纯 JSON。MCP 新增只读 `icolink_threads_list|thread_get|automations_list|inbox_list` 与高权限 `icolink_draft_update|draft_run|automations_fire|inbox_resolve|nodes_decide|nodes_rerun|nodes_reassign|nodes_steer`，与 HTTP/CLI 共用 service 层校验（权限动作、`confirm:true`、项目/工作区/Harness 范围、配额、幂等、审计）。
-- **已知限制**：前端 F2/F3 范围（对话改图 UI、Workbench 完整草稿编辑器与版本回滚 UI、黑板 finding、审批、收件箱、自动化 trigger 节点 UI）尚未实现；Phase F1 已交付部分见下一节。`nodes steer` 目前只写有界 `steerLog` 并审计，运行期自动注入模型上下文留后续；`nodes reassign` 仅改派 PENDING/QUEUED 节点的任务图执行者；GitHub 只读轮询未启用（需网络台账与批准）；工作区隔离合并、auto 派活/探索、真实 Harness 真机验证不在本批。
+- **已知限制**：前端 F3 范围（黑板 finding、审批卡、收件箱、自动化 trigger 节点与总览 UI、旧模式清理新项）尚未实现；Phase F1/F2 已交付部分见后续小节。`nodes steer` 目前只写有界 `steerLog` 并审计，运行期自动注入模型上下文留后续；`nodes reassign` 仅改派 PENDING/QUEUED 节点的任务图执行者；GitHub 只读轮询未启用（需网络台账与批准）；工作区隔离合并、auto 派活/探索、真实 Harness 真机验证不在本批。
 
 ## Phase F1（前端大改首批）：极简线程视图 + 计划卡完整编辑 + 右栏草稿联动
 
@@ -128,6 +128,18 @@ Phase F1 只改前端与最小样式/文案，不改后端契约、不伪造自�
 - **右栏草稿图联动（F1 最小）**：线程有活跃 Draft 时，右栏（≥900px 自动展开，窄屏可切「画布」页签）显示只读草稿图，头部只保留「草稿 · 待确认」徽标 + 流程名，自动适配画面；计划卡每次编辑/撤销/重新规划后右图同步刷新；确认运行后切换为现有实时运行图/检查器/联选。无草稿的空会话与旧运行保持原逻辑，不增加空右栏干扰。现有 Workbench 模板/空白流程编辑能力保留，F1 不扩展完整草稿编辑器。
 - **后端最小配套**：复用现有 Draft/Thread/ApplyPatch/Undo/Replan/Abandon/Run API 与 `draftGraphView`，未改后端契约；仅前端错误响应统一处理补齐透传 `problems/impact/requiresRiskAck/currentRevision` 等字段用于内联提示，并补齐新文案中英文映射。
 - **已知限制（不宣称 F2/F3 完成）**：不支持自然语言改图 diff 卡/候选 chips；不支持在右栏直接拖拽编辑草稿字段、版本历史/回滚面板；不展示黑板 finding/审批卡/收件箱/自动化 trigger 节点 UI；运行中改图另存新草稿 UI 未做（后端 API 已具备）。
+
+## Phase F2（前端大改第二批）：对话改图 + 右栏草稿编辑/版本回滚
+
+Phase F2 在 F1 计划卡基础上补齐对话改图与右栏 Workbench 草稿能力；复用现有 Draft/ApplyPatch/Replan/Undo/History/Diff/Fork API，不改后端契约、不自动应用、不自动运行。**F3 尚未实现**（黑板 finding、审批卡、收件箱、自动化 trigger 节点与总览 UI、旧模式清理新项）。
+
+- **对话改图（左栏时间线内联，无模态）**：活跃草稿时输入框占位文案改为「可描述如何修改草稿，或直接说下一步任务」，底部输入默认先走 `POST /api/drafts/:id/apply-patch {baseRevision, instruction, selectedNodeId?, mode:'preview', requestId}`；后端返回 `not_edit_instruction`（普通消息）时自动回退新 Turn/新草稿流程，不丢输入、不误改图。`/改图`、`/flow` 前缀强制改图，`/replan` 前缀直接走 `POST /api/drafts/:id/replan {mode:'preview'}`；修改输入触发的重规划同样展示提案差异卡，点「采用方案」才 apply。预览阶段绝不写盘、绝不运行。
+- **差异卡（PlanPatchCard）**：把 diff/ops 转成人话变更清单（执行者/复核/标题/提示词/参数/预算/连线/节点增删等，未知 op 有兜底），显示风险等级（high 需内联风险确认后再「确认应用修改」，medium/low 直接应用）、校验问题/警告、预计影响（节点/调用/预算），原始 ops 收进默认折叠的「详情」；主按钮「应用修改」/重规划「采用方案」，次按钮「取消」。应用成功后卡片收为已应用摘要（含 revision 与「撤销」按钮，仅最新已应用卡提供撤销，避免与计划卡重复堆叠），计划卡与右栏草稿图即时刷新，并轻量提示「已应用修改到 vN，需重新确认并运行」；已应用卡撤销走同一 `POST /api/drafts/:id/undo {baseRevision}`，成功后确认失效。
+- **候选 / 错误 / 上下文**：`patch_ambiguous` / `patch_unknown_harness` 显示内联候选 chips（≤8，带目标节点/角色/候选 Harness 名称），点击立即按候选解析重新预览（节点候选带 `selectedNodeId`，未知 Harness 候选替换原词），可清除恢复原候选；`patch_unsupported` 显示原因与可点击替代说法建议，草稿不变；`patch_rejected`/`patch_field_forbidden` 直接安全拒绝且不显示/不执行任何 ops；409 `draft_stale` 自动 `GET /api/drafts/:id` 刷新右侧与计划卡并内联提示重新提交；`draft_running_readonly` / `draft_already_consumed` 内联说明并提供「另存新草稿」（`target:'new-draft'` 走后端，成功后切到新草稿/新 Turn 计划卡，不打断运行）；加载/禁用/重复提交防抖/网络错误均有内联状态。
+- **选择上下文与联选**：右栏草稿图点选节点、左栏计划卡节点行点选、差异卡目标节点点击、改图输入区底部复用的 `作用于：节点名 ×` chip 与右栏节点编辑面板保持同一选中状态；改图请求携带 `selectedNodeId`；chip 可清除；不新增第二个输入框。
+- **右栏 Workbench 草稿编辑（非模态）**：显示活跃草稿时，右栏草稿图可点选节点打开紧凑内联节点编辑面板（不覆盖节点操作区，桌面端抽屉式停靠、窄屏内联面板），字段包括标题、提示词/指令、执行者/模型（复用 F1 picker 模型列表）、复核者（agent/review 节点）、轮数/共识（panel/loop）、节点超时、触发器启停与全局预算（Token/费用上限/超限策略）；删除节点与触发器启停均需内联确认（高风险由后端 `riskAck` 二次内联确认）。所有写操作走 `apply-patch` 结构化 ops（带 `baseRevision`、`riskAck`、`requestId`）；字段 dirty 时只显示局部「应用/取消」，保存中禁用；硬校验失败内联列出 problems；409 stale 自动刷新并保留本地 dirty 字段，内联提示后重新应用即可；SSE v2 `draft.updated`/`draft.patch_applied`/`draft.confirmed`/`draft.created` 到达时刷新状态但不覆盖本地 dirty 字段（保留并提示冲突，待应用后刷新策略）；草稿运行中/已运行只读，不渲染可编辑控件，仅提供「另存新草稿」（`/fork`）。
+- **版本历史抽屉（非模态，复用 R5 overlay/drawer）**：由右栏草稿头部 `⋯` →「版本历史」打开；紧凑版本列表（修订号、来源 initial/patch/replan/undo/fork、时间、摘要、当前版本标记）来自 `GET /api/drafts/:id/history`；点选历史版本用 `GET /api/drafts/:id/diff?from=&to=` 查看与当前版本差异（复用差异卡的人话渲染组件）；「回滚到此版本」经内联确认后调用 `POST /api/drafts/:id/undo {baseRevision, toRevision}`，成功后刷新计划卡/右栏草稿图/确认失效并关闭抽屉；409 自动刷新历史并内联提示重新选择；具备 `role=dialog`/`aria-modal`/Esc 关闭/焦点归还与窄屏宽度适配。
+- **测试与视觉**：纯模型单测 `test/f2-patch-diff.test.js`、`test/f2-draft-edit-model.test.js`；E2E `e2e/f2-chat-edit.e2e.mjs`、`e2e/f2-workbench-history.e2e.mjs` 已纳入 `npm run test:e2e`；多视口截图矩阵 `e2e/f2-visual.mjs`（light/dark × 1440/1280/960/390，输出 `e2e/shots/*-f2-*.png`）带溢出/越界/小字审计。
 
 ## 同一话题继续多轮对话
 

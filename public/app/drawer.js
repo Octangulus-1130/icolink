@@ -23,12 +23,10 @@ export function openDrawer(panel, overlay, { trigger = null } = {}) {
   for (const other of document.querySelectorAll('.r5-drawer')) {
     if (other !== panel && !other.hidden) {
       other.hidden = true;
-      const otherId = other.id || '';
-      const otherOverlay = otherId.includes('knowledge')
-        ? document.getElementById('knowledge-overlay')
-        : document.getElementById('automation-overlay');
-      if (otherOverlay) otherOverlay.hidden = true;
     }
+  }
+  for (const otherOverlay of document.querySelectorAll('.r5-overlay')) {
+    if (otherOverlay !== overlay) otherOverlay.hidden = true;
   }
   panel.hidden = false;
   if (overlay) overlay.hidden = false;
