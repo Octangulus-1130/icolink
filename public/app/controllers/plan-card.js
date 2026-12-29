@@ -19,6 +19,7 @@ import {
   addDiscussionOp,
   addParallelOp,
   addReviewOp,
+  addTriggerOp,
   canAddReview,
   pickReviewTarget,
 } from '../plan-card-model.js';
@@ -270,7 +271,10 @@ export function createPlanCardController(ctx) {
     } catch (error) {
       if (plan() !== p) return false;
       const code = error?.code;
-      if (code === 'patch_confirm_required' && error?.impact?.requiresRiskAck) {
+      if (
+        code === 'patch_confirm_required' &&
+        (error?.impact?.requiresRiskAck === true || error?.impact?.risk === 'high')
+      ) {
         pendingRisk = { ops, impact: error.impact };
         p.error = '';
         panel = null;
@@ -555,6 +559,14 @@ export function createPlanCardController(ctx) {
       }
       op.title = t('并行组');
       return applyOps([op]);
+    }
+    if (action === 'add-trigger') {
+      if ((draft.graph?.tasks || []).some((node) => node.kind === 'trigger')) {
+        p.error = t('每份草稿最多一个 trigger 节点');
+        panel = null;
+        return render();
+      }
+      return applyOps([addTriggerOp()]);
     }
     if (action === 'undo-draft') return undoDraft();
     if (action === 'replan') return openPanel({ type: 'replan' });

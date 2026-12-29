@@ -223,6 +223,7 @@ const state = {
   board: null,
   boardOpen: false,
   boardTimer: null,
+  inboxPendingCount: 0,
   // 详情面板正在编辑哪个 Harness；null 表示面板是关的。
   detailId: null,
 };

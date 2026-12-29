@@ -597,6 +597,27 @@ export function createWorkbench(ctx) {
     inspector.close();
   }
 
+  function openBlackboard(runId, preferredNodeId = '') {
+    const targetRunId = runId || viewedRunId();
+    if (!targetRunId) return false;
+    const view = selectGraphView(store.getState(), targetRunId) || currentGraphView();
+    const nodes = Array.isArray(view?.nodes) ? view.nodes : [];
+    const preferred = String(preferredNodeId || '');
+    const node =
+      nodes.find((item) => item.id === preferred) ||
+      nodes.find((item) => item.taskId && item.taskId === preferred) ||
+      nodes[0];
+    if (!node) return false;
+    revealWorkbench();
+    selectNode(node.id, { openInspector: true, source: 'left', center: false });
+    inspector.setTab('blackboard');
+    store.dispatch({ type: 'ui/inspectorTab', tab: 'blackboard' });
+    window.setTimeout(() => {
+      document.querySelector('#node-inspector .inspector-tab[data-tab="blackboard"]')?.focus?.();
+    }, 0);
+    return true;
+  }
+
   function shouldAdoptDraftEvents() {
     return Boolean(draftEditor?.isInspectorOpen?.() || draftHistory?.isOpen?.());
   }
@@ -1287,9 +1308,11 @@ export function createWorkbench(ctx) {
     setFullscreen,
     selectNode,
     clearSelection,
+    openBlackboard,
     syncDraftSelection,
     shouldAdoptDraftEvents,
     openPalette: () => palette.open(),
+    getCurrentGraphView: () => currentGraphView(),
     getCanvas: () => canvas,
     getInspector: () => inspector,
     getSync: () => sync,

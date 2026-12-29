@@ -12056,6 +12056,8 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
     });
   });
   await page.route(/\/api\/runs\/run_audit241\/knowledge$/, async (route) => {
+    // F3 黑板摘要会 GET 运行级知识；这里只拦截人工核验/裁决的 POST
+    if (route.request().method() !== 'POST') return route.continue();
     const body = route.request().postDataJSON();
     knowledgePosts.push(body);
     if (body.action === 'confirm') knowledgeEntry = { ...knowledgeEntry, stage: 'confirmed' };

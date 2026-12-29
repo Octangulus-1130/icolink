@@ -39,6 +39,8 @@ let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
 let trackActiveRun, syncActiveRuns;
 let decisionController = null;
+let onRunUpdated = () => {};
+let onRunSettled = () => {};
 // 渲染指纹（R2-16）与恢复条在途标志（C-05）。
 let tasksSig = '',
   roCountsSig = '',
@@ -71,6 +73,8 @@ export function createRunViewController(ctx) {
   stopBoardRefresh = ctx.stopBoardRefresh;
   trackActiveRun = ctx.trackActiveRun;
   syncActiveRuns = ctx.syncActiveRuns;
+  onRunUpdated = typeof ctx.onRunUpdated === 'function' ? ctx.onRunUpdated : () => {};
+  onRunSettled = typeof ctx.onRunSettled === 'function' ? ctx.onRunSettled : () => {};
   startIdleHistoryWatch();
   return {
     updateHeader,
@@ -668,6 +672,7 @@ function applyRun(run) {
   decisionController?.render(run);
   syncRunControls();
   composerController.refresh();
+  onRunUpdated(run);
 }
 
 function settleRunUI(run, options = {}) {
@@ -699,6 +704,7 @@ function settleRunUI(run, options = {}) {
   stopBoardRefresh();
   if (state.boardOpen) refreshBoard().catch((error) => noteBackgroundError('黑板刷新', error));
   refreshHistory().catch((error) => noteBackgroundError('历史刷新', error));
+  onRunSettled(run);
 }
 
 /**
@@ -920,10 +926,17 @@ function startIdleHistoryWatch() {
 
 /** 侧栏「会话」上的待恢复计数：别的视图里也能看见有事等着。 */
 function renderRecoveryBadge() {
-  const count = (state.recoveryEntries || []).length;
+  const recovery = (state.recoveryEntries || []).length;
+  const pending = Math.max(0, Number(state.inboxPendingCount) || 0);
+  const count = recovery + pending;
   if (ui.navRecoveryBadge)
-    Object.assign(ui.navRecoveryBadge, { hidden: count === 0, textContent: String(count) });
-  if (ui.inboxBadge) Object.assign(ui.inboxBadge, { hidden: count === 0, textContent: String(count) });
+    Object.assign(ui.navRecoveryBadge, { hidden: recovery === 0, textContent: String(recovery) });
+  if (ui.inboxBadge) {
+    Object.assign(ui.inboxBadge, {
+      hidden: count === 0,
+      textContent: count > 99 ? '99+' : String(count),
+    });
+  }
   ui.navSessions?.classList.toggle('is-alert', count > 0);
   ui.railInbox?.classList.toggle('is-alert', count > 0);
 }

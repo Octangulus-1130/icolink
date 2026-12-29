@@ -12,6 +12,7 @@ import { askUnsaved } from './unsaved.js';
 import { askConfirm } from './confirm.js';
 import { renderTestResult } from './trigger-test-view.js';
 import { localizeApiError } from './error-i18n.js';
+import { buildDraftAutomationPayload, validateAutomationForm } from './app/automation-model.js';
 
 async function refresh(ctx, { quiet = false } = {}) {
   const { state } = ctx;
@@ -54,7 +55,13 @@ async function loadTriggers(ctx, { quiet = false } = {}) {
     state.workflows = Array.isArray(workflows.workflows) ? workflows.workflows : [];
     view.renderList();
     view.renderWorkflowOptions();
+    view.renderDraftButton?.();
     view.updateBadge();
+    if (state.source === 'draft' && !state.dirty) {
+      view.renderStatus();
+      view.updateActions();
+      return;
+    }
     // 选中的那条如果被删了，退回第一条；一条都没有就显示空表单。
     // 但「有未保存草稿」时不能回填：用户切走再回来，改了一半的配置
     // 会被服务端数据覆盖，而且不会有任何提示（C01-1）。
@@ -117,92 +124,174 @@ async function select(ctx, id, { keepDirty = false } = {}) {
     if (!(await confirmDiscard(ctx, t('当前改动还没保存，切换会丢失。')))) return false;
   }
   state.current = trigger;
+  state.source = 'template';
+  state.confirmDeleteId = '';
   state.dirty = false;
   state.clearSecret = false;
+  view.closeHistory?.();
   view.fillForm(trigger);
   return true;
 }
 
-function collect(ctx) {
-  const { dom, state } = ctx;
-  const params = {};
-  for (const line of String(dom.params.value || '').split('\n')) {
-    const index = line.indexOf('=');
-    if (index <= 0) continue;
-    const key = line.slice(0, index).trim();
-    const value = line.slice(index + 1).trim();
-    if (key) params[key] = value;
+function selectDraft(ctx) {
+  const { state, notify, t, view, getDraft } = ctx;
+  const draft = getDraft?.() || null;
+  if (!draft?.id) {
+    notify(t('当前没有可保存的草稿'), 'error');
+    return false;
   }
-  const minutes = Number(dom.budgetMinutes.value) || 0;
+  state.current = null;
+  state.source = 'draft';
+  state.confirmDeleteId = '';
+  state.dirty = false;
+  state.clearSecret = false;
+  view.closeHistory?.();
+  view.fillDraftForm?.(draft);
+  return true;
+}
+
+// eslint-disable-next-line complexity -- 表单字段聚合（含草稿字段）集中一处便于核对。
+function collectForm(ctx) {
+  const { dom, state } = ctx;
+  const minutes = Number(dom.budgetMinutes?.value) || 0;
   return {
     name: String(dom.name.value || '').trim(),
-    workflowId: dom.workflow?.value || '',
+    workflowId: state.source === 'draft' ? '' : dom.workflow?.value || '',
     type: dom.type.value,
     enabled: dom.enabled.checked,
-    params,
-    schedule: { everySec: Number(dom.every.value) || 900 },
-    files: {
-      paths: String(dom.paths.value || '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean),
-      debounceSec: Number(dom.debounce.value) || 30,
-      recursive: dom.recursive ? dom.recursive.checked : true,
-    },
-    // 口令是只写字段：空串 = 保持原值（服务端语义），
-    // 只有点过「清除」才发 clearSecret。
-    secret: String(dom.secret.value || '').trim(),
-    ...(state.clearSecret ? { clearSecret: true } : {}),
-    limits: {
-      minIntervalSec: Number(dom.minInterval.value) || 0,
-      maxRunsPerHour: Number(dom.maxRuns.value) || 1,
-    },
-    budget: minutes > 0 ? { policy: dom.policy.value, limits: { maxDurationMs: minutes * 60_000 } } : null,
+    everySec: Number(dom.every?.value) || 900,
+    paths: String(dom.paths?.value || ''),
+    debounceSec: Number(dom.debounce?.value) || 30,
+    recursive: dom.recursive ? dom.recursive.checked : true,
+    minIntervalSec: Number(dom.minInterval?.value),
+    maxRunsPerHour: Number(dom.maxRuns?.value),
+    paramsText: String(dom.params?.value || ''),
+    sandboxMode: dom.sandbox?.value || 'inherit',
+    policy: dom.policy?.value || 'stop',
+    maxTokens: dom.budgetTokens?.value ?? '',
+    maxCostUsd: dom.budgetCost?.value ?? '',
+    maxDurationMs: minutes > 0 ? minutes * 60_000 : '',
+    inboxTimeout: dom.inboxTimeout?.value || 'cancel',
+    notifyOnFailure: dom.notifyOnFailure ? dom.notifyOnFailure.checked : true,
+    graphPin: dom.graphPin?.value || 'pinned',
+    secret: String(dom.secret?.value || '').trim(),
+    clearSecret: state.clearSecret === true,
   };
 }
 
+function showFormError(ctx, message, problems = []) {
+  const { dom } = ctx;
+  if (!dom.hint) return;
+  dom.hint.hidden = false;
+  dom.hint.textContent = [message, ...problems].filter(Boolean).join('；').slice(0, 300);
+}
+
+// eslint-disable-next-line complexity -- 保存按模板/草稿/新建立即分支并内联显示校验与授权错误。
 async function save(ctx, event, { silent = false } = {}) {
-  const { dom, state, request, notify, errorText, t } = ctx;
+  const { dom, state, request, notify, errorText, t, view, getConfig, getDraft } = ctx;
   event?.preventDefault();
   if (state.saving) return false;
-  const payload = collect(ctx);
-  if (!payload.name) {
-    notify(t('触发器需要一个名字'), 'error');
-    dom.name.focus();
-    return false;
+  const cfg = getConfig?.() || { budget: {}, sandboxMode: 'off' };
+  const form = collectForm(ctx);
+  const fromDraft = state.source === 'draft';
+  let payload = null;
+  let clampNotice = '';
+  if (fromDraft) {
+    const draft = getDraft?.() || null;
+    if (!draft?.id) {
+      showFormError(ctx, t('当前没有可保存的草稿'));
+      return false;
+    }
+    const draftTrigger = (draft.graph?.tasks || []).find((node) => node?.kind === 'trigger')?.trigger || null;
+    const checked = buildDraftAutomationPayload(
+      { ...form, globalBudget: cfg.budget, globalSandbox: cfg.sandboxMode },
+      { baseRevision: draft.revision, draftTrigger },
+    );
+    if (!checked.ok) {
+      showFormError(ctx, t('请检查填写内容'), checked.problems);
+      dom.name.focus();
+      return false;
+    }
+    payload = { ...checked.payload };
+    clampNotice = checked.clampNotice;
+    const trigger = { ...(payload.trigger || {}) };
+    // 草稿/模板永不保存口令与完全访问；口令保存后可在自动化编辑里只写配置。
+    delete trigger.secret;
+    trigger.permissions = { ...(trigger.permissions || {}), fullAccess: false };
+    payload.trigger = trigger;
+    delete payload.secret;
+  } else {
+    const checked = validateAutomationForm(form, {
+      globalBudget: cfg.budget,
+      globalSandbox: cfg.sandboxMode,
+      editing: Boolean(state.current),
+    });
+    if (!checked.ok) {
+      showFormError(ctx, t('请检查填写内容'), checked.problems);
+      const focusTarget = !form.name ? dom.name : !form.workflowId ? dom.workflow : dom.type;
+      focusTarget?.focus?.();
+      return false;
+    }
+    payload = checked.payload;
+    clampNotice = checked.clampNotice;
   }
-  if (!payload.workflowId) {
-    notify(t('先选一个工作流模板'), 'error');
-    dom.workflow?.focus();
-    return false;
-  }
+  if (clampNotice) view.renderClampNote?.(clampNotice);
   state.saving = true;
   dom.save.disabled = true;
   try {
-    const data = state.current
-      ? await request(`/api/triggers/${state.current.id}`, {
-          method: 'PATCH',
-          body: { ...payload, confirm: true },
-        })
-      : await request('/api/triggers', { method: 'POST', body: { ...payload, confirm: true } });
-    state.current = data.trigger;
+    let data = null;
+    if (fromDraft) {
+      const draft = getDraft?.() || null;
+      if (!draft?.id) {
+        showFormError(ctx, t('当前没有可保存的草稿'));
+        return false;
+      }
+      data = await request(`/api/drafts/${encodeURIComponent(draft.id)}/save-automation`, {
+        method: 'POST',
+        body: payload,
+        timeout: 60_000,
+      });
+    } else if (state.current) {
+      data = await request(`/api/triggers/${encodeURIComponent(state.current.id)}`, {
+        method: 'PATCH',
+        body: payload,
+      });
+    } else {
+      data = await request('/api/triggers', { method: 'POST', body: payload });
+    }
+    const savedTrigger = data?.automation || data?.trigger || null;
+    state.source = 'template';
+    state.current = savedTrigger;
     state.dirty = false;
     state.clearSecret = false;
+    state.confirmDeleteId = '';
+    view.renderDraftButton?.();
+    view.renderClampNote?.(clampNotice);
     // 推进刷新代次作废在途的旧刷新，并把刚保存的这条先合进本地列表：
     // 即使下一轮刷新还没回来，select 也能找到它（R2-06）。
     state.refreshGen = (state.refreshGen || 0) + 1;
-    if (data.trigger?.id) {
-      const at = state.triggers.findIndex((item) => item.id === data.trigger.id);
-      if (at === -1) state.triggers = [data.trigger, ...state.triggers];
-      else state.triggers[at] = data.trigger;
-      select(ctx, data.trigger.id, { keepDirty: true });
+    if (savedTrigger?.id) {
+      const at = state.triggers.findIndex((item) => item.id === savedTrigger.id);
+      if (at === -1) state.triggers = [savedTrigger, ...state.triggers];
+      else state.triggers[at] = savedTrigger;
+      view.fillForm(savedTrigger);
     }
+    dom.hint.hidden = true;
     if (!silent) notify(t('已保存'));
     await refresh(ctx);
     return true;
   } catch (error) {
-    // 失败保留草稿：dirty 不动，用户改完还能再存。
-    notify(errorText(error), 'error');
+    // 失败保留草稿：dirty 不动，用户改完还能再存；错误内联显示。
+    const message = errorText(error) || t('保存失败');
+    const problems = Array.isArray(error?.problems)
+      ? error.problems
+          .map((item) => (typeof item === 'string' ? item : item?.message || ''))
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
+    state.dirty = true;
+    showFormError(ctx, message, problems);
+    notify(message, 'error');
     return false;
   } finally {
     state.saving = false;
@@ -262,15 +351,25 @@ async function fire(ctx) {
       body: { reason: '桌面端手动触发', manual: true },
       timeout: 120_000,
     });
-    if (data.skipped) notify(t('这次没有启动：{reason}', { reason: skipReasonText(ctx, data) }));
-    else {
+    if (data.skipped) {
+      const reason = skipReasonText(ctx, data);
+      state.rowErrors.set(state.current.id, reason);
+      notify(t('这次没有启动：{reason}', { reason }));
+    } else {
+      state.rowErrors.delete(state.current.id);
       notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
       // 触发器发起的运行也要认领：会话侧的发送锁、停止按钮与历史列表都得知道（R2-01）。
       if (data.run?.id) ctx.onRunStarted?.(data.run.id, data.run);
     }
+    view.renderList();
     await refresh(ctx);
   } catch (error) {
-    notify(errorText(error), 'error');
+    const message = errorText(error);
+    if (state.current?.id) {
+      state.rowErrors.set(state.current.id, message);
+      view.renderList();
+    }
+    notify(message, 'error');
   } finally {
     state.firing = false;
     view.updateActions();
@@ -318,6 +417,7 @@ function closeTestDialog(ctx) {
   if (dom.testPanel) dom.testPanel.hidden = true;
 }
 
+// eslint-disable-next-line complexity -- 启停/重新授权恢复按状态选择接口并回填当前表单。
 async function toggle(ctx, id) {
   const { state, request, notify, errorText, t, view } = ctx;
   if (!id || state.togglingId) return;
@@ -325,26 +425,44 @@ async function toggle(ctx, id) {
   if (!trigger) return;
   const next = trigger.enabled === false;
   state.togglingId = id;
+  state.rowErrors.delete(id);
   view.renderList();
   try {
-    const data = await request(`/api/triggers/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: { enabled: next, ...(next ? { confirm: true } : {}) },
-    });
-    if (data?.trigger) {
+    const needsReauth =
+      trigger.status?.needsReauthorization === true || trigger.needsReauthorization === true;
+    const data =
+      next && needsReauth
+        ? await request(`/api/triggers/${encodeURIComponent(id)}/resume`, {
+            method: 'POST',
+            body: {
+              confirm: true,
+              permissions: { sandboxMode: trigger.permissions?.sandboxMode || 'inherit' },
+            },
+          })
+        : await request(`/api/triggers/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: { enabled: next, ...(next ? { confirm: true } : {}) },
+          });
+    const updated = data?.trigger || data?.automation || null;
+    if (updated) {
       const at = state.triggers.findIndex((item) => item.id === id);
-      if (at !== -1) state.triggers[at] = data.trigger;
+      if (at !== -1) state.triggers[at] = updated;
       if (state.current?.id === id) {
-        state.current = data.trigger;
+        state.current = updated;
         // 正在编辑的当前触发器被行内开关切换：表单勾选同步到服务端值，避免稍后保存把开关改回去。
         const { dom } = ctx;
-        if (dom.enabled) dom.enabled.checked = data.trigger.enabled !== false;
+        if (dom.enabled) dom.enabled.checked = updated.enabled !== false;
       }
     }
     state.refreshGen = (state.refreshGen || 0) + 1;
-    notify(t(next ? '已启用：{name}' : '已暂停：{name}', { name: trigger.name || id }));
+    notify(
+      next && needsReauth
+        ? t('已重新授权并启用：{name}', { name: trigger.name || id })
+        : t(next ? '已启用：{name}' : '已暂停：{name}', { name: trigger.name || id }),
+    );
     await refresh(ctx);
   } catch (error) {
+    state.rowErrors.set(id, errorText(error) || t('操作失败'));
     notify(errorText(error), 'error');
   } finally {
     state.togglingId = '';
@@ -354,9 +472,38 @@ async function toggle(ctx, id) {
   }
 }
 
-async function remove(ctx) {
+async function deleteTrigger(ctx, id) {
   const { state, request, notify, errorText, t, view } = ctx;
+  if (!id || state.removing) return false;
+  state.removing = true;
+  state.removingId = id;
+  state.rowErrors.delete(id);
+  view.renderList();
+  view.updateActions();
+  try {
+    await request(`/api/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (state.current?.id === id) state.current = null;
+    state.confirmDeleteId = '';
+    state.refreshGen = (state.refreshGen || 0) + 1;
+    notify(t('已删除'));
+    await refresh(ctx);
+    return true;
+  } catch (error) {
+    state.rowErrors.set(id, errorText(error) || t('删除失败'));
+    notify(errorText(error), 'error');
+    return false;
+  } finally {
+    state.removing = false;
+    state.removingId = '';
+    view.renderList();
+    view.updateActions();
+  }
+}
+
+async function remove(ctx) {
+  const { state, t } = ctx;
   if (!state.current || state.removing) return;
+  const targetId = state.current.id;
   const ok = await askConfirm({
     title: t('删除触发器'),
     message: t('删除触发器「{name}」？', { name: state.current.name || state.current.id }),
@@ -365,21 +512,46 @@ async function remove(ctx) {
     danger: true,
   });
   if (!ok || state.removing) return;
-  // 删除在途同样锁住按钮（C-05），刷新回来也不放开。
-  state.removing = true;
-  view.updateActions();
+  await deleteTrigger(ctx, targetId);
+}
+
+async function removeById(ctx, id) {
+  if (!id || ctx.state.removing) return;
+  await deleteTrigger(ctx, id);
+}
+
+async function openHistory(ctx, id) {
+  const { dom, state, request, errorText, view } = ctx;
+  if (!id || !dom.history) return;
+  state.historyId = id;
+  state.historyLoading = true;
+  state.historyError = '';
+  state.history = null;
+  view.renderHistory();
   try {
-    await request(`/api/triggers/${state.current.id}`, { method: 'DELETE' });
-    state.current = null;
-    state.refreshGen = (state.refreshGen || 0) + 1;
-    notify(t('已删除'));
-    await refresh(ctx);
+    const data = await request(`/api/triggers/${encodeURIComponent(id)}/runs?limit=20`);
+    if (state.historyId !== id) return;
+    state.history = data && typeof data === 'object' ? data : { runs: [], threadIds: [] };
+    state.historyLoading = false;
+    state.historyError = '';
+    view.renderHistory();
   } catch (error) {
-    notify(errorText(error), 'error');
-  } finally {
-    state.removing = false;
-    view.updateActions();
+    if (state.historyId !== id) return;
+    state.historyLoading = false;
+    state.historyError = errorText(error) || '加载失败';
+    view.renderHistory();
   }
+}
+
+function closeHistory(ctx) {
+  const { dom, state } = ctx;
+  state.history = null;
+  state.historyId = '';
+  state.historyLoading = false;
+  state.historyError = '';
+  if (dom.history) dom.history.hidden = true;
+  dom.historyList?.replaceChildren();
+  if (dom.historyNote) dom.historyNote.hidden = true;
 }
 
 function discard(ctx) {
@@ -387,7 +559,8 @@ function discard(ctx) {
   state.dirty = false;
   state.clearSecret = false;
   dom.hint.hidden = true;
-  if (state.current?.id) select(ctx, state.current.id, { keepDirty: true });
+  if (state.source === 'draft') selectDraft(ctx);
+  else if (state.current?.id) select(ctx, state.current.id, { keepDirty: true });
   else view.newDraft();
 }
 
@@ -403,12 +576,16 @@ export function createTriggersController(ctx) {
   return {
     refresh: (opts) => refresh(ctx, opts),
     select: (id, opts) => select(ctx, id, opts),
+    selectDraft: () => selectDraft(ctx),
     save: (event, opts) => save(ctx, event, opts),
     fire: () => fire(ctx),
     cancelLast: () => cancelLast(ctx),
     testTrigger: () => testTrigger(ctx),
     closeTestDialog: () => closeTestDialog(ctx),
     remove: () => remove(ctx),
+    removeById: (id) => removeById(ctx, id),
+    openHistory: (id) => openHistory(ctx, id),
+    closeHistory: () => closeHistory(ctx),
     toggle: (id) => toggle(ctx, id),
     confirmDiscard: (message) => confirmDiscard(ctx, message),
     discard: () => discard(ctx),

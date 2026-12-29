@@ -120,6 +120,10 @@ function renderContentSections(ctx, node) {
       ),
     );
   }
+  if (node.kind === 'trigger') {
+    renderTriggerProperties(ctx, node);
+    return;
+  }
 
   if (node.kind === 'condition') {
     inspector.append(
@@ -386,6 +390,80 @@ function renderExecutionSections(ctx, node, section) {
   }
 
   renderConditionHints(ctx, node);
+}
+
+/** 触发器节点（Phase F3）：模板编辑器里查看与最小编辑类型/启用/间隔/路径。 */
+function renderTriggerProperties(ctx, node) {
+  const { inspector, updateNode } = ctx;
+  const trigger = node.trigger && typeof node.trigger === 'object' ? node.trigger : { type: 'manual' };
+  const patch = (next, rerender = false) =>
+    updateNode(
+      {
+        trigger: {
+          ...trigger,
+          ...next,
+          permissions: {
+            ...(trigger.permissions || {}),
+            ...(next.permissions || {}),
+            fullAccess: false,
+          },
+        },
+      },
+      { rerender },
+    );
+  inspector.append(h('h4', 'wf-section', t('触发器')));
+  const typeSelect = selectOf(
+    [
+      { value: 'manual', label: t('仅手动') },
+      { value: 'schedule', label: t('定时') },
+      { value: 'file', label: t('文件变化') },
+      { value: 'webhook', label: t('外部事件') },
+      { value: 'runComplete', label: t('运行完成') },
+      { value: 'mcp', label: t('MCP 调用') },
+      { value: 'github', label: t('GitHub（未启用）') },
+    ],
+    trigger.type || 'manual',
+    (value) => patch({ type: value }, true),
+  );
+  for (const option of typeSelect.options) if (option.value === 'github') option.disabled = true;
+  inspector.append(field(t('触发方式'), typeSelect));
+  if (trigger.type === 'schedule') {
+    inspector.append(
+      field(
+        t('定时间隔（秒）'),
+        numberInput(
+          trigger.schedule?.everySec ?? 900,
+          (value) => patch({ schedule: { ...(trigger.schedule || {}), everySec: value } }),
+          {
+            min: 60,
+            max: 604800,
+            step: 60,
+          },
+        ),
+      ),
+    );
+  }
+  if (trigger.type === 'file') {
+    inspector.append(
+      field(
+        t('监听路径'),
+        textArea(
+          listToText(trigger.files?.paths || []),
+          (value) => patch({ files: { ...(trigger.files || {}), paths: linesOf(value) } }),
+          3,
+        ),
+      ),
+    );
+  }
+  if (trigger.type === 'webhook') {
+    inspector.append(h('p', 'wf-hint', t('口令只能在自动化总览配置且不回显；草稿与模板不保存口令。')));
+  }
+  const enabled = h('input');
+  enabled.type = 'checkbox';
+  enabled.checked = trigger.enabled === true;
+  enabled.addEventListener('change', () => patch({ enabled: enabled.checked }));
+  inspector.append(field(t('启用'), enabled));
+  inspector.append(h('p', 'wf-hint', t('自动化禁止完全访问权限；沙箱只继承全局或更严格。')));
 }
 
 /** 分支条件与直接执行条件：两条只读提示，不参与字段编辑。 */

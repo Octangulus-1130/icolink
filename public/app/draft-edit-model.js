@@ -12,6 +12,27 @@ import {
   budgetOp,
   budgetSummaryParts,
 } from './plan-card-model.js';
+import { buildTriggerOps, triggerFormFromNode } from './trigger-model.js';
+
+const TRIGGER_FIELD_MAP = {
+  'trigger.type': 'type',
+  'trigger.enabled': 'enabled',
+  'trigger.everySec': 'everySec',
+  'trigger.paths': 'paths',
+  'trigger.debounceSec': 'debounceSec',
+  'trigger.recursive': 'recursive',
+  'trigger.minIntervalSec': 'minIntervalSec',
+  'trigger.maxRunsPerHour': 'maxRunsPerHour',
+  'trigger.params': 'params',
+  'trigger.sandboxMode': 'sandboxMode',
+  'trigger.policy': 'policy',
+  'trigger.maxTokens': 'maxTokens',
+  'trigger.maxCostUsd': 'maxCostUsd',
+  'trigger.inboxTimeout': 'inboxTimeout',
+  'trigger.notifyOnFailure': 'notifyOnFailure',
+  'trigger.runStates': 'runStates',
+  'trigger.graphPin': 'graphPin',
+};
 
 const SOURCE_LABEL = {
   initial: '初始',
@@ -64,6 +85,7 @@ export function buildEditForm(node, draft, models = []) {
       ? Number(node?.params?.timeoutSec || 0)
       : null,
     triggerEnabled: node?.kind === 'trigger' ? node?.trigger?.enabled === true : null,
+    trigger: node?.kind === 'trigger' ? triggerFormFromNode(node) : null,
     budget: {
       maxTokens: limits.maxTokens ?? '',
       maxCostUsd: limits.maxCostUsd ?? '',
@@ -85,7 +107,7 @@ function parseBudgetLimit(raw) {
   return value;
 }
 
-export function buildDirtyOps(node, draft, dirty = {}) {
+export function buildDirtyOps(node, draft, dirty = {}, _models = [], options = {}) {
   const ops = [];
   const problems = [];
   if (!node || !draft || typeof dirty !== 'object' || !dirty) return { ops, problems };
@@ -163,11 +185,33 @@ export function buildDirtyOps(node, draft, dirty = {}) {
       pushUpdate({ params: { timeoutSec: value } });
     }
   }
-  if (has('triggerEnabled') && node.kind === 'trigger') {
-    const next = dirty.triggerEnabled === true || dirty.triggerEnabled === 'true';
-    const current = node.trigger?.enabled === true;
-    if (next !== current) {
-      ops.push({ op: 'updateTrigger', nodeId, trigger: { enabled: next } });
+  if (node.kind === 'trigger') {
+    const form = {};
+    for (const [dirtyKey, formKey] of Object.entries(TRIGGER_FIELD_MAP)) {
+      if (has(dirtyKey)) form[formKey] = dirty[dirtyKey];
+    }
+    if (has('triggerEnabled') && !has('trigger.enabled')) {
+      form.enabled = dirty.triggerEnabled === true || dirty.triggerEnabled === 'true';
+    }
+    if (Object.keys(form).length) {
+      const result = buildTriggerOps(node, form, options);
+      if (!result.ok) problems.push(...result.problems);
+      else if (result.ops.length) {
+        // 兼容旧端：只有启用开关变化时保持最小 patch 形状。
+        const onlyEnabled =
+          Object.keys(form).length === 1 &&
+          Object.prototype.hasOwnProperty.call(form, 'enabled') &&
+          has('triggerEnabled') &&
+          !has('trigger.enabled');
+        if (onlyEnabled) {
+          const next = form.enabled === true || form.enabled === 'true';
+          if (next !== (node.trigger?.enabled === true)) {
+            ops.push({ op: 'updateTrigger', nodeId, trigger: { enabled: next } });
+          }
+        } else {
+          ops.push(result.ops[0]);
+        }
+      }
     }
   }
 

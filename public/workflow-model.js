@@ -56,6 +56,12 @@ export const KINDS = Object.freeze({
     inputs: true,
     outputs: true,
   },
+  trigger: {
+    label: '触发器',
+    hint: '流程入口：手动/定时/文件/外部事件/运行完成/MCP，不编译为执行任务',
+    inputs: false,
+    outputs: true,
+  },
 });
 
 export const KIND_ORDER = Object.freeze([
@@ -144,6 +150,10 @@ export function createNode(kind, position = null) {
     recoverySafe: false,
     files: kind === 'input' || kind === 'output' ? [] : undefined,
     condition: kind === 'condition' ? { op: 'contains', value: '' } : null,
+    trigger:
+      kind === 'trigger'
+        ? { type: 'manual', enabled: false, permissions: { fullAccess: false, sandboxMode: 'inherit' } }
+        : null,
     branch: null,
     // 汇合策略（只对 join 节点有意义），与模板字段同名。
     joinMode: kind === 'join' ? 'all' : null,
@@ -232,6 +242,8 @@ function taskFromTemplate(task) {
     joinMode: join.joinMode,
     joinCount: join.joinCount,
     templateId: kind === 'subflow' ? String(task.templateId || '') : '',
+    trigger:
+      kind === 'trigger' && task.trigger && typeof task.trigger === 'object' ? { ...task.trigger } : null,
     position: taskPosition(task),
   };
 }
@@ -244,6 +256,7 @@ export function nodesFromTemplate(template) {
 
 /** 画布节点 → 模板里的任务数组。空字段不写，导出的 JSON 才不会满是 null。 */
 export function nodesToTasks(nodes) {
+  // eslint-disable-next-line complexity -- 画布节点转任务逐字段保留（含 trigger 透传）。
   return (nodes || []).map((node) => {
     const task = {
       id: node.id,
@@ -275,6 +288,13 @@ export function nodesToTasks(nodes) {
     }
     // 子工作流的模板引用始终写出：省略等于「没选」，保存后配置就没了。
     if (node.kind === 'subflow') task.templateId = String(node.templateId || '');
+    if (node.kind === 'trigger' && node.trigger && typeof node.trigger === 'object') {
+      const { secret: _secret, ...rest } = node.trigger;
+      task.trigger = {
+        ...rest,
+        permissions: { ...(rest.permissions || {}), fullAccess: false },
+      };
+    }
     if (node.position) task.position = { ...node.position };
     return task;
   });

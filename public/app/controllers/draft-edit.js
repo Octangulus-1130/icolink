@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function, complexity -- 右栏草稿节点编辑面板：字段渲染/dirty/风险确认/409/只读集中一处。 */
+/* eslint-disable max-lines, max-lines-per-function, complexity -- 右栏草稿节点编辑面板：字段渲染/dirty/风险确认/409/只读集中一处。 */
 /**
  * Phase F2 右栏草稿编辑：选中草稿节点后显示紧凑内联检查器（非模态、单一编辑面）。
  * 所有写操作走 apply-patch 结构化 ops（baseRevision + riskAck + requestId），
@@ -16,6 +16,7 @@ import {
 } from '../draft-edit-model.js';
 import { impactLine, makeRequestId } from '../patch-diff.js';
 import { KIND_LABEL, availableModels } from '../plan-card-model.js';
+import { sandboxModeOptions, triggerTypeOptions } from '../trigger-model.js';
 
 const CONSENSUS = { all: '全部一致', quorum: '够数即可', judge: '裁判判定', until: '条件达成' };
 const POLICY = { stop: '停止', ask: '询问', degrade: '降级' };
@@ -176,14 +177,225 @@ export function createDraftEdit(ctx) {
     frag.append(actions);
   }
 
+  function globalSandboxMode() {
+    const raw = state.settings?.sandbox?.mode || state.sandbox?.mode || 'off';
+    return ['inherit', 'off', 'prefer', 'required'].includes(raw) ? raw : 'off';
+  }
+
+  function triggerFieldValue(field, fallback) {
+    return valueOf(`trigger.${field}`, fallback);
+  }
+
+  function triggerBoolValue(field, fallback) {
+    const raw = triggerFieldValue(field, fallback);
+    return raw === true || raw === 'true';
+  }
+
+  function renderTriggerFields(draft, node, frag) {
+    const form = buildEditForm(node, draft, modelsFor(draft));
+    const tform = form.trigger;
+    if (!tform) return;
+    const box = el('div', 'de-trigger-block');
+    const typeSelect = selectEl(
+      'trigger.type',
+      triggerTypeOptions().map((item) => [
+        item.id,
+        item.disabled ? `${item.label} · ${item.hint}` : item.label,
+        item.disabled,
+      ]),
+      triggerFieldValue('type', tform.type),
+      t('触发方式'),
+    );
+    // selectEl 只取 [value,label]；单独补禁用项（GitHub 不可选）。
+    for (const option of typeSelect.options) {
+      if (option.value === 'github') option.disabled = true;
+      option.textContent =
+        triggerTypeOptions().find((item) => item.id === option.value)?.label || option.textContent;
+    }
+    frag.append(renderField(t('触发方式'), typeSelect));
+    const typeHint =
+      triggerTypeOptions().find((item) => item.id === triggerFieldValue('type', tform.type))?.hint || '';
+    frag.append(el('p', 'de-trigger-note', typeHint));
+    frag.append(
+      renderField(
+        t('触发状态'),
+        selectEl(
+          'trigger.enabled',
+          [
+            ['true', t('启用')],
+            ['false', t('停用')],
+          ],
+          String(triggerBoolValue('enabled', tform.enabled)),
+          t('触发状态'),
+        ),
+      ),
+    );
+    const type = String(triggerFieldValue('type', tform.type));
+    const primary = el('div', 'de-grid');
+    if (type === 'schedule') {
+      primary.append(
+        renderField(
+          t('定时间隔（秒）'),
+          inputEl('trigger.everySec', 'number', triggerFieldValue('everySec', tform.everySec)),
+        ),
+      );
+    } else if (type === 'file') {
+      const paths = textareaEl('trigger.paths', triggerFieldValue('paths', tform.paths));
+      paths.rows = 2;
+      paths.setAttribute('aria-label', t('监听路径'));
+      primary.append(renderField(t('监听路径'), paths));
+      primary.append(
+        renderField(
+          t('去抖（秒）'),
+          inputEl('trigger.debounceSec', 'number', triggerFieldValue('debounceSec', tform.debounceSec)),
+        ),
+      );
+      primary.append(
+        renderField(
+          t('递归子目录'),
+          selectEl(
+            'trigger.recursive',
+            [
+              ['true', t('是')],
+              ['false', t('否')],
+            ],
+            String(triggerBoolValue('recursive', tform.recursive)),
+            t('递归子目录'),
+          ),
+        ),
+      );
+    } else if (type === 'webhook') {
+      box.append(el('p', 'de-trigger-note', t('口令只能在自动化总览配置且不回显；草稿不保存口令。')));
+    } else if (type === 'runComplete') {
+      primary.append(
+        renderField(
+          t('触发结果状态'),
+          inputEl('trigger.runStates', 'text', triggerFieldValue('runStates', tform.runStates)),
+        ),
+      );
+    }
+    if (primary.childElementCount) box.append(primary);
+    const params = textareaEl('trigger.params', triggerFieldValue('params', tform.params));
+    params.rows = 2;
+    params.setAttribute('aria-label', t('参数'));
+    params.placeholder = 'key=value';
+    box.append(renderField(t('参数'), params));
+
+    const adv = el('details', 'de-trigger-adv');
+    adv.append(el('summary', null, t('高级策略（限流/预算/收件箱）')));
+    const grid = el('div', 'de-grid');
+    grid.append(
+      renderField(
+        t('最小间隔（秒）'),
+        inputEl(
+          'trigger.minIntervalSec',
+          'number',
+          triggerFieldValue('minIntervalSec', tform.minIntervalSec),
+        ),
+      ),
+      renderField(
+        t('每小时上限'),
+        inputEl(
+          'trigger.maxRunsPerHour',
+          'number',
+          triggerFieldValue('maxRunsPerHour', tform.maxRunsPerHour),
+        ),
+      ),
+      renderField(
+        t('沙箱策略'),
+        selectEl(
+          'trigger.sandboxMode',
+          sandboxModeOptions(globalSandboxMode()).map((item) => [
+            item.id,
+            item.disabled ? `${item.label} · ${t('比全局更宽松，不可选')}` : item.label,
+          ]),
+          triggerFieldValue('sandboxMode', tform.sandboxMode),
+          t('沙箱策略'),
+        ),
+      ),
+      renderField(
+        t('模板版本绑定'),
+        selectEl(
+          'trigger.graphPin',
+          [
+            ['pinned', t('绑定当前版本')],
+            ['latest', t('跟随最新（不推荐）')],
+          ],
+          triggerFieldValue('graphPin', tform.graphPin),
+          t('模板版本绑定'),
+        ),
+      ),
+      renderField(
+        t('预算用尽时'),
+        selectEl(
+          'trigger.policy',
+          [
+            ['stop', t('停止')],
+            ['ask', t('询问')],
+            ['degrade', t('降级')],
+          ],
+          triggerFieldValue('policy', tform.policy),
+          t('预算用尽时'),
+        ),
+      ),
+      renderField(
+        t('Token 上限'),
+        inputEl('trigger.maxTokens', 'number', triggerFieldValue('maxTokens', tform.maxTokens)),
+      ),
+      renderField(
+        t('费用上限（USD）'),
+        inputEl('trigger.maxCostUsd', 'number', triggerFieldValue('maxCostUsd', tform.maxCostUsd)),
+      ),
+      renderField(
+        t('审批超时后'),
+        selectEl(
+          'trigger.inboxTimeout',
+          [
+            ['cancel', t('超时后取消')],
+            ['complete', t('超时后继续（不计为批准）')],
+          ],
+          triggerFieldValue('inboxTimeout', tform.inboxTimeout),
+          t('审批超时后'),
+        ),
+      ),
+      renderField(
+        t('失败时通知收件箱'),
+        selectEl(
+          'trigger.notifyOnFailure',
+          [
+            ['true', t('是')],
+            ['false', t('否')],
+          ],
+          String(triggerBoolValue('notifyOnFailure', tform.notifyOnFailure)),
+          t('失败时通知收件箱'),
+        ),
+      ),
+    );
+    const sandboxSel = grid.querySelector('[data-field="trigger.sandboxMode"]');
+    for (const option of sandboxSel?.options || []) {
+      if (!sandboxModeOptions(globalSandboxMode()).find((item) => item.id === option.value)?.disabled)
+        continue;
+      if (option.value !== triggerFieldValue('sandboxMode', tform.sandboxMode)) option.disabled = true;
+    }
+    adv.append(grid);
+    adv.append(el('p', 'de-trigger-note', t('自动化禁止完全访问权限（固定关闭）；沙箱只继承全局或更严格。')));
+    box.append(adv);
+    frag.append(box);
+  }
+
   function renderEditable(draft, node, frag) {
     const form = buildEditForm(node, draft, modelsFor(draft));
+    const isTrigger = node.kind === 'trigger';
     const titleInput = inputEl('title', 'text', valueOf('title', form.title));
     titleInput.maxLength = 60;
     frag.append(renderField(t('标题'), titleInput));
 
-    const desc = textareaEl('description', valueOf('description', form.description));
-    frag.append(renderField(t('提示词/指令'), desc));
+    if (isTrigger) {
+      renderTriggerFields(draft, node, frag);
+    } else {
+      const desc = textareaEl('description', valueOf('description', form.description));
+      frag.append(renderField(t('提示词/指令'), desc));
+    }
 
     for (const target of form.executors) {
       const canAuto = target.kind === 'field';
@@ -256,40 +468,37 @@ export function createDraftEdit(ctx) {
         renderField(t('节点超时（秒）'), inputEl('timeout', 'number', valueOf('timeout', form.timeout))),
       );
     }
-    if (form.triggerEnabled !== null) {
-      const options = [
-        ['false', t('停用')],
-        ['true', t('启用')],
-      ];
-      const current =
-        valueOf('triggerEnabled', form.triggerEnabled) === true ||
-        valueOf('triggerEnabled', form.triggerEnabled) === 'true';
-      frag.append(
-        renderField(t('触发状态'), selectEl('triggerEnabled', options, String(current), t('触发状态'))),
+    if (!isTrigger) {
+      const budgetBox = el('div', 'de-budget');
+      budgetBox.append(el('span', 'de-section-title', t('全局预算')));
+      const budgetGrid = el('div', 'de-grid');
+      const tokens = inputEl(
+        'budget.maxTokens',
+        'number',
+        valueOf('budget.maxTokens', form.budget.maxTokens),
       );
+      tokens.setAttribute('aria-label', t('Token 上限'));
+      const cost = inputEl(
+        'budget.maxCostUsd',
+        'number',
+        valueOf('budget.maxCostUsd', form.budget.maxCostUsd),
+      );
+      cost.setAttribute('aria-label', t('费用上限（USD）'));
+      const policyOptions = Object.keys(POLICY).map((key) => [key, t(POLICY[key])]);
+      const policy = selectEl(
+        'budget.policy',
+        policyOptions,
+        valueOf('budget.policy', form.budget.policy),
+        t('超限策略'),
+      );
+      budgetGrid.append(
+        renderField(t('Token 上限'), tokens),
+        renderField(t('费用上限（USD）'), cost),
+        renderField(t('超限策略'), policy),
+      );
+      budgetBox.append(budgetGrid);
+      frag.append(budgetBox);
     }
-
-    const budgetBox = el('div', 'de-budget');
-    budgetBox.append(el('span', 'de-section-title', t('全局预算')));
-    const budgetGrid = el('div', 'de-grid');
-    const tokens = inputEl('budget.maxTokens', 'number', valueOf('budget.maxTokens', form.budget.maxTokens));
-    tokens.setAttribute('aria-label', t('Token 上限'));
-    const cost = inputEl('budget.maxCostUsd', 'number', valueOf('budget.maxCostUsd', form.budget.maxCostUsd));
-    cost.setAttribute('aria-label', t('费用上限（USD）'));
-    const policyOptions = Object.keys(POLICY).map((key) => [key, t(POLICY[key])]);
-    const policy = selectEl(
-      'budget.policy',
-      policyOptions,
-      valueOf('budget.policy', form.budget.policy),
-      t('超限策略'),
-    );
-    budgetGrid.append(
-      renderField(t('Token 上限'), tokens),
-      renderField(t('费用上限（USD）'), cost),
-      renderField(t('超限策略'), policy),
-    );
-    budgetBox.append(budgetGrid);
-    frag.append(budgetBox);
 
     if (error) {
       const err = el('div', 'de-error');
@@ -576,6 +785,7 @@ export function createDraftEdit(ctx) {
     for (const node of box.querySelectorAll('[data-field]')) {
       if (!Object.prototype.hasOwnProperty.call(dirty, node.dataset.field)) continue;
       if (node.dataset.field === 'triggerEnabled') dirty[node.dataset.field] = node.value === 'true';
+      else if (node.dataset.field.startsWith('trigger.')) dirty[node.dataset.field] = node.value;
       else dirty[node.dataset.field] = node.value;
     }
   }
@@ -585,7 +795,9 @@ export function createDraftEdit(ctx) {
     const node = selectedNode(draft);
     if (!draft || !node) return;
     collectDirtyFromDom();
-    const result = buildDirtyOps(node, draft, dirty, modelsFor(draft));
+    const result = buildDirtyOps(node, draft, dirty, modelsFor(draft), {
+      globalSandbox: globalSandboxMode(),
+    });
     if (result.problems.length) {
       showLocalError(result.problems);
       return;
@@ -664,7 +876,8 @@ export function createDraftEdit(ctx) {
     if (field === 'triggerEnabled') value = value === 'true';
     dirty[field] = value;
     error = null;
-    markDirtyUi();
+    if (field === 'trigger.type') render(true);
+    else markDirtyUi();
   }
 
   function bind() {

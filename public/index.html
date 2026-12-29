@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="/styles/r5-knowledge.css" />
     <link rel="stylesheet" href="/styles/f1.css" />
     <link rel="stylesheet" href="/styles/f2.css" />
+    <link rel="stylesheet" href="/styles/f3.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -133,6 +134,9 @@
         <rect x="2.3" y="3.3" width="11.4" height="9.4" rx="2" />
         <rect x="5.5" y="6.3" width="5" height="3.4" rx="1" />
         <path d="M7 8h2" />
+      </symbol>
+      <symbol id="i-kind-trigger" viewBox="0 0 16 16">
+        <path d="M9.2 1.8 3.6 9h3.6l-1 5.2L12.4 7H8.8l.4-5.2Z" />
       </symbol>
       <symbol id="i-branch" viewBox="0 0 16 16">
         <circle cx="4.4" cy="3.6" r="1.6" />
@@ -340,30 +344,6 @@
             <svg class="ico" aria-hidden="true"><use href="#i-gear" /></svg>
             <span class="update-badge" id="update-badge" hidden></span>
           </button>
-        </div>
-        <div
-          class="inbox-panel"
-          id="inbox-panel"
-          role="dialog"
-          aria-label="收件箱"
-          data-i18n-aria="收件箱"
-          hidden
-        >
-          <div class="popover-head">
-            <strong data-i18n="收件箱">收件箱</strong>
-            <button
-              type="button"
-              class="icon-btn"
-              id="inbox-close"
-              aria-label="关闭收件箱"
-              title="关闭收件箱"
-              data-i18n-aria="关闭收件箱"
-              data-i18n-title="关闭收件箱"
-            >
-              <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-            </button>
-          </div>
-          <div class="inbox-body" id="inbox-body"></div>
         </div>
       </nav>
 
@@ -892,6 +872,15 @@
             data-i18n-aria="话题上下文"
             hidden
           ></section>
+          <!-- Phase F3 人工确认卡：运行等待审批时在时间线内联显示（非模态） -->
+          <section
+            class="approval-cards"
+            id="approval-cards"
+            aria-live="polite"
+            aria-label="人工确认"
+            data-i18n-aria="人工确认"
+            hidden
+          ></section>
           <div class="channels" id="channels" hidden></div>
 
           <details class="synthesis" id="synthesis" hidden>
@@ -920,6 +909,14 @@
             <div class="synth-body md" id="synth-body"></div>
             <div class="synth-evidence" id="synth-evidence" hidden></div>
           </details>
+          <!-- Phase F3 线程结果层 finding 摘要：克制/折叠，默认只露一行 -->
+          <section
+            class="finding-summary"
+            id="finding-summary"
+            aria-label="发现与讨论"
+            data-i18n-aria="发现与讨论"
+            hidden
+          ></section>
         </main>
 
         <!-- 权限范围选择器（UI-05）：MCP 的 Harness / 项目 / 模式不必手打 ID。
@@ -2261,6 +2258,108 @@
       </div>
     </div>
 
+    <!-- Phase F3 收件箱：统一处置队列（低层级右侧抽屉，非模态页；兼容旧 #inbox-panel 引用） -->
+    <div class="r5-overlay" id="inbox-overlay" hidden></div>
+    <aside
+      class="r5-drawer r5-drawer-right inbox-drawer"
+      id="inbox-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="inbox-title"
+      tabindex="-1"
+      hidden
+    >
+      <header class="r5-drawer-head">
+        <div class="r5-drawer-title">
+          <h1 id="inbox-title" data-i18n="收件箱">收件箱</h1>
+          <span class="r5-count" id="inbox-count" aria-live="polite"></span>
+        </div>
+        <button
+          type="button"
+          class="icon-btn r5-drawer-close"
+          id="inbox-close"
+          aria-label="关闭收件箱"
+          title="关闭收件箱"
+          data-i18n-aria="关闭收件箱"
+          data-i18n-title="关闭收件箱"
+        >
+          <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </header>
+      <div class="r5-drawer-body inbox-drawer-body">
+        <div class="inbox-toolbar">
+          <div class="inbox-tabs" role="tablist" aria-label="收件箱筛选" data-i18n-aria="收件箱筛选">
+            <button
+              type="button"
+              class="inbox-tab is-active"
+              role="tab"
+              aria-selected="true"
+              data-inbox-tab="pending"
+              data-i18n="待处理"
+            >
+              待处理
+            </button>
+            <button
+              type="button"
+              class="inbox-tab"
+              role="tab"
+              aria-selected="false"
+              data-inbox-tab="read"
+              data-i18n="已读"
+            >
+              已读
+            </button>
+            <button
+              type="button"
+              class="inbox-tab"
+              role="tab"
+              aria-selected="false"
+              data-inbox-tab="ignored"
+              data-i18n="已忽略"
+            >
+              已忽略
+            </button>
+            <button
+              type="button"
+              class="inbox-tab"
+              role="tab"
+              aria-selected="false"
+              data-inbox-tab="all"
+              data-i18n="全部"
+            >
+              全部
+            </button>
+          </div>
+          <select
+            id="inbox-kind"
+            aria-label="按类型筛选"
+            data-i18n-aria="按类型筛选"
+            title="按类型筛选"
+            data-i18n-title="按类型筛选"
+          >
+            <option value="" data-i18n="全部类型">全部类型</option>
+            <option value="decision" data-i18n="待决定">待决定</option>
+            <option value="approval" data-i18n="人工确认">人工确认</option>
+            <option value="budget" data-i18n="预算授权">预算授权</option>
+            <option value="review_human" data-i18n="人工复核">人工复核</option>
+            <option value="knowledge_conflict" data-i18n="知识冲突">知识冲突</option>
+            <option value="automation_failure" data-i18n="自动化失败">自动化失败</option>
+          </select>
+        </div>
+        <p class="inbox-note" id="inbox-note" hidden aria-live="polite"></p>
+        <div class="inbox-body" id="inbox-body"></div>
+        <button
+          class="btn btn-quiet btn-sm inbox-more"
+          id="inbox-more"
+          type="button"
+          hidden
+          data-i18n="加载更多"
+        >
+          加载更多
+        </button>
+      </div>
+    </aside>
+
     <!-- R5 自动化总览：低层级右侧抽屉（非 <dialog>，覆在当前会话上方，不换页） -->
     <div class="r5-overlay" id="automation-overlay" hidden></div>
     <aside
@@ -2295,6 +2394,17 @@
             <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
             <span data-i18n="新建自动化">新建自动化</span>
           </button>
+          <button
+            class="btn btn-quiet btn-sm"
+            id="trg-from-draft"
+            type="button"
+            hidden
+            title="把当前草稿保存为模板并绑定自动化授权"
+            data-i18n-title="把当前草稿保存为模板并绑定自动化授权"
+            data-i18n="从当前草稿保存"
+          >
+            从当前草稿保存
+          </button>
         </div>
         <ul class="trg-list" id="trg-list"></ul>
         <p class="sidebar-note trg-empty" id="trg-note" hidden></p>
@@ -2326,9 +2436,29 @@
                     <option value="file" data-i18n="文件变化">文件变化</option>
                     <option value="webhook" data-i18n="外部事件">外部事件</option>
                     <option value="manual" data-i18n="仅手动">仅手动</option>
+                    <option value="runComplete" data-i18n="运行完成">运行完成</option>
+                    <option value="mcp" data-i18n="MCP 调用">MCP 调用</option>
+                    <option value="github" disabled data-i18n="GitHub（未启用）">GitHub（未启用）</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="沙箱策略">沙箱策略</span>
+                  <select id="trg-sandbox">
+                    <option value="inherit" data-i18n="继承全局">继承全局</option>
+                    <option value="off" data-i18n="关闭沙箱">关闭沙箱</option>
+                    <option value="prefer" data-i18n="优先沙箱">优先沙箱</option>
+                    <option value="required" data-i18n="强制沙箱">强制沙箱</option>
                   </select>
                 </label>
               </div>
+              <p class="field-note" id="trg-type-note" hidden></p>
+              <p
+                class="field-note"
+                id="trg-auth-note"
+                data-i18n="保存会绑定当前模板版本与内容指纹；模板产生新版本后不会自动跟随，需要重新授权。自动化禁止完全访问权限。"
+              >
+                保存会绑定当前模板版本与内容指纹；模板产生新版本后不会自动跟随，需要重新授权。自动化禁止完全访问权限。
+              </p>
             </section>
             <section class="trg-section trg-condition">
               <h3 class="trg-section-title" data-i18n="触发条件">触发条件</h3>
@@ -2374,11 +2504,11 @@
                 <div class="field field-wide" id="trg-secret-field" hidden>
                   <span id="trg-secret-label" data-i18n="口令（可选）">口令（可选）</span>
                   <input
-                    type="text"
+                    type="password"
                     id="trg-secret"
                     aria-labelledby="trg-secret-label"
                     maxlength="64"
-                    autocomplete="off"
+                    autocomplete="new-password"
                     data-i18n-placeholder="留空表示保持不变"
                     placeholder="留空表示保持不变"
                   />
@@ -2392,6 +2522,17 @@
                   >
                     清除已设置的口令
                   </button>
+                </div>
+                <div class="field field-wide" id="trg-run-states-field" hidden>
+                  <span id="trg-run-states-label" data-i18n="在这些结果时触发">在这些结果时触发</span>
+                  <input
+                    type="text"
+                    id="trg-run-states"
+                    aria-labelledby="trg-run-states-label"
+                    maxlength="120"
+                    autocomplete="off"
+                    placeholder="COMPLETED,FAILED,TIMED_OUT"
+                  />
                 </div>
               </div>
             </section>
@@ -2458,7 +2599,36 @@
                     inputmode="numeric"
                   />
                 </label>
+                <label class="field">
+                  <span data-i18n="Token 上限">Token 上限</span>
+                  <input type="number" id="trg-budget-tokens" min="1" step="1" inputmode="numeric" />
+                </label>
+                <label class="field">
+                  <span data-i18n="费用上限（USD）">费用上限（USD）</span>
+                  <input type="number" id="trg-budget-cost" min="0.01" step="0.01" inputmode="decimal" />
+                </label>
+                <label class="field">
+                  <span data-i18n="审批超时后">审批超时后</span>
+                  <select id="trg-inbox-timeout">
+                    <option value="cancel" data-i18n="取消并阻断">取消并阻断</option>
+                    <option value="complete" data-i18n="继续执行（不计为批准）">
+                      继续执行（不计为批准）
+                    </option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="模板版本绑定">模板版本绑定</span>
+                  <select id="trg-graph-pin">
+                    <option value="pinned" data-i18n="绑定当前版本">绑定当前版本</option>
+                    <option value="latest" data-i18n="跟随最新（不推荐）">跟随最新（不推荐）</option>
+                  </select>
+                </label>
               </div>
+              <label class="check trg-enabled">
+                <input type="checkbox" id="trg-notify-failure" checked />
+                <span data-i18n="失败时通知收件箱">失败时通知收件箱</span>
+              </label>
+              <p class="field-note trg-clamp-note" id="trg-clamp-note" hidden></p>
             </details>
 
             <div class="trg-form-actions">
@@ -2538,6 +2708,25 @@
             <div id="trg-test-body"></div>
             <p class="trg-test-note" id="trg-test-note" aria-live="polite"></p>
           </div>
+          <section class="trg-history" id="trg-history" hidden>
+            <div class="trg-test-head">
+              <strong data-i18n="运行历史">运行历史</strong>
+              <span class="trg-test-sub" id="trg-history-sub"></span>
+              <button
+                class="icon-btn"
+                id="trg-history-close"
+                type="button"
+                aria-label="关闭运行历史"
+                title="关闭运行历史"
+                data-i18n-aria="关闭运行历史"
+                data-i18n-title="关闭运行历史"
+              >
+                <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+              </button>
+            </div>
+            <ul class="trg-history-list" id="trg-history-list"></ul>
+            <p class="field-note" id="trg-history-note" hidden></p>
+          </section>
           <aside class="trg-status" id="trg-status" aria-live="polite"></aside>
         </section>
       </div>

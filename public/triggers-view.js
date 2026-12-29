@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 触发器列表/表单/状态渲染按类型分支，集中一处便于对照旧入口。 */
 /* icolink · 触发器的列表与状态渲染
    侧栏列表、工作流下拉框、口令状态、表单回填/新建、动作按钮可用性，
    以及主区状态面板（健康、文件监听、Webhook 接入信息）。
@@ -19,6 +20,22 @@ import {
   triggerReasonText,
 } from './triggers-format.js';
 import { remainingUnit, triggerHealth } from './trigger-health.js';
+import {
+  automationFormFromTrigger,
+  automationRowModel,
+  emptyAutomationForm,
+  maskAutomationPath,
+  reauthorizationNotice,
+} from './app/automation-model.js';
+import {
+  SANDBOX_MODES,
+  SANDBOX_LABEL,
+  TRIGGER_TYPE_LABEL,
+  TRIGGER_TYPE_HINT,
+  triggerFormFromNode,
+  triggerTypeOptions,
+  isSandboxAllowed,
+} from './app/trigger-model.js';
 
 // 上次渲染时的列表指纹（R2-16）：15 秒刷新内容没变就不重建，焦点不被冲掉。
 let listSig = '';
@@ -39,17 +56,32 @@ function listSignature(state) {
   return JSON.stringify([
     state.current?.id || '',
     state.togglingId || '',
-    state.triggers.map((trigger) => [
-      trigger.id,
-      trigger.name || '',
-      trigger.enabled !== false,
-      trigger.lastState || '',
-      trigger.lastRunAt || '',
-      trigger.lastError || '',
-      trigger.lastSkipCode || '',
-      trigger.type || '',
-      subtitleOf(trigger),
-    ]),
+    state.removingId || '',
+    state.confirmDeleteId || '',
+    [...(state.rowErrors?.entries?.() || [])],
+    state.source || 'template',
+    (state.triggers || []).map((trigger) => {
+      const row = automationRowModel(trigger);
+      return [
+        trigger.id,
+        trigger.name || '',
+        trigger.enabled !== false,
+        trigger.lastState || '',
+        trigger.lastRunAt || '',
+        trigger.nextRunAt || '',
+        trigger.lastError || '',
+        trigger.lastSkipCode || '',
+        trigger.type || '',
+        row?.triggerSummary || '',
+        row?.statusLabel || '',
+        row?.versionText || '',
+        row?.needsReauthorization === true,
+        trigger.workflowVersion || 0,
+        trigger.status?.templateVersionCurrent || 0,
+        trigger.hasSecret === true,
+        subtitleOf(trigger),
+      ];
+    }),
   ]);
 }
 
@@ -131,6 +163,7 @@ function renderList(ctx) {
     const strong = document.createElement('strong');
     strong.textContent = trigger.name || trigger.id;
     head.append(strong);
+    const rowModel = automationRowModel(trigger);
     if (trigger.lastState) {
       const stateEl = document.createElement('span');
       stateEl.className = 'trg-item-state';
@@ -138,16 +171,37 @@ function renderList(ctx) {
       stateEl.textContent = t('上次 · {state}', { state: stateLabel(trigger.lastState) });
       head.append(stateEl);
     }
+    if (rowModel) {
+      const statusEl = document.createElement('span');
+      statusEl.className = 'trg-item-status';
+      statusEl.dataset.tone = rowModel.tone;
+      statusEl.textContent = rowModel.statusLabel;
+      head.append(statusEl);
+    }
     const health = triggerHealth(trigger, { now: Date.now() });
     const meta = document.createElement('span');
     meta.className = 'trg-item-meta';
-    const type = TYPE_LABEL[trigger.type] || '';
+    const type = TRIGGER_TYPE_LABEL[trigger.type]
+      ? t(TRIGGER_TYPE_LABEL[trigger.type])
+      : TYPE_LABEL[trigger.type]
+        ? t(TYPE_LABEL[trigger.type])
+        : '';
     const sub = subtitleOf(trigger);
-    const parts = [type ? t(type) : '', type && sub !== t(type) ? sub : ''].filter(Boolean);
+    const parts = [
+      rowModel?.triggerSummary || [type, type && sub && sub !== type ? sub : ''].filter(Boolean).join(' · '),
+    ].filter(Boolean);
     if (enabled && health.next) parts.push(nextText(trigger, health));
-    if (trigger.lastRunAt) parts.push(formatTime(trigger.lastRunAt));
+    else if (rowModel?.nextRunAt) parts.push(t('下次 · {time}', { time: formatTime(rowModel.nextRunAt) }));
+    if (rowModel?.lastRunAt) parts.push(t('上次 · {time}', { time: formatTime(rowModel.lastRunAt) }));
+    if (rowModel?.versionText) parts.push(rowModel.versionText);
     meta.textContent = parts.join(' · ');
     text.append(head, meta);
+    if (rowModel?.needsReauthorization) {
+      const warn = document.createElement('span');
+      warn.className = 'trg-item-warn';
+      warn.textContent = reauthorizationNotice({ ...trigger, ...rowModel });
+      text.append(warn);
+    }
     const reasonText = failed || skipped ? skipDetailText(trigger) || String(trigger.lastError || '') : '';
     if (reasonText) {
       const reason = document.createElement('span');
@@ -155,6 +209,14 @@ function renderList(ctx) {
       reason.textContent = reasonText;
       reason.title = reasonText;
       text.append(reason);
+    }
+    const rowError = state.rowErrors?.get?.(trigger.id) || '';
+    if (rowError) {
+      const err = document.createElement('span');
+      err.className = 'trg-item-reason';
+      err.setAttribute('role', 'alert');
+      err.textContent = rowError;
+      text.append(err);
     }
     button.append(dot, text);
     li.append(button);
@@ -186,6 +248,68 @@ function renderList(ctx) {
       makeAction('delete', 'i-trash', '删除：{name}', 'is-danger'),
     );
     li.append(actions);
+
+    const extra = document.createElement('div');
+    extra.className = 'trg-row-extra';
+    const historyLink = document.createElement('button');
+    historyLink.type = 'button';
+    historyLink.className = 'trg-history-link';
+    historyLink.dataset.action = 'history';
+    historyLink.dataset.id = trigger.id;
+    historyLink.textContent = t('运行历史');
+    extra.append(historyLink);
+    if (trigger.lastRunId) {
+      const cancelLink = document.createElement('button');
+      cancelLink.type = 'button';
+      cancelLink.className = 'trg-history-link';
+      cancelLink.dataset.action = 'cancel-last';
+      cancelLink.dataset.id = trigger.id;
+      cancelLink.textContent = t('停止最近一次');
+      extra.append(cancelLink);
+    }
+    const paramKeys = Object.keys(trigger.params || {});
+    if (paramKeys.length) {
+      const params = document.createElement('span');
+      params.className = 'trg-item-params';
+      params.textContent = t('参数：{list}', { list: paramKeys.slice(0, 4).join('、') });
+      extra.append(params);
+    }
+    if (trigger.type === 'file' && Array.isArray(trigger.files?.paths) && trigger.files.paths.length) {
+      const paths = document.createElement('span');
+      paths.className = 'trg-item-params';
+      paths.textContent = trigger.files.paths.slice(0, 3).map(maskAutomationPath).join('、');
+      extra.append(paths);
+    }
+    li.append(extra);
+
+    if (state.confirmDeleteId === trigger.id) {
+      const confirm = document.createElement('div');
+      confirm.className = 'trg-inline-confirm';
+      confirm.setAttribute('role', 'group');
+      const textEl = document.createElement('span');
+      textEl.textContent = t('删除「{name}」？删除后不再监听，运行记录会保留。', {
+        name: trigger.name || trigger.id,
+      });
+      const yes = document.createElement('button');
+      yes.type = 'button';
+      yes.className = 'btn btn-quiet btn-sm';
+      yes.dataset.action = 'delete-confirm';
+      yes.dataset.id = trigger.id;
+      yes.textContent = t('确认删除');
+      const removing =
+        state.removingId === trigger.id || (state.removing && state.current?.id === trigger.id);
+      yes.disabled = removing;
+      if (removing) yes.setAttribute('aria-busy', 'true');
+      const no = document.createElement('button');
+      no.type = 'button';
+      no.className = 'btn btn-quiet btn-sm';
+      no.dataset.action = 'delete-cancel';
+      no.dataset.id = trigger.id;
+      no.textContent = t('取消');
+      no.disabled = removing;
+      confirm.append(textEl, yes, no);
+      li.append(confirm);
+    }
     dom.list.append(li);
   }
   restoreTriggerFocus(dom, focusId);
@@ -194,6 +318,11 @@ function renderList(ctx) {
 function renderWorkflowOptions(ctx) {
   const { dom, state } = ctx;
   if (!dom.workflow) return;
+  if (state.source === 'draft') {
+    dom.workflow.disabled = true;
+    return;
+  }
+  dom.workflow.disabled = false;
   // 选项没变就什么都别做：重建 <select> 会把 selectedIndex 打回 0，
   // 15 秒一次的后台刷新会把用户刚选的工作流悄悄换回第一条。
   const signature = state.workflows
@@ -240,6 +369,19 @@ function renderSecretState(ctx, hasSecret, clearing = false) {
   }
 }
 
+function applySandboxOptions(ctx) {
+  const { dom } = ctx;
+  const globalMode = ctx.getConfig?.()?.sandboxMode || 'off';
+  for (const option of dom.sandbox?.options || []) {
+    const allowed = SANDBOX_MODES.includes(option.value) && isSandboxAllowed(option.value, globalMode);
+    option.disabled = !allowed && option.value !== dom.sandbox.value;
+    option.textContent = allowed
+      ? t(SANDBOX_LABEL[option.value] || option.value)
+      : `${t(SANDBOX_LABEL[option.value] || option.value)} · ${t('不可选')}`;
+  }
+  if (dom.sandbox && !SANDBOX_MODES.includes(dom.sandbox.value)) dom.sandbox.value = 'inherit';
+}
+
 function syncTypeFields(ctx) {
   const { dom } = ctx;
   const type = dom.type.value;
@@ -247,60 +389,178 @@ function syncTypeFields(ctx) {
   dom.pathsField.hidden = type !== 'file';
   dom.debounceField.hidden = type !== 'file';
   dom.secretField.hidden = type !== 'webhook';
+  if (dom.runStatesField) dom.runStatesField.hidden = type !== 'runComplete';
+  if (dom.typeNote) {
+    const info = triggerTypeOptions().find((item) => item.id === type);
+    const hint = info?.hint || TRIGGER_TYPE_HINT[type] || '';
+    dom.typeNote.hidden = !hint;
+    dom.typeNote.textContent = hint ? t(hint) : '';
+  }
+  applySandboxOptions(ctx);
+}
+
+function renderClampNote(ctx, text) {
+  const { dom } = ctx;
+  if (!dom.clampNote) return;
+  dom.clampNote.hidden = !text;
+  dom.clampNote.textContent = text || '';
+}
+
+function renderDraftButton(ctx) {
+  const { dom } = ctx;
+  if (!dom.fromDraft) return;
+  const draft = ctx.getDraft?.() || null;
+  dom.fromDraft.hidden = !draft?.id;
+  if (draft?.id) {
+    dom.fromDraft.title = t('把当前草稿保存为模板并绑定自动化授权');
+  }
+}
+
+// eslint-disable-next-line complexity -- 表单初值逐项写入 DOM 字段（含类型条件字段）。
+function applyFormValues(ctx, values, { workflowId = '', newForm = true } = {}) {
+  const { dom, state } = ctx;
+  if (dom.workflow) {
+    dom.workflow.disabled = false;
+    if (workflowId && ![...dom.workflow.options].some((option) => option.value === workflowId)) {
+      dom.workflow.append(new Option(workflowId, workflowId));
+    }
+    dom.workflow.value = workflowId;
+  }
+  dom.name.value = values.name || '';
+  dom.type.value = values.type || 'manual';
+  dom.every.value = String(values.everySec ?? 900);
+  dom.paths.value = values.paths || '';
+  if (dom.recursive) dom.recursive.checked = values.recursive !== false;
+  dom.debounce.value = String(values.debounceSec ?? 30);
+  dom.secret.value = '';
+  dom.params.value = values.paramsText || '';
+  dom.minInterval.value = String(values.minIntervalSec ?? 60);
+  dom.maxRuns.value = String(values.maxRunsPerHour ?? 6);
+  dom.policy.value = values.policy || 'stop';
+  const maxMs = Number(values.maxDurationMs);
+  dom.budgetMinutes.value = String(Number.isFinite(maxMs) && maxMs > 0 ? Math.round(maxMs / 60000) : 0);
+  if (dom.budgetTokens)
+    dom.budgetTokens.value =
+      values.maxTokens === '' || values.maxTokens == null ? '' : String(values.maxTokens);
+  if (dom.budgetCost)
+    dom.budgetCost.value =
+      values.maxCostUsd === '' || values.maxCostUsd == null ? '' : String(values.maxCostUsd);
+  if (dom.sandbox) dom.sandbox.value = values.sandboxMode || 'inherit';
+  if (dom.inboxTimeout) dom.inboxTimeout.value = values.inboxTimeout || 'cancel';
+  if (dom.notifyFailure) dom.notifyFailure.checked = values.notifyOnFailure !== false;
+  if (dom.graphPin) dom.graphPin.value = values.graphPin || 'pinned';
+  if (dom.runStates) dom.runStates.value = values.runStates || 'COMPLETED,FAILED,TIMED_OUT';
+  dom.enabled.checked = newForm ? values.enabled !== false : values.enabled !== false;
+  state.clearSecret = false;
+  renderSecretState(ctx, values.hasSecret === true);
+  renderClampNote(ctx, '');
 }
 
 /** 把一条触发器摘要填进主表单：select 与「放弃改动」共用同一条路径。 */
 function fillForm(ctx, trigger) {
-  const { dom } = ctx;
+  const { dom, state } = ctx;
   if (dom.testPanel) dom.testPanel.hidden = true;
-  dom.name.value = trigger.name || '';
-  if (dom.workflow) dom.workflow.value = trigger.workflowId || '';
-  dom.type.value = trigger.type || 'manual';
-  dom.every.value = String(trigger.schedule?.everySec ?? 900);
-  dom.paths.value = (trigger.files?.paths || []).join('\n');
-  if (dom.recursive) dom.recursive.checked = trigger.files?.recursive !== false;
-  dom.debounce.value = String(trigger.files?.debounceSec ?? 30);
-  // 摘要不含明文口令：永远从空开始，留空 = 保持原值。
-  dom.secret.value = '';
-  renderSecretState(ctx, trigger.hasSecret === true);
-  dom.params.value = Object.entries(trigger.params || {})
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n');
-  dom.minInterval.value = String(trigger.limits?.minIntervalSec ?? 60);
-  dom.maxRuns.value = String(trigger.limits?.maxRunsPerHour ?? 6);
-  dom.policy.value = trigger.budget?.policy || 'stop';
-  const maxMs = Number(trigger.budget?.limits?.maxDurationMs);
-  dom.budgetMinutes.value = String(Number.isFinite(maxMs) ? Math.round(maxMs / 60000) : 0);
-  dom.enabled.checked = trigger.enabled !== false;
+  state.source = 'template';
+  state.dirty = false;
+  state.clearSecret = false;
+  const values = automationFormFromTrigger({
+    ...trigger,
+    runComplete: trigger.runComplete,
+  });
+  values.runStates = (trigger.runComplete?.onStates || ['COMPLETED', 'FAILED', 'TIMED_OUT']).join(',');
+  state.workflowSignature = null;
+  renderWorkflowOptions(ctx);
+  applyFormValues(ctx, values, { workflowId: trigger.workflowId || '', newForm: false });
   syncTypeFields(ctx);
+  renderDraftButton(ctx);
   renderList(ctx);
   renderStatus(ctx);
   updateActions(ctx);
   dom.hint.hidden = true;
 }
 
+// eslint-disable-next-line complexity -- 草稿 trigger 节点初值合并到自动化表单。
+function fillDraftForm(ctx, draft) {
+  const { dom, state } = ctx;
+  if (dom.testPanel) dom.testPanel.hidden = true;
+  state.source = 'draft';
+  state.current = null;
+  state.dirty = false;
+  state.clearSecret = false;
+  state.workflowSignature = `draft:${draft.id}:${draft.revision}`;
+  if (dom.workflow) {
+    dom.workflow.replaceChildren(
+      new Option(t('当前草稿 · v{revision}', { revision: draft.revision || 1 }), '__draft__'),
+    );
+    dom.workflow.disabled = true;
+    dom.workflow.value = '__draft__';
+  }
+  const node = (draft.graph?.tasks || []).find((item) => item?.kind === 'trigger') || null;
+  const nodeForm = node ? triggerFormFromNode(node) : null;
+  const draftBudget =
+    draft.defaults?.budget && typeof draft.defaults.budget === 'object' ? draft.defaults.budget : {};
+  const nodeBudget =
+    node?.trigger?.budget && typeof node.trigger.budget === 'object' ? node.trigger.budget : {};
+  const budgetLimits = {
+    ...(draftBudget.limits && typeof draftBudget.limits === 'object' ? draftBudget.limits : {}),
+    ...(nodeBudget.limits && typeof nodeBudget.limits === 'object' ? nodeBudget.limits : {}),
+  };
+  const budgetPolicy = ['stop', 'ask', 'degrade'].includes(nodeBudget.policy)
+    ? nodeBudget.policy
+    : ['stop', 'ask', 'degrade'].includes(draftBudget.policy)
+      ? draftBudget.policy
+      : 'stop';
+  const base = emptyAutomationForm();
+  const values = {
+    ...base,
+    name: draft.title || t('自动化'),
+    type: nodeForm?.type || 'schedule',
+    enabled: nodeForm ? nodeForm.enabled === true : true,
+    everySec: nodeForm?.everySec ?? 900,
+    paths: nodeForm?.paths ?? '',
+    debounceSec: nodeForm?.debounceSec ?? 30,
+    recursive: nodeForm?.recursive !== false,
+    minIntervalSec: nodeForm?.minIntervalSec ?? 60,
+    maxRunsPerHour: nodeForm?.maxRunsPerHour ?? 6,
+    paramsText: nodeForm?.params ?? '',
+    sandboxMode: nodeForm?.sandboxMode || 'inherit',
+    policy: budgetPolicy,
+    maxTokens: budgetLimits.maxTokens ?? '',
+    maxCostUsd: budgetLimits.maxCostUsd ?? '',
+    maxDurationMs: budgetLimits.maxDurationMs ?? '',
+    inboxTimeout: nodeForm?.inboxTimeout || 'cancel',
+    notifyOnFailure: nodeForm?.notifyOnFailure !== false,
+    graphPin: nodeForm?.graphPin || 'pinned',
+    runStates: nodeForm?.runStates || 'COMPLETED,FAILED,TIMED_OUT',
+    hasSecret: false,
+  };
+  applyFormValues(ctx, values, { workflowId: '__draft__', newForm: true });
+  dom.hint.hidden = false;
+  dom.hint.textContent = t('保存会绑定当前草稿版本 v{revision} 与内容指纹；之后模板新版本不会自动跟随。', {
+    revision: draft.revision || 1,
+  });
+  state.dirty = false;
+  syncTypeFields(ctx);
+  renderDraftButton(ctx);
+  renderStatus(ctx);
+  updateActions(ctx);
+  renderList(ctx);
+}
+
 function newDraft(ctx) {
   const { dom, state } = ctx;
   if (dom.testPanel) dom.testPanel.hidden = true;
   state.current = null;
+  state.source = 'template';
   state.dirty = false;
   state.clearSecret = false;
-  dom.name.value = '';
-  if (dom.workflow) dom.workflow.value = state.workflows[0]?.id || '';
-  dom.type.value = 'schedule';
-  dom.every.value = '900';
-  dom.paths.value = '';
-  if (dom.recursive) dom.recursive.checked = true;
-  dom.debounce.value = '30';
-  dom.secret.value = '';
-  renderSecretState(ctx, false);
-  dom.params.value = '';
-  dom.minInterval.value = '60';
-  dom.maxRuns.value = '6';
-  dom.policy.value = 'stop';
-  dom.budgetMinutes.value = '0';
-  dom.enabled.checked = true;
+  const values = emptyAutomationForm();
+  const firstWorkflow = state.workflows[0]?.id || '';
+  state.workflowSignature = null;
+  renderWorkflowOptions(ctx);
+  applyFormValues(ctx, values, { workflowId: firstWorkflow, newForm: true });
   syncTypeFields(ctx);
+  renderDraftButton(ctx);
   renderStatus(ctx);
   updateActions(ctx);
   renderList(ctx);
@@ -530,8 +790,14 @@ function statusBlock(title, kind) {
 
 function renderDefinitionBlock(trigger, health) {
   const { section, dl } = statusBlock('定义状态', 'definition');
+  const row = automationRowModel(trigger) || {};
   statusRow(dl, t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
+  statusRow(dl, t('触发方式'), row.typeLabel || trigger.type || '');
   statusRow(dl, t('模板'), trigger.workflowName || trigger.workflowId);
+  if (row.versionText) statusRow(dl, t('模板版本'), row.versionText);
+  if (row.needsReauthorization) statusRow(dl, t('授权'), reauthorizationNotice({ ...trigger, ...row }));
+  statusRow(dl, t('沙箱策略'), t(SANDBOX_LABEL[trigger.permissions?.sandboxMode || 'inherit'] || '继承全局'));
+  statusRow(dl, t('完全访问'), t('禁止'));
   statusRow(dl, t('配置'), health.state === 'blocked' ? t('有问题，需要先修复') : t('有效'));
   section.append(dl);
   return section;
@@ -593,6 +859,80 @@ function renderHistoryBlock(trigger) {
   return section;
 }
 
+// eslint-disable-next-line complexity -- 运行历史列表/加载/错误/空态分支集中一处。
+function renderHistory(ctx) {
+  const { dom, state } = ctx;
+  if (!dom.history) return;
+  dom.history.hidden = false;
+  if (dom.historySub) {
+    const item = state.triggers.find((entry) => entry.id === state.historyId);
+    dom.historySub.textContent = item?.name || state.historyId || '';
+  }
+  if (dom.historyList) dom.historyList.replaceChildren();
+  if (dom.historyNote) {
+    dom.historyNote.hidden = true;
+    dom.historyNote.textContent = '';
+  }
+  const showNote = (text) => {
+    if (!dom.historyNote) return;
+    dom.historyNote.hidden = false;
+    dom.historyNote.textContent = text;
+  };
+  if (state.historyLoading) {
+    showNote(t('正在读取运行历史…'));
+    return;
+  }
+  if (state.historyError) {
+    showNote(state.historyError);
+    return;
+  }
+  if (!dom.historyList) return;
+  const runs = Array.isArray(state.history?.runs) ? state.history.runs : [];
+  const threadIds = Array.isArray(state.history?.threadIds) ? state.history.threadIds : [];
+  const items = [...runs];
+  if (!items.length && threadIds.length) {
+    for (const threadId of threadIds.slice(-10).reverse()) {
+      items.push({ runId: threadId, threadId, state: '', startedAt: '', triggerReason: '' });
+    }
+  }
+  if (!items.length) {
+    const empty = document.createElement('li');
+    empty.className = 'trg-history-empty';
+    empty.textContent = t('还没有运行记录。');
+    dom.historyList.append(empty);
+    return;
+  }
+  for (const run of items.slice(0, 20)) {
+    const li = document.createElement('li');
+    li.className = 'trg-history-item';
+    const info = document.createElement('span');
+    const strong = document.createElement('strong');
+    strong.textContent = `${stateLabel(run.state || '')} · ${formatTime(run.startedAt || '')}`;
+    info.append(strong);
+    const reason = run.triggerReason ? ` · ${t(run.triggerReason)}` : '';
+    info.append(document.createTextNode(`${reason} · ${String(run.threadId || run.runId || '').slice(-12)}`));
+    const actions = document.createElement('span');
+    actions.className = 'trg-history-actions';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'btn btn-quiet btn-sm';
+    open.dataset.action = 'open-thread';
+    open.dataset.runId = run.runId || run.threadId || '';
+    open.textContent = t('打开线程');
+    open.disabled = !(run.runId || run.threadId);
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-quiet btn-sm';
+    cancel.dataset.action = 'cancel-last';
+    cancel.dataset.id = state.historyId || '';
+    cancel.textContent = t('停止最近一次');
+    cancel.disabled = state.cancelPending === true;
+    actions.append(open, cancel);
+    li.append(info, actions);
+    dom.historyList.append(li);
+  }
+}
+
 function renderStatus(ctx) {
   const { dom, state } = ctx;
   if (!dom.status) return;
@@ -632,8 +972,15 @@ export function createTriggersView(ctx) {
     renderSecretState: (hasSecret, clearing) => renderSecretState(ctx, hasSecret, clearing),
     syncTypeFields: () => syncTypeFields(ctx),
     fillForm: (trigger) => fillForm(ctx, trigger),
+    fillDraftForm: (draft) => fillDraftForm(ctx, draft),
     newDraft: () => newDraft(ctx),
     updateActions: () => updateActions(ctx),
     renderStatus: () => renderStatus(ctx),
+    renderHistory: () => renderHistory(ctx),
+    renderClampNote: (text) => renderClampNote(ctx, text),
+    renderDraftButton: () => renderDraftButton(ctx),
+    closeHistory: () => {
+      if (ctx.dom.history) ctx.dom.history.hidden = true;
+    },
   };
 }

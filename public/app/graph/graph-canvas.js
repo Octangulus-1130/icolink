@@ -10,6 +10,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { triggerNodeView } from '../trigger-model.js';
 import {
   CANVAS_NODE,
   CANVAS_ZOOM,
@@ -50,6 +51,17 @@ const KIND_LABEL = {
   summary: '汇总',
   plan: '规划',
   step: '步骤',
+  trigger: '触发',
+  approval: '确认',
+  transform: '变换',
+  'fan-out': '并行映射',
+  panel: '讨论',
+  parallel: '并行',
+  review: '复核',
+  loop: '循环',
+  aggregate: '汇总主持',
+  switch: '分支',
+  output: '产出',
 };
 
 const ROLE_LABEL = {
@@ -219,6 +231,9 @@ export function createGraphCanvas({
     el.dataset.nodeId = node.id;
     el.setAttribute('role', 'button');
     const head = elem('span', 'gn-head');
+    const kindIcon = elem('span', 'gn-kind-icon');
+    kindIcon.setAttribute('aria-hidden', 'true');
+    kindIcon.hidden = true;
     const kind = elem('span', 'gn-kind');
     const title = elem('span', 'gn-title');
     const status = elem('span', 'gn-status');
@@ -226,7 +241,7 @@ export function createGraphCanvas({
     statusDot.setAttribute('aria-hidden', 'true');
     const statusLabel = elem('span', 'gn-status-text');
     status.append(statusDot, statusLabel);
-    head.append(kind, title, status);
+    head.append(kindIcon, kind, title, status);
     const meta = elem('span', 'gn-meta');
     el.append(head, meta);
     el.addEventListener('click', (event) => {
@@ -254,10 +269,12 @@ export function createGraphCanvas({
         select(node.id, { notify: true });
       }
     });
-    return { el, refs: { kind, title, status, statusLabel, meta } };
+    return { el, refs: { kindIcon, kind, title, status, statusLabel, meta } };
   }
 
   function metaTextOf(node) {
+    const trigger = triggerNodeView(node);
+    if (trigger) return trigger.summary;
     const failed = node.status === 'FAILED' || node.status === 'TIMED_OUT';
     if (failed && node.error) return shortReason(node.error);
     const bits = [];
@@ -290,13 +307,30 @@ export function createGraphCanvas({
     entry.el.style.minHeight = `${CANVAS_NODE.height}px`;
     entry.el.tabIndex = node.id === selectedId || (!selectedId && node.order === 0) ? 0 : -1;
     const kindKey = String(node.kind || '');
+    const triggerView = triggerNodeView(node);
     const kindText = KIND_LABEL[kindKey] ? t(KIND_LABEL[kindKey]) : '';
     const specialKind = kindKey && kindKey !== 'agent' && kindKey !== 'step' ? kindText : '';
-    entry.refs.kind.hidden = !specialKind;
-    entry.refs.kind.textContent = specialKind;
+    entry.el.classList.toggle('is-trigger', Boolean(triggerView));
+    entry.refs.kindIcon.hidden = !triggerView;
+    if (triggerView) {
+      entry.refs.kindIcon.textContent = '⚡';
+      entry.refs.kindIcon.title = triggerView.typeLabel;
+    }
+    entry.refs.kind.hidden = !specialKind && !triggerView;
+    entry.refs.kind.textContent = triggerView ? triggerView.typeLabel : specialKind;
+    if (triggerView) {
+      entry.el.dataset.trigger = 'true';
+      entry.el.dataset.triggerType = triggerView.type;
+      entry.el.dataset.triggerEnabled = String(triggerView.enabled);
+    } else {
+      delete entry.el.dataset.trigger;
+      delete entry.el.dataset.triggerType;
+      delete entry.el.dataset.triggerEnabled;
+    }
     entry.refs.title.textContent = node.title || node.id;
     let statusLabel = statusText(node.status);
-    if (node.approval?.pending) statusLabel = t('等待批准');
+    if (triggerView) statusLabel = triggerView.statusLabel;
+    else if (node.approval?.pending) statusLabel = t('等待批准');
     else if (node.needsHuman) statusLabel = t('待人工');
     entry.refs.statusLabel.textContent = statusLabel;
     entry.refs.status.dataset.status = tone;

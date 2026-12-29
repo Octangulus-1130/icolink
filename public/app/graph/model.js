@@ -41,6 +41,9 @@ export function nodeSignature(node) {
     node?.error || '',
     node?.durationMs || 0,
     node?.trigger === true,
+    typeof node?.trigger === 'object' && node.trigger
+      ? [node.trigger.type || '', node.trigger.enabled === true, node.trigger.schedule?.everySec || 0]
+      : null,
     node?.round || 0,
     node?.parallel === true,
     node?.stepId || '',

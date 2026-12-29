@@ -3055,8 +3055,27 @@ export async function saveAutomation(core, id, body = {}) {
   const draftBudget =
     draft.defaults?.budget && typeof draft.defaults.budget === 'object' ? draft.defaults.budget : null;
   const nodeBudget = nodeTrigger.budget && typeof nodeTrigger.budget === 'object' ? nodeTrigger.budget : null;
-  const askedBudget = bodyBudget || nodeBudget || draftBudget;
-  const budget = askedBudget ? clampBudgetToCeiling(core?.config?.settings?.budget || {}, askedBudget) : null;
+  const mergedBudget = (() => {
+    const valid = [draftBudget, nodeBudget, bodyBudget].filter(
+      (item) => item && typeof item === 'object' && !Array.isArray(item),
+    );
+    if (!valid.length) return null;
+    const limits = {};
+    let policy = '';
+    for (const source of valid) {
+      if (typeof source.policy === 'string' && source.policy) policy = source.policy;
+      if (source.limits && typeof source.limits === 'object' && !Array.isArray(source.limits)) {
+        for (const [key, value] of Object.entries(source.limits)) {
+          if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+          limits[key] = value;
+        }
+      }
+    }
+    return { ...(policy ? { policy } : {}), limits };
+  })();
+  const budget = mergedBudget
+    ? clampBudgetToCeiling(core?.config?.settings?.budget || {}, mergedBudget)
+    : null;
   const now = nowIso();
   const sandboxMode =
     body.permissions?.sandboxMode ||
@@ -3064,12 +3083,16 @@ export async function saveAutomation(core, id, body = {}) {
     nodeTrigger.permissions?.sandboxMode ||
     trigger.permissions?.sandboxMode ||
     'inherit';
-  const inboxPolicySource =
-    body.inboxPolicy && typeof body.inboxPolicy === 'object'
-      ? body.inboxPolicy
-      : trigger.inboxPolicy && typeof trigger.inboxPolicy === 'object'
-        ? trigger.inboxPolicy
-        : { notifyOnFailure: true };
+  const inboxPolicyMerged = {};
+  for (const source of [trigger.inboxPolicy, body.inboxPolicy]) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) continue;
+    for (const key of ['approvalTimeoutMs', 'onApprovalTimeout', 'notifyOnFailure']) {
+      if (Object.prototype.hasOwnProperty.call(source, key)) inboxPolicyMerged[key] = source[key];
+    }
+  }
+  const inboxPolicySource = Object.keys(inboxPolicyMerged).length
+    ? inboxPolicyMerged
+    : { notifyOnFailure: true };
   const rawTrigger = {
     name: name.slice(0, 60),
     workflowId: workflow.id,

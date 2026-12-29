@@ -705,10 +705,112 @@ function applyOneOp(state, op, ctx) {
   }
   if (kind === 'updateTrigger') {
     const forbidden = [];
-    collectForbidden(op, forbidden);
-    if (forbidden.length) return fail('patch_field_forbidden', `禁止修改字段：${forbidden[0]}`);
     const trigger = op.trigger && typeof op.trigger === 'object' ? op.trigger : null;
     if (!trigger) return fail('patch_invalid', '缺少 trigger');
+    // permissions 仅在 trigger 下允许 fullAccess（必须 false）/sandboxMode（白名单）；
+    // 其它位置仍按禁止字段拒绝，避免把 permissions 当成越权入口。
+    if (trigger.permissions !== undefined) {
+      if (
+        !trigger.permissions ||
+        typeof trigger.permissions !== 'object' ||
+        Array.isArray(trigger.permissions)
+      ) {
+        return fail('patch_invalid', 'trigger.permissions 不合法');
+      }
+      const unknownPerm = Object.keys(trigger.permissions).find(
+        (key) => key !== 'fullAccess' && key !== 'sandboxMode',
+      );
+      if (unknownPerm) {
+        return fail('patch_field_forbidden', `禁止修改字段：trigger.permissions.${unknownPerm}`);
+      }
+      if (trigger.permissions.fullAccess !== undefined && trigger.permissions.fullAccess !== false) {
+        return fail('patch_field_forbidden', 'automation_full_access_forbidden');
+      }
+    }
+    if (trigger.params !== undefined) {
+      if (!trigger.params || typeof trigger.params !== 'object' || Array.isArray(trigger.params)) {
+        return fail('patch_invalid', 'trigger.params 不合法');
+      }
+      const keys = Object.keys(trigger.params);
+      if (keys.length > 12) return fail('patch_invalid', 'trigger.params 最多 12 个');
+      for (const key of keys) {
+        if (
+          ['__proto__', 'constructor', 'prototype', 'secret', 'fullAccess'].includes(key) ||
+          !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(key)
+        ) {
+          return fail('patch_field_forbidden', `禁止修改字段：trigger.params.${key}`);
+        }
+        const value = trigger.params[key];
+        if (typeof value === 'string') {
+          if (value.length > 200) return fail('patch_invalid', 'trigger.params 字符串超过 200 字');
+        } else if (typeof value === 'number') {
+          if (!Number.isFinite(value)) return fail('patch_invalid', 'trigger.params 数值不合法');
+        } else if (typeof value !== 'boolean') {
+          return fail('patch_invalid', 'trigger.params 只接受标量');
+        }
+      }
+    }
+    if (trigger.runComplete !== undefined) {
+      if (
+        !trigger.runComplete ||
+        typeof trigger.runComplete !== 'object' ||
+        Array.isArray(trigger.runComplete)
+      ) {
+        return fail('patch_invalid', 'trigger.runComplete 不合法');
+      }
+      const rc = trigger.runComplete;
+      const unknownRc = Object.keys(rc).find((key) => key !== 'target' && key !== 'onStates');
+      if (unknownRc) {
+        return fail('patch_field_forbidden', `禁止修改字段：trigger.runComplete.${unknownRc}`);
+      }
+      if (rc.target !== undefined) {
+        if (!rc.target || typeof rc.target !== 'object' || Array.isArray(rc.target)) {
+          return fail('patch_invalid', 'trigger.runComplete.target 不合法');
+        }
+        const targetKeys = Object.keys(rc.target);
+        const unknownTarget = targetKeys.find((key) => !['runId', 'threadId', 'automationId'].includes(key));
+        if (unknownTarget) {
+          return fail('patch_field_forbidden', `禁止修改字段：trigger.runComplete.target.${unknownTarget}`);
+        }
+        if (
+          rc.target.runId !== undefined &&
+          (typeof rc.target.runId !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(rc.target.runId))
+        ) {
+          return fail('patch_invalid', 'trigger.runComplete.target.runId 不合法');
+        }
+        if (
+          rc.target.threadId !== undefined &&
+          (typeof rc.target.threadId !== 'string' ||
+            !/^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/.test(rc.target.threadId))
+        ) {
+          return fail('patch_invalid', 'trigger.runComplete.target.threadId 不合法');
+        }
+        if (
+          rc.target.automationId !== undefined &&
+          (typeof rc.target.automationId !== 'string' ||
+            !/^(?:trg_|aut_)[a-z0-9]{8,16}$/.test(rc.target.automationId))
+        ) {
+          return fail('patch_invalid', 'trigger.runComplete.target.automationId 不合法');
+        }
+      }
+      if (rc.onStates !== undefined) {
+        if (
+          !Array.isArray(rc.onStates) ||
+          rc.onStates.length > 4 ||
+          rc.onStates.some((state) => !['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state))
+        ) {
+          return fail('patch_invalid', 'trigger.runComplete.onStates 不合法');
+        }
+      }
+    }
+    const {
+      permissions: _triggerPermissions,
+      params: _triggerParams,
+      runComplete: _triggerRunComplete,
+      ...triggerRest
+    } = trigger;
+    collectForbidden({ ...op, trigger: triggerRest }, forbidden);
+    if (forbidden.length) return fail('patch_field_forbidden', `禁止修改字段：${forbidden[0]}`);
     const allowedTypes = ['manual', 'schedule', 'file', 'webhook', 'runComplete', 'mcp'];
     if (trigger.type !== undefined && trigger.type === 'github') {
       return fail('patch_invalid', 'trigger_type_phase_gated');

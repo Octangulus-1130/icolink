@@ -40,6 +40,10 @@ import { createDoctorController } from './controllers/doctor.js';
 import { createThreadContextController } from './controllers/thread-context.js';
 import { createSessionList } from './session-list.js';
 import { createWorkbench } from './controllers/workbench.js';
+import { createApprovalService } from './approval-service.js';
+import { createApprovalCards } from './controllers/approval-cards.js';
+import { createInboxController } from './controllers/inbox.js';
+import { createBlackboardSummary } from './controllers/blackboard-summary.js';
 
 let ui, state, store, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
@@ -80,6 +84,9 @@ let runViewController = null,
   doctorController = null,
   threadContextController = null,
   sessionList = null;
+let approvalCards = null,
+  inboxController = null,
+  blackboardSummary = null;
 let currentView = '',
   switchingView = false;
 
@@ -316,15 +323,15 @@ async function activateSessions() {
   await setView('sessions');
 }
 
-async function openAutomationDrawer() {
+async function openAutomationDrawer(focusId = '') {
+  inboxController?.close?.({ restoreFocus: false });
   knowledgeController?.close?.();
-  closeInbox();
   setNewMenu(false);
   closeComposerPopovers();
   if (document.body.dataset.view && document.body.dataset.view !== 'sessions') {
     await setView('sessions');
   }
-  triggersView?.open();
+  triggersView?.open?.(focusId ? { focusId } : undefined);
 }
 
 function createSessionControllers() {
@@ -377,6 +384,16 @@ function createSessionControllers() {
     request: api,
     notify: toast,
     onRunStarted: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    getDraft: () => {
+      const p = state.draftPlan;
+      if (!p?.draft?.id || ['abandoned', 'running', 'ended', 'error'].includes(p.phase)) return null;
+      return p.draft;
+    },
+    getConfig: () => ({
+      budget: state.settings?.budget || {},
+      sandboxMode: state.settings?.sandbox?.mode || 'off',
+    }),
+    openRun: (runId) => runStreamController?.loadRun?.(runId),
     // 抽屉覆盖工作台时暂停编辑器轮询（运行本身不停），关闭后恢复。
     onOpen: () => workflowEditor?.suspend?.(),
     onClose: () => workflowEditor?.resumePolling?.(),
@@ -567,9 +584,31 @@ function createViewControllers() {
     hideSheet,
   });
   projectsController.bind();
+  const approvalServiceRef = createApprovalService({
+    request: api,
+    onSettled: ({ runId, data }) => {
+      const run = data?.run;
+      if (run?.id && state.run?.id === run.id) {
+        runViewController?.applyRun?.(run);
+      }
+      if (runId && state.run?.id === runId && !run) {
+        void runStreamController?.refreshActiveRun?.(runId);
+      }
+      void inboxController?.refreshQuiet?.();
+    },
+  });
   runViewController = createRunViewController({
     request: api,
     apiBlob,
+    onRunUpdated: (run) => {
+      approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
+      blackboardSummary?.show(run?.id || '', run);
+    },
+    onRunSettled: (run) => {
+      approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
+      blackboardSummary?.show(run?.id || '', run);
+      blackboardSummary?.refresh?.({ force: true });
+    },
     notify: toast,
     errorText: errText,
     state,
@@ -663,7 +702,11 @@ function createViewControllers() {
     refreshRunScope: (run) => budgetController?.refreshRunScope?.(run),
     onStreamEvent: (event) => workbenchController?.handleStreamEvent?.(event),
     onRunShown: (run) => workbenchController?.onRunShown?.(run),
-    onRunCleared: () => workbenchController?.onRunCleared?.(),
+    onRunCleared: () => {
+      approvalCards?.clear?.();
+      blackboardSummary?.clear?.();
+      workbenchController?.onRunCleared?.();
+    },
     onStreamStart: (runId) => workbenchController?.onStreamStart?.(runId),
     tryDraftCommand: (text) => workbenchController?.wbEdit?.tryDraftCommand?.(text) || { handled: false },
   });
@@ -684,6 +727,57 @@ function createViewControllers() {
     clearDraftNodeSelection: () => planCardController?.clearSelectedNode?.(),
     applyDraftData: (data, options) => planCardController?.adoptDraftData?.(data, options),
     onDraftStreamEvent: (event) => planCardController?.handleDraftEvent?.(event),
+  });
+  approvalCards = createApprovalCards({
+    host: document.getElementById('approval-cards'),
+    approvalService: approvalServiceRef,
+    onRefreshRun: (runId) => {
+      if (state.run?.id === runId) void runStreamController?.refreshActiveRun?.(runId);
+    },
+    onLocate: (nodeId) => {
+      if (state.run?.id) workbenchController?.openBlackboard?.(state.run.id, nodeId);
+    },
+  });
+  blackboardSummary = createBlackboardSummary({
+    host: document.getElementById('finding-summary'),
+    request: api,
+    getGraphView: () => workbenchController?.getCurrentGraphView?.() || null,
+    getOutputs: () => {
+      const outputs = {};
+      for (const [stepId, channel] of state.channels?.entries?.() || []) {
+        if (channel?.text) outputs[stepId] = channel.text;
+      }
+      return outputs;
+    },
+    onOpenBlackboard: (runId, nodeId) => {
+      const opened = workbenchController?.openBlackboard?.(runId, nodeId);
+      if (!opened) toast(t('当前没有可定位的节点'), 'error');
+    },
+  });
+  inboxController = createInboxController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    approvalService: approvalServiceRef,
+    onOpenRun: async (runId) => {
+      try {
+        await runStreamController.loadRun(runId);
+        return true;
+      } catch (error) {
+        if (error?.status === 404 || error?.code === 'run_missing') return false;
+        throw error;
+      }
+    },
+    onOpenAutomation: (automationId) => {
+      void openAutomationDrawer(automationId);
+    },
+    onRunChanged: (runId) => {
+      if (runId && state.run?.id === runId) void runStreamController?.refreshActiveRun?.(runId);
+    },
+    onRecoveryApply: () => ui.recoveryApply?.click?.(),
+    onRecoveryDrop: () => ui.recoveryDrop?.click?.(),
   });
   threadContextController = createThreadContextController({
     request: api,
@@ -834,51 +928,15 @@ function setNewMenu(open) {
 }
 
 function closeInbox() {
+  if (inboxController) {
+    if (inboxController.isOpen()) inboxController.close();
+    return;
+  }
   const hadFocus = ui.inboxPanel?.contains(document.activeElement);
   if (ui.inboxPanel) ui.inboxPanel.hidden = true;
+  if (ui.inboxOverlay) ui.inboxOverlay.hidden = true;
   ui.railInbox?.setAttribute('aria-expanded', 'false');
   if (hadFocus) ui.railInbox?.focus();
-}
-
-function renderInbox() {
-  if (!ui.inboxBody) return;
-  const entries = Array.isArray(state.recoveryEntries) ? state.recoveryEntries : [];
-  const frag = document.createDocumentFragment();
-  if (!entries.length) {
-    frag.append(elem('p', 'popover-empty', t('暂无待处理事项')));
-  } else {
-    frag.append(elem('p', 'inbox-lead', t('有 {n} 个会话可以恢复继续执行。', { n: entries.length })));
-    const first = entries[0];
-    const title = firstLine(first?.prompt || first?.title || '') || t('未命名会话');
-    frag.append(elem('p', 'inbox-item', title));
-    const actions = elem('div', 'inbox-actions');
-    const apply = elem('button', 'btn btn-primary btn-sm', t('继续执行'));
-    apply.type = 'button';
-    apply.addEventListener('click', () => {
-      closeInbox();
-      ui.recoveryApply?.click();
-    });
-    const drop = elem('button', 'btn btn-quiet btn-sm', t('忽略'));
-    drop.type = 'button';
-    drop.addEventListener('click', () => {
-      closeInbox();
-      ui.recoveryDrop?.click();
-    });
-    actions.append(apply, drop);
-    frag.append(actions);
-  }
-  ui.inboxBody.replaceChildren(frag);
-}
-
-function setInbox(open) {
-  if (!ui.inboxPanel) return;
-  if (open) renderInbox();
-  ui.inboxPanel.hidden = !open;
-  ui.railInbox?.setAttribute('aria-expanded', open ? 'true' : 'false');
-  if (open) {
-    const target = ui.inboxClose || ui.inboxBody?.querySelector('button');
-    target?.focus?.();
-  }
 }
 
 function setSidebarFilter(open) {
@@ -986,13 +1044,7 @@ function bindShellChromeEvents() {
   });
 
   // 收件箱（左侧图标栏，角标 = 可恢复会话数）。
-  ui.railInbox?.addEventListener('click', (event) => {
-    event.stopPropagation();
-    closeComposerPopovers();
-    setNewMenu(false);
-    setInbox(ui.inboxPanel?.hidden !== false);
-  });
-  ui.inboxClose?.addEventListener('click', () => closeInbox());
+  // Inbox open/close is bound by inboxController (shared approval service + count poll).
 
   // 侧栏：常驻搜索框 + 筛选 popover。
   ui.historyFilterToggle?.addEventListener('click', () => {
@@ -1295,6 +1347,7 @@ async function boot() {
     // 没有进行中的会话时它是同步返回的，不额外多花一个来回。
     await restoreActiveRun();
     hideBoot();
+    inboxController?.refreshCount?.();
     // P2-19/P2-20：启动完成、token 就绪后再拉更新状态并低频轮询；徽标已由
     // /api/state 的 update 字段初始化。
     settingsController?.startUpdateWatch?.();

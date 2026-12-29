@@ -417,14 +417,15 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   assert.equal(started.length, beforeFire + 1, '立即运行启动一次请求');
   assert.equal(core.triggers.list()[0].lastState, 'COMPLETED', '列表刷新为上次运行结果');
 
-  // 行内删除（既有确认弹窗允许）
+  // 行内删除：先展开内联确认（无模态），再点确认才发 DELETE。
   await page
     .locator(`#trg-list .trg-item[data-id="${created.id}"]`)
     .locator('xpath=..')
     .locator('[data-action="delete"]')
     .click();
-  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
-  await page.click('#confirm-ok');
+  await page.waitForSelector('#trg-list .trg-inline-confirm', { timeout: 5_000 });
+  assert.equal(await page.locator('dialog[open]').count(), 0, '删除确认内联展示，不弹模态');
+  await page.click('#trg-list [data-action="delete-confirm"]');
   await page.waitForFunction(() => document.querySelectorAll('#trg-list .trg-item').length === 0, null, {
     timeout: 5_000,
   });

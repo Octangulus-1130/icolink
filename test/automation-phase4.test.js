@@ -217,6 +217,65 @@ test('trigger 节点 Phase4：支持 schedule/file/webhook/runComplete/mcp，仍
   );
 });
 
+test('save-automation 合并预算/收件箱策略：不因请求体空 limits 丢弃节点与草稿默认预算', async (t) => {
+  const dir = tempDir(t);
+  const { core, workflows, triggers } = makeCore(t, dir);
+  const template = workflows.create(templateSample(), { harnessIds: ['alpha'] });
+  assert.equal(template.ok, true, JSON.stringify(template.error || template));
+  const ctx = await boot(t, core);
+  const threadRes = await ctx.req('POST', '/api/threads', {
+    prompt: '合并预算',
+    templateId: template.workflow.id,
+    cwd: dir,
+  });
+  assert.equal(threadRes.status, 201, JSON.stringify(threadRes.body));
+  const draftId = threadRes.body.draft.id;
+  const draft = core.drafts.get(draftId);
+  draft.defaults = {
+    ...(draft.defaults || {}),
+    budget: { policy: 'degrade', limits: { maxDurationMs: 600000 } },
+  };
+  draft.graph = {
+    ...(draft.graph || {}),
+    tasks: [
+      {
+        id: 'trg',
+        kind: 'trigger',
+        title: '入口',
+        trigger: {
+          type: 'manual',
+          enabled: false,
+          budget: { policy: 'ask', limits: { maxTokens: 3000 } },
+          inboxPolicy: { onApprovalTimeout: 'cancel', notifyOnFailure: true, approvalTimeoutMs: 120000 },
+        },
+        dependencies: [],
+      },
+      ...(draft.graph?.tasks || []).map((node) => ({
+        ...node,
+        dependencies:
+          Array.isArray(node.dependencies) && node.dependencies.length ? node.dependencies : ['trg'],
+      })),
+    ],
+  };
+  core.drafts.put(draft);
+  core.drafts.save();
+  const saved = await ctx.req('POST', `/api/drafts/${draftId}/save-automation`, {
+    baseRevision: 1,
+    confirm: true,
+    name: '合并预算自动化',
+    trigger: { type: 'manual', enabled: true, schedule: { everySec: 300 } },
+    budget: { policy: 'stop', limits: {} },
+    inboxPolicy: { onApprovalTimeout: 'complete', notifyOnFailure: true },
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  const stored = triggers.get(saved.body.automation.id);
+  assert.equal(stored.budget.policy, 'stop');
+  assert.equal(stored.budget.limits.maxDurationMs, 600000, '草稿默认预算不能丢');
+  assert.equal(stored.budget.limits.maxTokens, 3000, '节点预算不能丢');
+  assert.equal(stored.inboxPolicy.onApprovalTimeout, 'complete');
+  assert.equal(stored.inboxPolicy.approvalTimeoutMs, 120000, '节点审批超时策略不能丢');
+});
+
 test('save-automation Phase4：非 manual 触发器+沙箱/预算策略保存；fullAccess 拒绝；版本 pin 重新授权', async (t) => {
   const dir = tempDir(t);
   const { core, workflows, triggers, started, audits } = makeCore(t, dir);

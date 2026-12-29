@@ -443,6 +443,117 @@ export function compileDraft(core, inputDraft, options = {}) {
   };
 }
 
+function safeTriggerView(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const schedule = source.schedule && typeof source.schedule === 'object' ? source.schedule : {};
+  const files = source.files && typeof source.files === 'object' ? source.files : {};
+  const limits = source.limits && typeof source.limits === 'object' ? source.limits : {};
+  const params = {};
+  if (source.params && typeof source.params === 'object' && !Array.isArray(source.params)) {
+    let count = 0;
+    for (const [key, value] of Object.entries(source.params)) {
+      if (count >= 12) break;
+      if (!/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(key)) continue;
+      if (['__proto__', 'constructor', 'prototype', 'secret', 'fullAccess'].includes(key)) continue;
+      if (typeof value === 'string') params[key] = value.slice(0, 200);
+      else if (typeof value === 'boolean') params[key] = value;
+      else if (typeof value === 'number' && Number.isFinite(value)) params[key] = value;
+      else continue;
+      count += 1;
+    }
+  }
+  const paths = (Array.isArray(files.paths) ? files.paths : [])
+    .filter((item) => typeof item === 'string' && item)
+    .slice(0, 8)
+    .map((item) => item.slice(0, 300));
+  const clampTriggerInt = (raw, min, max, fallback) => {
+    if (raw === null || raw === undefined || raw === '') return fallback;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(value)));
+  };
+  const view = {
+    type: typeof source.type === 'string' ? source.type.slice(0, 20) : 'manual',
+    enabled: source.enabled === true,
+    schedule: { everySec: clampTriggerInt(schedule.everySec, 60, 604800, 900) },
+    files: {
+      paths,
+      debounceSec: clampTriggerInt(files.debounceSec, 0, 300, 30),
+      recursive: files.recursive !== false,
+    },
+    limits: {
+      minIntervalSec: clampTriggerInt(limits.minIntervalSec, 0, 3600, 60),
+      maxRunsPerHour: clampTriggerInt(limits.maxRunsPerHour, 1, 240, 6),
+    },
+    params,
+    permissions: {
+      fullAccess: false,
+      sandboxMode: ['inherit', 'off', 'prefer', 'required'].includes(source.permissions?.sandboxMode)
+        ? source.permissions.sandboxMode
+        : 'inherit',
+    },
+    graphPin: source.graphPin === 'latest' ? 'latest' : 'pinned',
+  };
+  if (source.budget && typeof source.budget === 'object' && !Array.isArray(source.budget)) {
+    const limitsOut = {};
+    for (const key of [
+      'maxTokens',
+      'maxCostUsd',
+      'maxDurationMs',
+      'maxRounds',
+      'maxAgents',
+      'maxConcurrent',
+      'maxOutputChars',
+    ]) {
+      const value = Number(source.budget.limits?.[key]);
+      if (Number.isFinite(value) && value > 0) limitsOut[key] = value;
+    }
+    view.budget = {
+      policy: ['stop', 'ask', 'degrade'].includes(source.budget.policy) ? source.budget.policy : 'stop',
+      limits: limitsOut,
+    };
+  }
+  if (source.inboxPolicy && typeof source.inboxPolicy === 'object' && !Array.isArray(source.inboxPolicy)) {
+    view.inboxPolicy = {
+      onApprovalTimeout: source.inboxPolicy.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
+      notifyOnFailure: source.inboxPolicy.notifyOnFailure !== false,
+      ...(Number.isFinite(Number(source.inboxPolicy.approvalTimeoutMs))
+        ? { approvalTimeoutMs: Math.trunc(Number(source.inboxPolicy.approvalTimeoutMs)) }
+        : {}),
+    };
+  }
+  if (source.runComplete && typeof source.runComplete === 'object' && !Array.isArray(source.runComplete)) {
+    const targetRaw =
+      source.runComplete.target && typeof source.runComplete.target === 'object'
+        ? source.runComplete.target
+        : {};
+    const target = {};
+    if (typeof targetRaw.runId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(targetRaw.runId)) {
+      target.runId = targetRaw.runId;
+    }
+    if (
+      typeof targetRaw.threadId === 'string' &&
+      /^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/.test(targetRaw.threadId)
+    ) {
+      target.threadId = targetRaw.threadId;
+    }
+    if (
+      typeof targetRaw.automationId === 'string' &&
+      /^(?:trg_|aut_)[a-z0-9]{8,16}$/.test(targetRaw.automationId)
+    ) {
+      target.automationId = targetRaw.automationId;
+    }
+    const onStates = (Array.isArray(source.runComplete.onStates) ? source.runComplete.onStates : [])
+      .filter((state) => ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state))
+      .slice(0, 4);
+    view.runComplete = {
+      target,
+      onStates: onStates.length ? [...new Set(onStates)] : ['COMPLETED', 'FAILED', 'TIMED_OUT'],
+    };
+  }
+  return view;
+}
+
 /** 生成草稿态 GraphView（供前端右栏只读预览，不改现有运行投影）。 */
 export function draftGraphView(draft) {
   const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
@@ -489,6 +600,9 @@ export function draftGraphView(draft) {
       rawStatus: 'PENDING',
       review: node.reviewer ? { reviewer: node.reviewer } : null,
       ...(node.reviewer ? { reviewer: node.reviewer } : {}),
+      ...(node.kind === 'trigger' && node.trigger && typeof node.trigger === 'object'
+        ? { trigger: safeTriggerView(node.trigger) }
+        : {}),
     });
     for (const dep of node.dependencies || []) {
       if (!ids.has(dep) || dep === node.id) continue;

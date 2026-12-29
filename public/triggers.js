@@ -17,6 +17,7 @@ import { closeDrawer, isOpen, openDrawer, trapFocus } from './app/drawer.js';
 import { watchFormEdits } from './trigger-draft.js';
 import { createTriggersView as createTriggersViewParts } from './triggers-view.js';
 import { createTriggersController } from './triggers-controller.js';
+import { clampAutomationBudget } from './app/automation-model.js';
 
 function createInitialState() {
   return {
@@ -38,12 +39,21 @@ function createInitialState() {
     firing: false,
     testing: false,
     removing: false,
+    removingId: '',
+    source: 'template',
+    confirmDeleteId: '',
+    rowErrors: new Map(),
+    history: null,
+    historyId: '',
+    historyLoading: false,
+    historyError: '',
     togglingId: '',
     // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
     workflowSignature: null,
   };
 }
 
+// eslint-disable-next-line complexity -- 抽屉事件接线集中一处，便于逐项核对焦点、Esc 与未保存守卫。
 export function createTriggersView({
   request,
   notify = () => {},
@@ -51,6 +61,9 @@ export function createTriggersView({
   onRunStarted = null,
   onOpen = null,
   onClose = null,
+  getDraft = () => null,
+  getConfig = () => ({ budget: {}, sandboxMode: 'off' }),
+  openRun = null,
 } = {}) {
   const errText = (error) => (errorText ? errorText(error) : t(error?.message || error || ''));
   const dom = {
@@ -64,10 +77,13 @@ export function createTriggersView({
     note: document.getElementById('trg-note'),
     badge: document.getElementById('nav-trigger-badge'),
     nav: document.getElementById('nav-triggers'),
+    fromDraft: document.getElementById('trg-from-draft'),
     form: document.getElementById('trg-form'),
     name: document.getElementById('trg-name'),
     workflow: document.getElementById('trg-workflow'),
     type: document.getElementById('trg-type'),
+    typeNote: document.getElementById('trg-type-note'),
+    sandbox: document.getElementById('trg-sandbox'),
     every: document.getElementById('trg-every'),
     everyField: document.getElementById('trg-every-field'),
     paths: document.getElementById('trg-paths'),
@@ -79,11 +95,19 @@ export function createTriggersView({
     secretField: document.getElementById('trg-secret-field'),
     secretState: document.getElementById('trg-secret-state'),
     secretClear: document.getElementById('trg-secret-clear'),
+    runStates: document.getElementById('trg-run-states'),
+    runStatesField: document.getElementById('trg-run-states-field'),
     params: document.getElementById('trg-params'),
     minInterval: document.getElementById('trg-min-interval'),
     maxRuns: document.getElementById('trg-max-runs'),
     policy: document.getElementById('trg-policy'),
     budgetMinutes: document.getElementById('trg-budget-minutes'),
+    budgetTokens: document.getElementById('trg-budget-tokens'),
+    budgetCost: document.getElementById('trg-budget-cost'),
+    inboxTimeout: document.getElementById('trg-inbox-timeout'),
+    notifyFailure: document.getElementById('trg-notify-failure'),
+    graphPin: document.getElementById('trg-graph-pin'),
+    clampNote: document.getElementById('trg-clamp-note'),
     enabled: document.getElementById('trg-enabled'),
     save: document.getElementById('trg-save'),
     revert: document.getElementById('trg-revert'),
@@ -94,16 +118,25 @@ export function createTriggersView({
     test: document.getElementById('trg-test'),
     del: document.getElementById('trg-delete'),
     add: document.getElementById('trg-new'),
-    // 测试结果改为抽屉内联面板，不再弹模态。
+    // 测试结果与运行历史为抽屉内联面板，不再弹模态。
     testPanel: document.getElementById('trg-test-panel'),
     testSub: document.getElementById('trg-test-sub'),
     testBody: document.getElementById('trg-test-body'),
     testNote: document.getElementById('trg-test-note'),
     testClose: document.getElementById('trg-test-close'),
+    history: document.getElementById('trg-history'),
+    historySub: document.getElementById('trg-history-sub'),
+    historyList: document.getElementById('trg-history-list'),
+    historyNote: document.getElementById('trg-history-note'),
+    historyClose: document.getElementById('trg-history-close'),
   };
   if (!dom.form) return { open() {}, close() {}, refresh() {} };
 
   const state = createInitialState();
+  const config = () => ({
+    budget: getConfig?.()?.budget || {},
+    sandboxMode: getConfig?.()?.sandboxMode || 'off',
+  });
 
   // 动作与渲染互相引用：视图的列表点击回到控制器，控制器的刷新调视图。
   let controller = null;
@@ -113,6 +146,8 @@ export function createTriggersView({
     actions: { select: (id) => controller.select(id) },
     notify,
     errorText: errText,
+    getDraft: () => getDraft?.(),
+    getConfig: () => config(),
   });
   controller = createTriggersController({
     dom,
@@ -123,6 +158,8 @@ export function createTriggersView({
     t,
     view,
     onRunStarted,
+    getDraft: () => getDraft?.(),
+    getConfig: () => config(),
   });
 
   /* ── 事件 ─────────────────────────────────────────────── */
@@ -137,6 +174,20 @@ export function createTriggersView({
   dom.type?.addEventListener('change', () => {
     view.syncTypeFields();
   });
+  for (const input of [dom.budgetTokens, dom.budgetCost, dom.budgetMinutes]) {
+    input?.addEventListener('input', () => {
+      const minutes = Number(dom.budgetMinutes?.value) || 0;
+      const clamped = clampAutomationBudget(
+        {
+          maxTokens: dom.budgetTokens?.value,
+          maxCostUsd: dom.budgetCost?.value,
+          maxDurationMs: minutes > 0 ? minutes * 60_000 : '',
+        },
+        config().budget,
+      );
+      view.renderClampNote(clamped.notice);
+    });
+  }
   dom.secretClear?.addEventListener('click', () => {
     state.clearSecret = true;
     if (dom.secret) dom.secret.value = '';
@@ -154,9 +205,21 @@ export function createTriggersView({
   });
   dom.form.addEventListener('submit', controller.save);
   dom.revert?.addEventListener('click', () => {
-    if (state.current) controller.select(state.current.id, { keepDirty: true });
+    if (state.source === 'draft') controller.selectDraft({ keepDirty: true });
+    else if (state.current) controller.select(state.current.id, { keepDirty: true });
     else view.newDraft();
   });
+  dom.fromDraft?.addEventListener('click', () => {
+    controller
+      .confirmDiscard(t('当前改动还没保存，切换会丢失。'))
+      .then((ok) => {
+        if (!ok) return;
+        controller.selectDraft();
+        dom.name?.focus();
+      })
+      .catch((error) => notify(errText(error), 'error'));
+  });
+  dom.historyClose?.addEventListener('click', () => controller.closeHistory());
   dom.fire?.addEventListener('click', controller.fire);
   dom.cancel?.addEventListener('click', controller.cancelLast);
   dom.test?.addEventListener('click', () => {
@@ -190,6 +253,23 @@ export function createTriggersView({
     if (!id || !action) return;
     runRowAction(button, action, id).catch((error) => notify(errText(error), 'error'));
   });
+  dom.historyList?.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const action = button.dataset.action || '';
+    if (action === 'open-thread') {
+      const runId = button.dataset.runId || '';
+      if (!runId) return;
+      close({ restoreFocus: false });
+      Promise.resolve(openRun?.(runId)).catch((error) => notify(errText(error), 'error'));
+      return;
+    }
+    if (action === 'cancel-last') {
+      controller.cancelLast().catch((error) => notify(errText(error), 'error'));
+    }
+  });
 
   async function runRowAction(button, action, id) {
     if (action === 'toggle') {
@@ -205,20 +285,54 @@ export function createTriggersView({
       }
       return;
     }
+    if (action === 'delete') {
+      state.confirmDeleteId = id;
+      view.renderList();
+      return;
+    }
+    if (action === 'delete-cancel') {
+      state.confirmDeleteId = '';
+      view.renderList();
+      return;
+    }
+    if (action === 'delete-confirm') {
+      await controller.removeById(id);
+      return;
+    }
+    if (action === 'open-thread') {
+      const runId = button.dataset.runId || '';
+      if (!runId) return;
+      close({ restoreFocus: false });
+      await Promise.resolve(openRun?.(runId));
+      return;
+    }
+    if (action === 'history') {
+      if (state.current?.id !== id) {
+        const ok = await controller.select(id);
+        if (!ok) return;
+      }
+      await controller.openHistory(id);
+      return;
+    }
+    if (action === 'cancel-last') {
+      if (state.current?.id !== id) {
+        const ok = await controller.select(id);
+        if (!ok) return;
+      }
+      await controller.cancelLast();
+      return;
+    }
     if (state.current?.id !== id) {
       const ok = await controller.select(id);
       if (!ok) return;
     }
     if (action === 'fire') await controller.fire();
     else if (action === 'test') await controller.testTrigger();
-    else if (action === 'delete') {
-      await controller.remove();
-      if (isOpen(dom.drawer) && state.current?.id !== id) dom.add?.focus();
-    }
   }
 
   view.syncTypeFields();
   view.newDraft();
+  view.renderDraftButton();
 
   /* ── 抽屉开关 / 焦点 / 键盘 ───────────────────────────── */
 
@@ -238,10 +352,18 @@ export function createTriggersView({
   }
   window.addEventListener('beforeunload', stopLive);
 
-  function open() {
+  function open(options = {}) {
+    const focusId = typeof options?.focusId === 'string' ? options.focusId : '';
     openDrawer(dom.drawer, dom.overlay, { trigger: dom.nav });
     onOpen?.();
-    controller.refresh();
+    Promise.resolve(controller.refresh())
+      .then(() => {
+        if (focusId && state.current?.id !== focusId && state.triggers.some((item) => item.id === focusId)) {
+          return controller.select(focusId);
+        }
+        return undefined;
+      })
+      .catch((error) => notify(errText(error), 'error'));
     startLive();
     dom.closeBtn?.focus({ preventScroll: true });
   }
@@ -279,6 +401,10 @@ export function createTriggersView({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (dom.history && !dom.history.hidden) {
+        controller.closeHistory();
+        return;
+      }
       if (dom.testPanel && !dom.testPanel.hidden) {
         controller.closeTestDialog();
         dom.test?.focus();
@@ -312,6 +438,10 @@ export function createTriggersView({
     if (event.key !== 'Escape') return;
     if (dom.drawer.contains(document.activeElement)) return;
     event.preventDefault();
+    if (dom.history && !dom.history.hidden) {
+      controller.closeHistory();
+      return;
+    }
     if (dom.testPanel && !dom.testPanel.hidden) {
       controller.closeTestDialog();
       dom.test?.focus();

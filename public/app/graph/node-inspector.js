@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function -- 检查器面板 DOM 装配与渲染集中一处。 */
+/* eslint-disable max-lines, max-lines-per-function -- 检查器面板 DOM 装配与渲染集中一处。 */
 /**
  * 节点检查器 / 抽屉（批次 1a）：懒加载节点详情，支持概要、输出、原始输出、
  * 产物、上下文、复核与发现、失败诊断与审批/预算入口。
@@ -11,8 +11,17 @@
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { explainFailure } from '../../diagnostics.js';
+import {
+  STATUS_LABEL as BB_STATUS_LABEL,
+  KIND_LABEL as BB_KIND_LABEL,
+  blackboardKindsPresent,
+  blackboardProblems,
+  buildConflicts,
+  filterBlackboardEntries,
+  normalizeBlackboard,
+} from '../blackboard-model.js';
 
-const TABS = ['overview', 'output', 'raw', 'artifacts', 'context', 'reviews'];
+const TABS = ['overview', 'output', 'raw', 'artifacts', 'context', 'reviews', 'blackboard'];
 const TAB_LABEL = {
   overview: '概要',
   output: '输出',
@@ -20,6 +29,7 @@ const TAB_LABEL = {
   artifacts: '产物',
   context: '上下文',
   reviews: '复核',
+  blackboard: '黑板',
 };
 const MAX_CACHE = 3;
 
@@ -69,8 +79,11 @@ export function createNodeInspector({
     button.addEventListener('keydown', (event) => {
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
       event.preventDefault();
-      const index = TABS.indexOf(currentTab);
-      const next = TABS[(index + (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+      const visibleTabs = TABS.filter((tab) => !tabButtons.get(tab)?.hidden);
+      const list = visibleTabs.length ? visibleTabs : TABS;
+      const index = list.indexOf(currentTab);
+      const next =
+        list[(Math.max(0, index) + (event.key === 'ArrowRight' ? 1 : list.length - 1)) % list.length];
       setTab(next);
       tabButtons.get(next)?.focus();
     });
@@ -92,6 +105,22 @@ export function createNodeInspector({
   let detail = null; // { outputs, steps, knowledge, loading, error }
   let loadSeq = 0;
   const cache = new Map();
+  const bbFilter = { kind: '', status: '', query: '' };
+
+  function knowledgeRaw() {
+    return detail?.knowledge && typeof detail.knowledge === 'object' ? detail.knowledge : null;
+  }
+
+  function knowledgeEntries() {
+    const raw = knowledgeRaw();
+    if (Array.isArray(raw)) return raw;
+    return Array.isArray(raw?.entries) ? raw.entries : [];
+  }
+
+  function blackboardHasData() {
+    const normalized = normalizeBlackboard(knowledgeRaw());
+    return normalized.entries.length > 0 || normalized.problems.length > 0;
+  }
 
   function setTab(tab) {
     if (!TABS.includes(tab) || tab === currentTab) {
@@ -168,17 +197,17 @@ export function createNodeInspector({
     const { runId, nodeId } = current;
     const key = nodeKey(runId, nodeId);
     detailVersion += 1;
-    detail = { loading: true, error: '', outputs: {}, steps: [], knowledge: [] };
+    detail = { loading: true, error: '', outputs: {}, steps: [], knowledge: null };
     render(true);
     try {
       const data = await request(`/api/runs/${encodeURIComponent(runId)}`);
       if (seq !== loadSeq) return;
       const run = data?.run || {};
-      let knowledge = [];
+      let knowledge = null;
       try {
         const k = await request(`/api/runs/${encodeURIComponent(runId)}/knowledge`);
         if (seq !== loadSeq) return;
-        knowledge = Array.isArray(k?.knowledge?.entries) ? k.knowledge.entries : [];
+        knowledge = k?.knowledge && typeof k.knowledge === 'object' ? k.knowledge : null;
       } catch {
         /* 没有知识记录（404）不影响检查器 */
       }
@@ -209,7 +238,7 @@ export function createNodeInspector({
         error: errorText(error) || t('加载失败'),
         outputs: {},
         steps: [],
-        knowledge: [],
+        knowledge: null,
       };
       render(true);
     }
@@ -427,8 +456,8 @@ export function createNodeInspector({
     } else {
       children.push(elem('p', 'field-note', t('没有上下文记录。')));
     }
-    if (detail?.knowledge?.length) {
-      const related = detail.knowledge.filter(
+    if (knowledgeEntries().length) {
+      const related = knowledgeEntries().filter(
         (entry) =>
           entry &&
           (entry.taskId === current.node.taskId ||
@@ -503,6 +532,139 @@ export function createNodeInspector({
     return section('', ...children);
   }
 
+  function renderBlackboard() {
+    const raw = knowledgeRaw();
+    const normalized = normalizeBlackboard(raw);
+    const all = normalized.entries;
+    const wrap = elem('div', 'bb-view');
+    wrap.id = 'inspector-blackboard';
+    if (!all.length && !normalized.problems.length) {
+      wrap.append(elem('p', 'bb-empty', t('这次运行还没有黑板记录。')));
+      return section('', wrap);
+    }
+    const problems = blackboardProblems(raw, normalized);
+    if (problems.items.length) {
+      const note = elem('div', 'bb-problems');
+      note.setAttribute('role', 'status');
+      for (const line of problems.items) note.append(elem('p', null, line));
+      if (problems.truncated) note.append(elem('p', null, t('还有更多提示，已折叠。')));
+      wrap.append(note);
+    }
+    const conflicts = buildConflicts(all);
+    if (conflicts.length) {
+      const box = elem('div', 'bb-conflicts');
+      box.append(elem('h4', 'inspector-section-title', t('冲突')));
+      for (const conflict of conflicts) {
+        const row = elem('div', 'bb-conflict');
+        row.dataset.state = conflict.state;
+        row.dataset.conflictKey = conflict.key;
+        row.append(elem('span', 'bb-conflict-state', conflict.stateLabel));
+        row.append(
+          elem(
+            'span',
+            null,
+            `${conflict.left.id}（${conflict.left.kindLabel}） ↔ ${conflict.right.id}（${conflict.right.kindLabel}）`,
+          ),
+        );
+        box.append(row);
+      }
+      wrap.append(box);
+    }
+    const toolbar = elem('div', 'bb-toolbar');
+    const kindSel = elem('select', 'bb-filter-kind');
+    kindSel.setAttribute('aria-label', t('按类型过滤'));
+    kindSel.append(new Option(t('全部类型'), ''));
+    const presentKinds = blackboardKindsPresent(all);
+    for (const kind of presentKinds) {
+      kindSel.append(new Option(t(BB_KIND_LABEL[kind] || kind), kind));
+    }
+    kindSel.value = presentKinds.includes(bbFilter.kind) ? bbFilter.kind : '';
+    bbFilter.kind = kindSel.value;
+    const statuses = [...new Set(all.map((entry) => entry.status))];
+    const statusSel = elem('select', 'bb-filter-status');
+    statusSel.setAttribute('aria-label', t('按状态过滤'));
+    statusSel.append(new Option(t('全部状态'), ''));
+    for (const status of statuses) {
+      statusSel.append(new Option(t(BB_STATUS_LABEL[status] || status), status));
+    }
+    statusSel.value = statuses.includes(bbFilter.status) ? bbFilter.status : '';
+    bbFilter.status = statusSel.value;
+    const search = elem('input', 'bb-search');
+    search.type = 'search';
+    search.maxLength = 100;
+    search.placeholder = t('搜索黑板内容');
+    search.setAttribute('aria-label', t('搜索黑板内容'));
+    search.value = bbFilter.query;
+    toolbar.append(kindSel, statusSel, search);
+    wrap.append(toolbar);
+    const list = elem('ul', 'bb-list');
+    wrap.append(list);
+
+    function fillList() {
+      const filtered = filterBlackboardEntries(all, bbFilter);
+      list.replaceChildren();
+      if (!filtered.length) {
+        list.append(elem('li', 'bb-empty', t('没有符合筛选的黑板条目。')));
+        return;
+      }
+      for (const entry of filtered) {
+        const li = elem('li', 'bb-entry');
+        li.dataset.entryId = entry.id;
+        li.dataset.kind = entry.kind;
+        li.dataset.conflict = entry.conflictState;
+        const head = elem('div', 'bb-entry-head');
+        head.append(elem('span', 'bb-kind', entry.kindLabel));
+        head.append(elem('span', 'bb-status', entry.statusLabel));
+        if (entry.conflictLabel) {
+          head.append(elem('span', 'bb-conflict-badge', entry.conflictLabel));
+        }
+        const meta = [
+          entry.sourceHarness,
+          entry.sourceTask,
+          entry.round !== null ? t('第 {n} 轮', { n: entry.round }) : '',
+          entry.authorRole,
+          entry.createdAt ? entry.createdAt.slice(0, 16).replace('T', ' ') : '',
+        ].filter(Boolean);
+        if (meta.length) head.append(elem('span', 'bb-entry-meta', meta.join(' · ')));
+        li.append(head);
+        if (entry.long) {
+          li.append(elem('p', 'bb-content', `${entry.content.slice(0, 180)}…`));
+          const details = elem('details', 'bb-long');
+          details.append(elem('summary', null, t('展开全文')), elem('p', 'bb-content', entry.content));
+          li.append(details);
+        } else {
+          li.append(elem('p', 'bb-content', entry.content));
+        }
+        if (entry.evidence.length) {
+          const ul = elem('ul', 'bb-evidence');
+          for (const ev of entry.evidence) {
+            const parts = [ev.kind ? `${ev.kind}` : '', ev.ref, ev.note ? `— ${ev.note}` : ''].filter(
+              Boolean,
+            );
+            ul.append(elem('li', null, parts.join(' ')));
+          }
+          li.append(ul);
+        }
+        list.append(li);
+      }
+    }
+    kindSel.addEventListener('change', () => {
+      bbFilter.kind = kindSel.value;
+      fillList();
+    });
+    statusSel.addEventListener('change', () => {
+      bbFilter.status = statusSel.value;
+      fillList();
+    });
+    search.addEventListener('input', () => {
+      bbFilter.query = search.value;
+      fillList();
+    });
+    fillList();
+    return section('', wrap);
+  }
+
+  // eslint-disable-next-line complexity -- 检查器渲染按页签/加载/错误状态分支。
   function render(force = false) {
     if (!current) {
       root.hidden = true;
@@ -510,6 +672,14 @@ export function createNodeInspector({
       return;
     }
     root.hidden = false;
+    const bbBtn = tabButtons.get('blackboard');
+    if (bbBtn) {
+      const has = detail?.usable === true && blackboardHasData();
+      bbBtn.hidden = detail?.usable === true ? !has : currentTab !== 'blackboard';
+      if (!has && currentTab === 'blackboard' && detail?.usable === true && current._viaSummary !== true) {
+        currentTab = 'overview';
+      }
+    }
     const key = JSON.stringify([
       current.runId,
       current.nodeId,
@@ -555,6 +725,8 @@ export function createNodeInspector({
       panel.append(renderArtifacts());
     } else if (currentTab === 'context') {
       panel.append(renderContext());
+    } else if (currentTab === 'blackboard') {
+      panel.append(renderBlackboard());
     } else {
       panel.append(renderReviews());
     }
@@ -569,7 +741,13 @@ export function createNodeInspector({
       render();
       return;
     }
-    current = { runId, nodeId: node.id, node, graphView };
+    current = {
+      runId,
+      nodeId: node.id,
+      node,
+      graphView,
+      _viaSummary: tab === 'blackboard',
+    };
     currentTab = TABS.includes(tab) ? tab : 'overview';
     for (const [key, button] of tabButtons) {
       const active = key === currentTab;
@@ -581,6 +759,9 @@ export function createNodeInspector({
     if (changed) {
       loadSeq += 1;
       detail = null;
+      bbFilter.kind = '';
+      bbFilter.status = '';
+      bbFilter.query = '';
     }
     if (cached && cached.sig === sig && isTerminalStatus(node.status)) {
       detail = cached;

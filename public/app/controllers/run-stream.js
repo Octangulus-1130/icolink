@@ -86,6 +86,7 @@ export function createRunStreamController(ctx) {
     closeBoard,
     refreshBoard,
     stopBoardRefresh,
+    refreshActiveRun,
   };
 }
 
@@ -664,6 +665,31 @@ function reuseCurrentView(runId, force) {
     runId === state.currentRunId &&
     (state.stream || state.followedRunId === runId || TERMINAL.has(state.run?.state || ''))
   );
+}
+
+/** 轻量刷新当前舞台运行快照（收件箱/审批处置后同步），不重建舞台、不重复跟随。 */
+async function refreshActiveRun(runId) {
+  if (!runId || state.currentRunId !== runId) return null;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
+    if (state.currentRunId !== runId || !data?.run) return null;
+    if (data.budgetUsage) state.runBudgetUsage = { ...data.budgetUsage, forRunId: runId };
+    runViewController.applyRun(data.run);
+    if (data.outputs) {
+      for (const [stepId, text] of Object.entries(data.outputs)) {
+        if (text) channelsController.replaceChannelText(stepId, text);
+      }
+    }
+    if (data.thinkingOutputs) {
+      for (const [stepId, text] of Object.entries(data.thinkingOutputs)) {
+        if (text) channelsController.replaceChannelText(stepId, text, 'think');
+      }
+    }
+    return data.run;
+  } catch (error) {
+    noteBackgroundError('刷新当前运行', error);
+    return null;
+  }
 }
 
 async function loadRun(runId, options = {}) {

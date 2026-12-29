@@ -9,6 +9,7 @@ import {
   budgetSummaryParts,
   moduleText,
 } from '../plan-card-model.js';
+import { triggerNodeView } from '../trigger-model.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const POLICY_LABEL = { stop: '停止', ask: '询问', degrade: '降级' };
@@ -112,6 +113,13 @@ function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
   const row = el('li', 'plan-node');
   row.dataset.nodeId = node.id || '';
   row.dataset.kind = node.kind || 'agent';
+  if (node.kind === 'trigger') {
+    const triggerView = triggerNodeView(node);
+    if (triggerView) {
+      row.classList.add('plan-node-trigger');
+      row.dataset.triggerEnabled = String(triggerView.enabled);
+    }
+  }
   if (single) row.classList.add('is-single');
   if (node.id && node.id === selectedNodeId) {
     row.classList.add('is-selected');
@@ -155,6 +163,10 @@ function renderNodeRow(node, draft, models, single, busy, selectedNodeId = '') {
   if (node.kind === 'panel') metas.push(t('{n} 轮', { n: node.params?.maxRounds || 2 }));
   if (node.kind === 'loop') metas.push(t('最多 {n} 轮', { n: node.params?.maxIterations || 1 }));
   if (node.reviewer) metas.push(t('复核 {name}', { name: modelName(node.reviewer, models) }));
+  if (node.kind === 'trigger') {
+    const triggerView = triggerNodeView(node);
+    if (triggerView) metas.push(triggerView.summary);
+  }
   if (metas.length) row.append(el('span', 'plan-node-meta', metas.join(' · ')));
 
   if (nodeHasMenu(draft, node)) {
@@ -325,17 +337,20 @@ function renderPanel(panel, draft, models, busy) {
   if (panel.type === 'add') {
     addHead(t('添加节点'));
     const list = el('div', 'plan-pop-list');
-    const canPickReview = Boolean(pickReviewTarget(draft.graph?.tasks || [], models));
-    for (const [action, label] of [
-      ['add-task', '任务'],
-      ['add-review', '独立复核'],
-      ['add-discussion', '讨论/圆桌'],
-      ['add-parallel', '并行组'],
+    const tasks = draft.graph?.tasks || [];
+    const canPickReview = Boolean(pickReviewTarget(tasks, models));
+    const hasTrigger = tasks.some((node) => node?.kind === 'trigger');
+    for (const [action, label, disabled] of [
+      ['add-task', '任务', false],
+      ['add-review', '独立复核', !canPickReview],
+      ['add-discussion', '讨论/圆桌', false],
+      ['add-parallel', '并行组', false],
+      ['add-trigger', '触发器', hasTrigger],
     ]) {
       const item = el('button', 'plan-pop-item', t(label));
       item.type = 'button';
       item.dataset.action = action;
-      item.disabled = busy || (action === 'add-review' && !canPickReview);
+      item.disabled = busy || disabled;
       list.append(item);
     }
     pop.append(list);

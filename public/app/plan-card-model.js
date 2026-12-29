@@ -3,6 +3,8 @@
  * 不读写 DOM、不发请求；便于单测与控制器复用。所有可见文案由控制器经 t() 输出。
  */
 
+export { addTriggerOp } from './trigger-model.js';
+
 export const MODULE_LABEL = {
   mod_single_task: '单任务',
   mod_parallel_compare: '并行对比+汇总',
