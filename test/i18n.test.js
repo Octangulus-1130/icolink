@@ -403,7 +403,7 @@ test('I18N 触发器原因按 code 拼句：英文界面有完整英文句，中
     setLocale('zh');
     assert.equal(triggerReasonText(schedule), '定时触发（每 60 秒）');
     setLocale('en');
-    assert.equal(triggerReasonText(schedule), 'Scheduled trigger (every 60 seconds)');
+    assert.equal(triggerReasonText(schedule), 'Scheduled automation (every 60 seconds)');
     assert.equal(
       triggerReasonText({
         lastReason: '文件变化：D:////p/a.txt',
@@ -423,7 +423,7 @@ test('I18N 触发器原因按 code 拼句：英文界面有完整英文句，中
     setLocale('en');
     assert.equal(
       skipDetailText(interval),
-      'Less than 60 seconds since the last trigger; wait 12 more seconds',
+      'Less than 60 seconds since the last automatic run; wait 12 more seconds',
     );
     assert.equal(
       skipDetailText({

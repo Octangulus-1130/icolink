@@ -743,6 +743,30 @@ export function renderPlanCard({
   }
 
   if (draft) {
+    if (draft.permissions?.fullAccess === true) {
+      const fullBox = el('div', 'plan-full-access');
+      fullBox.setAttribute('role', 'status');
+      fullBox.dataset.fullAccess = '1';
+      const line = el('div', 'plan-full-access-line');
+      line.append(el('span', 'plan-full-access-badge', t('本次完全访问')));
+      line.append(el('strong', 'plan-full-access-title', t('本次将以完全访问运行')));
+      fullBox.append(line);
+      fullBox.append(
+        el(
+          'p',
+          'plan-full-access-note',
+          t('可绕过工作目录范围与沙箱，仅本次有效；确认运行后生效，自动化与续规划不继承。'),
+        ),
+      );
+      if (editable) {
+        const clear = el('button', 'btn btn-quiet btn-sm plan-full-access-clear', t('取消完全访问'));
+        clear.type = 'button';
+        clear.dataset.action = 'clear-full-access';
+        clear.disabled = busy;
+        fullBox.append(clear);
+      }
+      frag.append(fullBox);
+    }
     const followup = draft.followup && draft.followup.mode === 'continue' ? draft.followup : null;
     const completed = Array.isArray(followup?.completed) ? followup.completed : [];
     const completedCount = Number(followup?.completedCount) || completed.length;

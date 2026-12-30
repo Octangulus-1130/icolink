@@ -847,6 +847,9 @@ export function normalizeDraft(raw, { id = '', now = new Date().toISOString() } 
     rationale: normalizeRationale(source.rationale),
     planner: normalizePlanner(source.planner),
     followup: normalizeFollowupDraft(source.followup),
+    // G2.3：草稿只记录「本次申请完全访问」的意图（唯一来源是输入区勾选后的显式请求）；
+    // 真正授权在确认运行时由 runDraft 再次校验全局允许 + 显式确认。
+    permissions: { fullAccess: source.permissions?.fullAccess === true },
     confirmedRevision:
       Number.isInteger(Number(source.confirmedRevision)) && Number(source.confirmedRevision) > 0
         ? intOr(source.confirmedRevision, 1, 9999, 1)

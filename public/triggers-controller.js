@@ -160,7 +160,7 @@ function collectForm(ctx) {
     workflowId: state.source === 'draft' ? '' : dom.workflow?.value || '',
     type: dom.type.value,
     enabled: dom.enabled.checked,
-    everySec: Number(dom.every?.value) || 900,
+    everySec: Math.max(60, Math.min(604800, Math.round((Number(dom.every?.value) || 15) * 60))),
     paths: String(dom.paths?.value || ''),
     debounceSec: Number(dom.debounce?.value) || 30,
     recursive: dom.recursive ? dom.recursive.checked : true,

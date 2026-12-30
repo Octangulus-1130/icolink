@@ -402,3 +402,255 @@
     max-height: 70vh;
   }
 }
+
+/* ── G2.1 知识库抽屉清爽化：搜索 + 单个筛选入口、卡片一主操作 + 更多、依据/来源折叠 ── */
+.knowledge-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  position: relative;
+}
+.knowledge-toolbar .knowledge-search-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+}
+.knowledge-toolbar .knowledge-advanced-anchor {
+  flex: none;
+}
+.knowledge-toolbar .knowledge-filter-btn {
+  height: 36px;
+  padding: 0 10px;
+}
+.knowledge-advanced-pop {
+  width: min(340px, calc(100vw - 32px));
+  gap: 8px;
+}
+.knowledge-adv-more {
+  border-top: 1px solid var(--separator);
+  padding-top: 8px;
+}
+.knowledge-adv-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--content-3);
+  font: 500 12px/1.4 var(--font-ui);
+}
+.knowledge-adv-more > summary::-webkit-details-marker {
+  display: none;
+}
+.knowledge-adv-more > summary::before {
+  content: '+';
+  width: 10px;
+  text-align: center;
+  color: var(--content-3);
+}
+.knowledge-adv-more[open] > summary::before {
+  content: '−';
+}
+.knowledge-adv-more[open] > summary {
+  margin-bottom: 8px;
+}
+.knowledge-adv-more .knowledge-adv-dates {
+  margin-top: 8px;
+}
+#knowledge-drawer .knowledge-row {
+  gap: 5px;
+  background: var(--surface);
+}
+#knowledge-drawer .knowledge-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--separator);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--content-2);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+}
+#knowledge-drawer .knowledge-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--err) 50%, var(--separator));
+  border-radius: 4px;
+  background: transparent;
+  color: var(--err);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+}
+#knowledge-drawer .knowledge-content {
+  -webkit-line-clamp: 4;
+}
+#knowledge-drawer .knowledge-row.is-content-expanded .knowledge-content {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+#knowledge-drawer .knowledge-content-toggle {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--content-3);
+  font: 500 12px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+#knowledge-drawer .knowledge-content-toggle:hover {
+  color: var(--content);
+}
+#knowledge-drawer .knowledge-details {
+  min-width: 0;
+}
+#knowledge-drawer .knowledge-details > summary {
+  cursor: pointer;
+  color: var(--content-3);
+  font: 500 12px/1.4 var(--font-ui);
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#knowledge-drawer .knowledge-details > summary::-webkit-details-marker {
+  display: none;
+}
+#knowledge-drawer .knowledge-details > summary::before {
+  content: '+';
+  width: 10px;
+  text-align: center;
+}
+#knowledge-drawer .knowledge-details[open] > summary::before {
+  content: '−';
+}
+#knowledge-drawer .knowledge-details > summary:hover {
+  color: var(--content);
+}
+#knowledge-drawer .knowledge-details[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#knowledge-drawer .knowledge-details[open] > summary {
+  margin-bottom: 2px;
+}
+#knowledge-drawer .knowledge-actions {
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+#knowledge-drawer .knowledge-actions .knowledge-primary {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--content);
+  border-radius: 6px;
+  background: var(--content);
+  color: var(--surface);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+#knowledge-drawer .knowledge-actions .knowledge-primary:hover {
+  opacity: 0.88;
+  background: var(--content);
+  color: var(--surface);
+}
+#knowledge-drawer .knowledge-more {
+  position: relative;
+  display: inline-flex;
+}
+#knowledge-drawer .knowledge-actions .knowledge-more-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+#knowledge-drawer .knowledge-more-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: 40;
+  min-width: 152px;
+  padding: 4px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#knowledge-drawer .knowledge-more-menu[hidden] {
+  display: none;
+}
+#knowledge-drawer .knowledge-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--content-2);
+  font: 400 12px/1.3 var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#knowledge-drawer .knowledge-menu-item:hover,
+#knowledge-drawer .knowledge-menu-item:focus-visible {
+  background: var(--hover);
+  color: var(--content);
+  outline: none;
+}
+#knowledge-drawer .knowledge-menu-item.is-danger {
+  color: var(--err);
+}
+#knowledge-drawer .knowledge-row-feedback {
+  margin: 0;
+  color: var(--ok);
+  font: 400 12px/1.4 var(--font-ui);
+}
+#knowledge-drawer .knowledge-row-feedback[hidden] {
+  display: none;
+}
+#knowledge-drawer .knowledge-row-feedback[data-tone='error'] {
+  color: var(--err);
+}
+#knowledge-drawer .knowledge-actions .btn[aria-busy='true'],
+#knowledge-drawer .knowledge-menu-item[aria-busy='true'] {
+  opacity: 0.6;
+  cursor: wait;
+}
+@media (max-width: 420px) {
+  .knowledge-toolbar .knowledge-filter-btn span[data-i18n='筛选'] {
+    display: none;
+  }
+  #knowledge-drawer .knowledge-meta {
+    margin-left: 0;
+    flex-basis: 100%;
+    white-space: normal;
+  }
+}
+
+#knowledge-drawer .knowledge-details:not([open]) > :not(summary) {
+  display: none !important;
+}
+
+.knowledge-adv-more:not([open]) > :not(summary) {
+  display: none !important;
+}

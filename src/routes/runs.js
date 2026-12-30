@@ -380,6 +380,7 @@ async function postTurn(req, res, { core, runId, checkRate }) {
     materials: normalizeMaterials(body.materials),
     imports: Array.isArray(body.imports) ? body.imports : undefined,
     dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
+    fullAccess: body.fullAccess === true,
   };
   const threadId = origin.threadId || origin.id;
   if (body.confirm !== true) {
@@ -691,6 +692,8 @@ async function postRetry(req, res, { core, params }) {
   const run = await core.orchestrator.retryTask(params[0], params[1], {
     note: stringOf(body?.note),
     harnessId: stringOf(body?.harnessId),
+    fullAccess: body?.fullAccess === true,
+    acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
   });
   sendJson(res, 201, { run: publicRun(run) });
   return true;

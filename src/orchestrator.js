@@ -1455,7 +1455,11 @@ export class Orchestrator {
    *
    * 返回新运行的快照。原任务不存在或没有失败时抛 404 / 409。
    */
-  async retryTask(runId, taskId, { note = '', harnessId = '' } = {}) {
+  async retryTask(
+    runId,
+    taskId,
+    { note = '', harnessId = '', fullAccess = false, acknowledgeFullAccess = false } = {},
+  ) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
     const task = (run.graph?.tasks || []).find((item) => item.id === taskId);
@@ -1485,8 +1489,10 @@ export class Orchestrator {
       ...workflowAttributionOf(run),
       // A-409：共享授权也沿用原运行的那几条（重新校验，不扩大范围）。
       ...(inheritedImports(run).length ? { imports: inheritedImports(run) } : {}),
-      // 沿用原运行的权限档位：接管不是一次新的授权申请。
-      ...(run.permission?.mode === 'full' ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
+      // 完全访问是单次授权：接管重试不自动继承，只有调用方显式再次确认才传。
+      ...(fullAccess === true && acknowledgeFullAccess === true
+        ? { fullAccess: true, acknowledgeFullAccess: true }
+        : {}),
     });
   }
 

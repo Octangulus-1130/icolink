@@ -45,6 +45,7 @@ export function publicDraft(draft, options = {}) {
     rationale: draft.rationale ? JSON.parse(JSON.stringify(draft.rationale)) : null,
     planner: publicPlanner(draft.planner),
     followup: draft.followup ? JSON.parse(JSON.stringify(draft.followup)) : null,
+    permissions: { fullAccess: draft.permissions?.fullAccess === true },
     confirmedRevision: draft.confirmedRevision ?? null,
     confirmedHash: draft.confirmedHash ?? null,
     confirmedAt: draft.confirmedAt ?? null,

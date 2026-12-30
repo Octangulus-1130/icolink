@@ -352,15 +352,16 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   assert.equal(await page.locator('#trg-count').innerText(), '1');
   assert.equal(await page.locator('#trg-note').isHidden(), true, '有数据后空态隐藏');
   const row = page.locator(`#trg-list .trg-item[data-id="${created.id}"]`).locator('xpath=..');
-  assert.equal(await row.locator('.trg-act').count(), 3, '每行紧凑操作：运行/开关/删除');
-  for (const action of ['fire', 'toggle', 'delete']) {
-    const button = row.locator(`[data-action="${action}"]`);
+  assert.equal(await row.locator('.trg-act').count(), 3, '每行紧凑操作：立即运行/开关/更多');
+  for (const action of ['fire', 'toggle', 'more']) {
+    const button = row.locator(`.trg-act[data-action="${action}"]`);
     assert.equal(
       await button.getAttribute('aria-label'),
       await button.getAttribute('title'),
       `${action} 有可访问名`,
     );
   }
+  assert.equal(await row.locator('.trg-row-actions [data-action="delete"]').count(), 0, '删除收进更多菜单');
 
   // 行内暂停/启用
   await row.locator('[data-action="toggle"]').click();
@@ -393,12 +394,9 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   assert.equal(started.length, beforeFire + 1, '立即运行启动一次请求');
   assert.equal(core.triggers.list()[0].lastState, 'COMPLETED', '列表刷新为上次运行结果');
 
-  // 行内删除：先展开内联确认（无模态），再点确认才发 DELETE。
-  await page
-    .locator(`#trg-list .trg-item[data-id="${created.id}"]`)
-    .locator('xpath=..')
-    .locator('[data-action="delete"]')
-    .click();
+  // 行内更多菜单：删除先展开内联确认（无模态），再点确认才发 DELETE。
+  await row.locator('.trg-more-btn').click();
+  await row.locator('.trg-row-menu .trg-menu-item[data-action="delete"]').click();
   await page.waitForSelector('#trg-list .trg-inline-confirm', { timeout: 5_000 });
   assert.equal(await page.locator('dialog[open]').count(), 0, '删除确认内联展示，不弹模态');
   await page.click('#trg-list [data-action="delete-confirm"]');
@@ -443,43 +441,49 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   const layout = await page.evaluate(() => {
     const rect = (sel) => document.querySelector(sel)?.getBoundingClientRect().toJSON();
     const overlap = (a, b) =>
+      a &&
+      b &&
       Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
       Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
     const search = rect('#knowledge-search');
     const searchRow = rect('.knowledge-search-row');
-    const scope = rect('#knowledge-scope');
-    const type = rect('#knowledge-type');
     const filterBtn = rect('#knowledge-advanced-toggle');
     const drawer = rect('#knowledge-drawer');
     return {
       searchFull: Math.round(search.width),
       searchRow: Math.round(searchRow.width),
       rowWidth: Math.round(drawer.width - 32),
-      overlaps: overlap(scope, type) || overlap(type, filterBtn) || overlap(scope, filterBtn),
+      overlaps: overlap(searchRow, filterBtn),
+      filterVisible: Boolean(document.querySelector('#knowledge-advanced-toggle')?.offsetParent),
       scopeVisible: Boolean(document.querySelector('#knowledge-scope')?.offsetParent),
       typeVisible: Boolean(document.querySelector('#knowledge-type')?.offsetParent),
       advHidden: document.getElementById('knowledge-advanced-pop')?.hidden === true,
       badge: document.querySelector('#knowledge-list .knowledge-conflict-badge')?.textContent || '',
-      evidence: document.querySelector('#knowledge-list .knowledge-evidence')?.innerText || '',
+      detailsOpen: document.querySelector('#knowledge-list .knowledge-details')?.open === true,
       actions: [...document.querySelectorAll('#knowledge-list .knowledge-actions button')].map((b) =>
         b.textContent.trim(),
       ),
+      visibleActions: [...document.querySelectorAll('#knowledge-list .knowledge-actions button')]
+        .filter((b) => b.offsetParent !== null)
+        .map((b) => b.textContent.trim()),
       noLongNote: !/知识默认保留|黑板保留/.test(document.getElementById('knowledge-note')?.textContent || ''),
     };
   });
   assert.ok(
-    layout.searchRow >= layout.rowWidth - 2,
-    `搜索框外框全宽：${layout.searchRow}/${layout.rowWidth}`,
+    layout.searchRow >= layout.rowWidth - 100,
+    `搜索框在工具行占据主要宽度：${layout.searchRow}/${layout.rowWidth}`,
   );
   assert.ok(
-    layout.searchFull >= layout.rowWidth - 80,
-    `搜索输入占据整行主要宽度：${layout.searchFull}/${layout.rowWidth}`,
+    layout.searchFull >= layout.searchRow - 60,
+    `搜索输入占据搜索框主要宽度：${layout.searchFull}/${layout.searchRow}`,
   );
-  assert.equal(layout.overlaps, false, '常用筛选与搜索不重叠');
-  assert.equal(layout.scopeVisible && layout.typeVisible, true, '范围/类型两项直接露出');
-  assert.equal(layout.advHidden, true, '高级筛选默认收进 popover');
+  assert.equal(layout.overlaps, false, '搜索与筛选入口不重叠');
+  assert.equal(layout.filterVisible, true, '保留单一紧凑筛选入口');
+  assert.equal(layout.scopeVisible || layout.typeVisible, false, '范围/类型默认收进筛选 popover');
+  assert.equal(layout.advHidden, true, '筛选 popover 默认收起');
   assert.match(layout.badge, /未决冲突/);
-  assert.match(layout.evidence, /src\/release\.js/);
+  assert.equal(layout.detailsOpen, false, '依据与来源默认折叠');
+  assert.deepEqual(layout.visibleActions, ['确认条目', '更多 ⋯'], '默认只露一主操作 + 更多');
   for (const label of ['确认条目', '存疑', '改判', '解决冲突']) {
     assert.ok(
       layout.actions.some((text) => text.includes(label)),
@@ -487,6 +491,12 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
     );
   }
   assert.equal(layout.noLongNote, true, '不再显示「知识默认保留…黑板保留…」长说明');
+  // 展开依据后能看到原始 citation（安全纯文本）
+  await page.click('#knowledge-list .knowledge-details summary');
+  assert.match(
+    await page.locator('#knowledge-list .knowledge-evidence').first().innerText(),
+    /src\/release\.js/,
+  );
 
   await page.click('#knowledge-advanced-toggle');
   await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5_000 });
@@ -496,18 +506,22 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   });
   assert.ok(
     advBox.left >= 0 && advBox.right <= advBox.vw + 1 && advBox.top >= 0 && advBox.bottom <= advBox.vh + 1,
-    `高级筛选 popover 不出视口：${JSON.stringify(advBox)}`,
+    `筛选 popover 不出视口：${JSON.stringify(advBox)}`,
   );
+  for (const id of ['knowledge-scope', 'knowledge-type', 'knowledge-status']) {
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `常用筛选控件 #${id} 可用`);
+  }
+  assert.equal(await page.locator('#knowledge-kind').isVisible(), false, '更多筛选默认折叠');
+  await page.click('.knowledge-adv-more summary');
   for (const id of [
     'knowledge-kind',
-    'knowledge-status',
     'knowledge-conflict',
     'knowledge-stage',
     'knowledge-verification',
     'knowledge-from',
     'knowledge-to',
   ]) {
-    assert.equal(await page.locator(`#${id}`).isVisible(), true, `高级筛选控件 #${id} 可用`);
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `更多筛选控件 #${id} 可用`);
   }
   await page.selectOption('#knowledge-kind', 'claim');
   await page.selectOption('#knowledge-status', 'open');
@@ -537,9 +551,13 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.press('#knowledge-search', 'Enter');
   await page.waitForTimeout(200);
   assert.ok(knowledgeGets.at(-1)?.search.includes('query='), '关键词传后端');
+  await page.click('#knowledge-advanced-toggle');
+  await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5_000 });
   await page.selectOption('#knowledge-type', 'decision');
   await page.waitForTimeout(200);
   assert.ok(knowledgeGets.at(-1)?.search.includes('type=decision'), '类型传后端');
+  await page.click('#knowledge-advanced-done');
+  await page.waitForFunction(() => document.getElementById('knowledge-advanced-pop')?.hidden === true);
   // 分页 / 加载更多：分页失败保留已加载条目与重试入口，重试成功再追加。
   await page.click('#knowledge-advanced-toggle');
   await page.click('#knowledge-advanced-clear');
@@ -574,7 +592,8 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.locator('#knowledge-list .knowledge-actions button', { hasText: '确认条目' }).first().click();
   await page.waitForTimeout(200);
   assert.equal(knowledgePosts.at(-1)?.action, 'confirm');
-  // 打开来源运行关闭抽屉
+  // 打开来源运行关闭抽屉（来源入口在默认折叠的依据与来源里）
+  await page.click('#knowledge-list .knowledge-details summary');
   await page.locator('#knowledge-list .knowledge-foot button', { hasText: '打开来源运行' }).first().click();
   await page.waitForFunction(() => document.getElementById('knowledge-drawer')?.hidden === true, null, {
     timeout: 5_000,
@@ -899,20 +918,19 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
       Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
       Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
     const search = rect('#knowledge-search');
-    const scope = rect('#knowledge-scope');
-    const type = rect('#knowledge-type');
+    const searchRow = rect('.knowledge-search-row');
     const btn = rect('#knowledge-advanced-toggle');
     return {
       width: Math.round(r.width),
       overflow: document.documentElement.scrollWidth - window.innerWidth,
       searchWidth: Math.round(search.width),
-      overlaps: overlap(scope, type) || overlap(type, btn) || overlap(scope, btn),
+      overlaps: overlap(searchRow, btn),
     };
   });
   assert.equal(narrowKnow.width, 390, '390 窄屏知识库全宽抽屉');
   assert.ok(narrowKnow.overflow <= 1, '窄屏知识库无横向溢出');
-  assert.ok(narrowKnow.searchWidth >= 280, '窄屏搜索框保持清晰全宽');
-  assert.equal(narrowKnow.overlaps, false, '窄屏筛选控件不重叠');
+  assert.ok(narrowKnow.searchWidth >= 240, '窄屏搜索框保持清晰主宽度');
+  assert.equal(narrowKnow.overlaps, false, '窄屏搜索与筛选入口不重叠');
   await page.click('#knowledge-advanced-toggle');
   await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5_000 });
   const narrowAdv = await page.locator('#knowledge-advanced-pop').evaluate((el) => {

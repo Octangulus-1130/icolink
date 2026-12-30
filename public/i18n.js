@@ -38,7 +38,7 @@ const EN = {
   删除多个节点: 'Removes multiple nodes',
   新增多个节点: 'Adds multiple nodes',
   大量调整连线: 'Reworks many connections',
-  修改自动化: 'Changes trigger',
+  修改自动化: 'Changes automation',
   预算显著提高: 'Raises budget significantly',
   放宽预算策略: 'Relaxes budget policy',
   调整轮数: 'Changes rounds',
@@ -1215,14 +1215,14 @@ const EN = {
     'Runs when an external system calls /fire. A secret can be required.',
   '不自动跑，只在点「立即运行」时执行。': 'Never runs automatically; only when you press Run now.',
   '还没有自动化。点右上角的加号建一条：选一个模板，定下什么时候跑。':
-    'No triggers yet. Use the plus button to pick a template and say when it should run.',
+    'No automations yet. Use the plus button to pick a template and say when it should run.',
   '每 {span}': 'Every {span}',
   '今天 {clock}': 'Today {clock}',
   已触发: 'Triggered',
   '{n} 小时': '{n} hours',
   '{n} 分钟': '{n} minutes',
   '（还没有模板，先去工作流里建一份）': '(No templates yet. Create one under Workflows first.)',
-  自动化需要一个名字: 'The trigger needs a name',
+  自动化需要一个名字: 'The automation needs a name',
   先选一个工作流模板: 'Pick a workflow template first',
   '这次没有启动：{reason}': 'Not started: {reason}',
   '已启动运行 {id}': 'Started run {id}',
@@ -1288,7 +1288,7 @@ const EN = {
   启用: 'Enabled',
   放弃改动: 'Revert',
   '选中左边的自动化，这里显示它上一次跑得怎么样。':
-    'Pick a trigger on the left to see how its last run went.',
+    'Pick an automation on the left to see how its last run went.',
   返回会话: 'Back to sessions',
   '例如：每半小时巡检': 'e.g. Half-hourly check',
   继续执行: 'Continue',
@@ -1418,7 +1418,7 @@ const EN = {
   '与它们相连的线会一起删除；产物与运行记录不会回滚。':
     'Their edges are removed too; artifacts and run records are not rolled back.',
   '删除 {n} 个节点': 'Delete {n} nodes',
-  删除自动化: 'Delete trigger',
+  删除自动化: 'Delete automation',
   '删除后不再监听；已经产生的运行记录会保留。':
     'It stops watching immediately; existing run records are kept.',
   继续中断的运行: 'Resume interrupted run',
@@ -1435,7 +1435,7 @@ const EN = {
   '删除客户端 {id}？': 'Delete client {id}?',
   '删除模板「{name}」？': 'Delete template "{name}"?',
   '删除节点「{name}」？': 'Delete node "{name}"?',
-  '删除自动化「{name}」？': 'Delete trigger "{name}"?',
+  '删除自动化「{name}」？': 'Delete automation "{name}"?',
   '撤销对「{name}」的共享？': 'Revoke the share with "{name}"?',
   其中待人工: 'need your attention',
   保存并继续: 'Save and continue',
@@ -1452,7 +1452,8 @@ const EN = {
   放弃修改: 'Discard changes',
   '你修改了工作流画布或设置，离开后这些修改会丢失。':
     'You changed the workflow canvas or settings; leaving will discard them.',
-  '你修改了自动化配置，离开后这些修改会丢失。': 'You changed this trigger; leaving will discard the changes.',
+  '你修改了自动化配置，离开后这些修改会丢失。':
+    'You changed this automation; leaving will discard the changes.',
   '已保存当前修改，正在启动': 'Saved your changes, starting now',
   '（未检测到）': ' (not detected)',
   '任务 1': 'Task 1',
@@ -1664,16 +1665,16 @@ const EN = {
 
   /* ── 自动化草稿与实时状态（C01-1 / C03-1） ───────────── */
   '未保存（原自动化已被删除，保存会新建一条）':
-    'Unsaved (the original trigger was deleted; saving creates a new one)',
+    'Unsaved (the original automation was deleted; saving creates a new one)',
   '正在编辑的自动化已被删除，改动仍保留在表单里':
-    'The trigger being edited was deleted; your changes are still in the form',
+    'The automation being edited was deleted; your changes are still in the form',
   '撤销已生效，但有 {count} 个运行没能取消，请在运行列表里手动停止。':
     'Revoked, but {count} runs could not be cancelled; stop them from the run list.',
 
   /* ── 自动化实时状态（C03-1） ───────────────────────── */
   '下次（预计）': 'Next (estimated)',
   '已过预计时间，等待调度': 'Past the estimate; waiting for the scheduler',
-  触发原因: 'Triggered by',
+  触发原因: 'Started by',
   未记录: 'Not recorded',
   最近运行: 'Latest run',
   没有记录: 'No record',
@@ -1741,7 +1742,7 @@ const EN = {
   '这次运行还没有可显示的事件。': 'This run has no events to show yet.',
   '（本次运行内存里最多保留最近 {n} 条事件）': ' (this run keeps at most the latest {n} events in memory)',
   测试: 'Test',
-  测试自动化: 'Test trigger',
+  测试自动化: 'Test automation',
   现在不能启动: 'Cannot start right now',
   可以启动: 'Can start',
   '测试只校验，不会创建运行，也不占去重与限频窗口。':
@@ -1796,23 +1797,24 @@ const EN = {
     'If you can see this page the service is running; closing the app stops watching too.',
   '已挂起，但现在跑不起来': 'Armed, but cannot run right now',
   '自动触发不会跑；点「立即运行」仍可人工跑一次，但不会重新启用。':
-    'Automatic triggers are off; "Fire now" still runs once manually and does not re-enable them.',
+    'Automatic runs are off; "Run now" still runs once manually and does not re-enable them.',
   '定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。':
     'Schedules and file watching only run while the desktop service is running; closing the app stops them.',
   '模板或执行者有问题，触发会被拒绝；先修好下面的原因。':
-    'The template or a harness is broken, so triggers will be rejected; fix the reasons below first.',
+    'The template or a harness is broken, so this automation will be rejected; fix the reasons below first.',
   '每 {span}检查一次；只在应用运行时生效。': 'Checks every {span}; only while the app is running.',
   '正在监听 {n} 个路径{scope}。': 'Watching {n} path(s){scope}.',
   '（含子目录）': ' (including subdirectories)',
   '（仅根目录）': ' (root only)',
   '不自动触发，只在你点「立即运行」时执行。': 'Does not run automatically; only when you click "Fire now".',
-  '绑定的模板已不存在，触发会被拒绝。': 'The bound template no longer exists; triggers will be rejected.',
+  '绑定的模板已不存在，触发会被拒绝。':
+    'The bound template no longer exists; this automation will be rejected.',
   '事件被去重：同一事件在去抖窗口内只算一次。':
     'Event deduplicated: the same event only counts once within the debounce window.',
-  '触发被限频：{detail}': 'Trigger was rate-limited: {detail}',
+  '触发被限频：{detail}': 'Automation was rate-limited: {detail}',
   '文件监听路径无效：{detail}': 'File watch path is invalid: {detail}',
   '监听范围不完整：{detail}': 'Watch scope is incomplete: {detail}',
-  '自动化已停用，自动触发不会跑。': 'Trigger is disabled; automatic triggers will not run.',
+  '自动化已停用，自动触发不会跑。': 'Automation is paused; automatic runs will not start.',
   '上次被跳过：{detail}': 'Last attempt was skipped: {detail}',
   '{time} · 约 {span}后': '{time} · in about {span}',
   '这只是按上次运行加间隔的估计，不是保证执行时间。':
@@ -1826,7 +1828,7 @@ const EN = {
   事件去重: 'Event dedupe',
   口令: 'Secret',
   'eventId · 600 秒': 'eventId · 600 seconds',
-  '未设置（知道地址就能触发）': 'Not set (anyone with the URL can trigger)',
+  '未设置（知道地址就能触发）': 'Not set (anyone with the URL can call it)',
   复制请求模板: 'Copy request template',
   请求模板已复制: 'Request template copied',
   '复制失败，请手动选中下面的模板': 'Copy failed; select the template below manually',
@@ -1858,7 +1860,7 @@ const EN = {
     'You can test it right after saving; tests only validate and never create a run.',
   保存并测试: 'Save and test',
   '不用向导，直接填表': 'Skip the wizard and fill the form',
-  文件自动化至少要有一个监听路径: 'A file trigger needs at least one watch path',
+  文件自动化至少要有一个监听路径: 'A file automation needs at least one watch path',
   自动化: 'Automation',
   间隔: 'Interval',
   递归子目录: 'Recurse into subdirectories',
@@ -2002,7 +2004,7 @@ const EN = {
   '工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。':
     'Workflows: arrange multi-step tasks on the canvas; templates can be saved, previewed, or started from an example.',
   '自动化：定时、文件变化或外部 HTTP 请求自动跑模板。':
-    'Triggers: run a template on a schedule, on file changes, or from an external HTTP request.',
+    'Automations run a template on a schedule, on file changes, or from an external HTTP request.',
   'MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。':
     'MCP: let other agents call icolink over local MCP; the built-in identity is read-only.',
   边界: 'Boundaries',
@@ -2025,7 +2027,7 @@ const EN = {
   可重试: 'Retryable',
   需要修改配置: 'Fix configuration first',
   基本信息: 'Basics',
-  运行条件: 'Trigger conditions',
+  运行条件: 'Run conditions',
   执行参数: 'Run parameters',
   执行限制: 'Execution limits',
   '最小间隔、每小时上限、最长运行': 'Min interval, hourly cap, max runtime',
@@ -2034,7 +2036,7 @@ const EN = {
   文件监听: 'File watching',
   等待外部调用: 'Waiting for external calls',
   仅手动触发: 'Manual only',
-  '外部系统 POST /fire 时会触发。': 'Triggers when an external system POSTs to /fire.',
+  '外部系统 POST /fire 时会触发。': 'Runs when an external system POSTs to /fire.',
   // H2：用户操作失败时的「哪件事 + 为什么」。标签本身也走 t()。
   加载产物: 'Load artifacts',
   下载产物: 'Download artifact',
@@ -2089,7 +2091,7 @@ const EN = {
   更多: 'More',
   '按当前配置立刻创建一次运行（会记入「最近」）':
     'Start a run with the current config now (recorded in Recent)',
-  只停止正在进行的那一次触发运行: 'Stop only the trigger run that is in progress',
+  只停止正在进行的那一次触发运行: 'Stop only the automation run in progress',
   '测试（不启动）': 'Test (no run)',
   '只校验模板、执行者、目录与口令，不创建运行':
     'Validates template, harnesses, folders and token only; creates no run',
@@ -2171,13 +2173,13 @@ const EN = {
   '没有产出内容，可以重试': 'No output produced; you can retry',
   可以重试: 'You can retry',
   '未知错误（不自动重试）': 'Unknown error (no automatic retry)',
-  上一次触发还在启动中: 'The previous trigger is still starting',
-  自动化已停用: 'This trigger is disabled',
+  上一次触发还在启动中: 'The previous run is still starting',
+  自动化已停用: 'This automation is paused',
   同一事件已在去抖窗口内触发过: 'This event already fired within the debounce window',
   '距离上次触发不足 {min} 秒，还要等 {wait} 秒':
-    'Less than {min} seconds since the last trigger; wait {wait} more seconds',
+    'Less than {min} seconds since the last automatic run; wait {wait} more seconds',
   '一小时内已触发 {recent} 次，达到上限 {max}':
-    'Triggered {recent} times in the last hour, reaching the limit of {max}',
+    'Ran {recent} times in the last hour, reaching the limit of {max}',
   '绑定的模板 {templateId} 已经不存在': 'The bound workflow {templateId} no longer exists',
   '{keys} 在设置/环境变量与凭据库中的值不一致；这个版本优先用库里的值':
     '{keys} differs between settings/environment and the credential store; this version prefers the value in the store.',
@@ -2259,7 +2261,7 @@ const EN = {
   '继续执行剩余 {pending} 个节点（已复用的成果不重跑）':
     'Continuing with the remaining {pending} nodes (reused output is not re-run)',
   '所有节点都已完成，没有需要恢复的部分': 'All nodes are already complete; nothing to recover',
-  '定时触发（每 {sec} 秒）': 'Scheduled trigger (every {sec} seconds)',
+  '定时触发（每 {sec} 秒）': 'Scheduled automation (every {sec} seconds)',
   '文件变化：{path}': 'File changed: {path}',
   '无法监听 {target}：路径不存在或不可访问':
     'Cannot watch {target}: the path does not exist or is not accessible',
@@ -2268,8 +2270,8 @@ const EN = {
     'Cannot watch {target}: outside the authorized workspace scope',
   '监听 {target} 出错：{error}': 'Error watching {target}: {error}',
   '无法监听 {target}：{error}': 'Cannot watch {target}: {error}',
-  手动触发: 'Manual trigger',
-  桌面端手动触发: 'Manual trigger from the desktop app',
+  手动触发: 'Manual run',
+  桌面端手动触发: 'Manual run from the desktop app',
   '目录过多或层级过深，只监听了前 {dirs} 个目录（上限 {maxDirs} 个 / 深度 {maxDepth}）':
     'Too many directories or too deep; only the first {dirs} directories are watched (limit {maxDirs} dirs / depth {maxDepth})',
   '预算用尽，已按降级策略用已有产出收尾（接力未跑完）':
@@ -2382,17 +2384,17 @@ const EN = {
   已忽略恢复: 'Recovery dismissed',
   恢复失败: 'Recovery failed',
   '自动触发不会跑；「立即运行」仍可人工跑一次（不会重新启用自动触发）':
-    'Automatic triggering will not run; "Trigger now" still works manually (without re-enabling automatic triggering)',
+    'Automatic runs will not start; "Run now" still works manually (without re-enabling automatic runs)',
   权限与模板: 'Permissions and workflow',
   '{tasks} 个任务 · 执行者 {harnesses} · 模式 {mode}': '{tasks} tasks · harnesses {harnesses} · mode {mode}',
   要求隔离但本机做不到: 'Isolation was requested but is not available on this machine',
-  当前设置无法启动这个工作流: 'This workflow cannot be started with the current trigger settings',
-  文件自动化没有配置路径: 'This file trigger has no configured paths',
+  当前设置无法启动这个工作流: 'This workflow cannot be started with the current automation settings',
+  文件自动化没有配置路径: 'This file automation has no configured paths',
   '监听路径 {target}': 'Watch path {target}',
   'webhook 口令': 'Webhook secret',
   '已配置：/fire 必须带匹配的 x-icolink-trigger-secret':
     'Configured: /fire must include the matching x-icolink-trigger-secret header',
-  '未配置：知道地址就能触发': 'Not configured: anyone who knows the URL can trigger it',
+  '未配置：知道地址就能触发': 'Not configured: anyone who knows the URL can call it',
   最近一次事件: 'Latest event',
   '{eventId} · {at}（同一 eventId 在 600 秒内只跑一次）':
     '{eventId} · {at} (the same eventId runs only once within 600 seconds)',
@@ -3726,7 +3728,7 @@ const EN = {
   '另有 {n} 个会话正在运行；可在侧栏切换查看或停止，继续发送会新开一条会话。':
     'There are {n} other running sessions; switch to one in the sidebar to view or stop it. Sending again starts a new session.',
   '已切换工作目录：{name}': 'Working directory switched to {name}',
-  编辑自动化: 'Edit trigger',
+  编辑自动化: 'Edit automation',
   '还没有自动化，点「新建自动化」创建第一条。':
     'No automations yet. Click “New automation” to create the first.',
   '立即运行：{name}': 'Run now: {name}',
@@ -3759,7 +3761,7 @@ const EN = {
   '「{title}」提示词/指令已修改': '“{title}” prompt/instruction changed',
   '「{title}」新增复核：{name}': '“{title}” added reviewer: {name}',
   '「{title}」移除复核': '“{title}” removed reviewer',
-  '修改「{title}」的自动化': 'Changed trigger of “{title}”',
+  '修改「{title}」的自动化': 'Changed automation of “{title}”',
   '调整「{title}」的连线': 'Adjusted connections of “{title}”',
   '修改「{title}」的条件/逻辑设置': 'Changed condition/logic of “{title}”',
   '修改「{title}」的输入输出': 'Changed inputs/outputs of “{title}”',
@@ -3852,7 +3854,7 @@ const EN = {
   '参与者 {n}': 'Participant {n}',
   '节点超时（秒）': 'Node timeout (s)',
   停用: 'Disabled',
-  触发状态: 'Trigger state',
+  触发状态: 'Automation state',
   全局预算: 'Global budget',
   保存失败: 'Save failed',
   '删除「{title}」？': 'Delete “{title}”?',
@@ -3902,7 +3904,7 @@ const EN = {
   添加循环: 'Add loop',
   '添加讨论/圆桌': 'Add discussion / roundtable',
   调整预算: 'Adjust budget',
-  调整自动化: 'Adjust trigger',
+  调整自动化: 'Adjust automation',
   调整布局: 'Adjust layout',
   初始: 'Initial',
   手动编辑: 'Manual edit',
@@ -3916,7 +3918,7 @@ const EN = {
   'F3 尚未实现：黑板 finding、审批卡与收件箱、自动化 trigger 节点与总览 UI、旧模式清理新项；旧运行仍以紧凑摘要与只读投影查看。':
     'F3 is not implemented yet: board findings, approval cards and inbox, automation trigger node/overview UI, and legacy-mode cleanup items; legacy runs remain as compact summaries and read-only projections.',
   'GitHub 自动化在 Phase 4 保持关闭（需网络台账与批准）':
-    'GitHub triggers remain disabled in Phase 4 (network ledger and approval required)',
+    'GitHub automations remain disabled in Phase 4 (network ledger and approval required)',
   'GitHub（未启用）': 'GitHub (disabled)',
   'MCP 调用': 'MCP call',
   '{n} 个监听路径': '{n} watch paths',
@@ -3934,8 +3936,8 @@ const EN = {
   优先沙箱: 'Prefer sandbox',
   '保存会绑定当前模板版本与内容指纹；模板产生新版本后不会自动跟随，需要重新授权。自动化禁止完全访问权限。':
     'Saving pins the current template version and fingerprint; new template versions will not be followed automatically and need reauthorization. Automations cannot use full access.',
-  '保存会绑定当前草稿版本 v{revision} 与内容指纹；之后模板新版本不会自动跟随。':
-    'Saving pins the current draft version v{revision} and fingerprint; later template versions will not be followed automatically.',
+  '保存后会固定使用当前计划版本；之后计划有更新需要重新授权。':
+    'Saving pins the current plan version; later plan changes need reauthorization.',
   共识: 'Consensus',
   '关联的运行不存在或已归档。': 'The linked run does not exist or has been archived.',
   关闭沙箱: 'Sandbox off',
@@ -3969,7 +3971,7 @@ const EN = {
   '口令是只写字段，不能写入草稿或模板': 'Secrets are write-only and cannot be saved in drafts or templates',
   可恢复会话: 'Recoverable sessions',
   后续轮次已跳过: 'Later rounds were skipped',
-  在这些结果时触发: 'Trigger on these outcomes',
+  在这些结果时触发: 'Run on these outcomes',
   处理这一项: 'Handle this item',
   '备注最多 200 字': 'Note up to 200 characters',
   '备注（可选）': 'Note (optional)',
@@ -3977,7 +3979,8 @@ const EN = {
   '复核发现 {n}': '{n} review findings',
   失败时通知收件箱: 'Notify inbox on failure',
   定位节点: 'Locate node',
-  '定时自动化间隔必须在 60–604800 秒之间': 'Scheduled trigger interval must be between 60 and 604800 seconds',
+  '定时自动化间隔必须在 60–604800 秒之间':
+    'Scheduled automation interval must be between 60 and 604800 seconds',
   '定时间隔（秒）': 'Interval (seconds)',
   审批超时后: 'After approval timeout',
   已到时间: 'Time is up',
@@ -3999,6 +4002,8 @@ const EN = {
   当前没有可保存的草稿: 'No draft available to save',
   当前没有可定位的节点: 'No node available to locate',
   '当前草稿 · v{revision}': 'Current draft · v{revision}',
+  当前草稿: 'Current draft',
+  '更多操作：{name}': 'More actions: {name}',
   '当前页没有符合筛选的条目，可加载更多或切换「全部」。':
     'No matching items on this page; load more or switch to All.',
   待决定: 'Decision needed',
@@ -4023,14 +4028,14 @@ const EN = {
   '操作失败，请重试。': 'Action failed. Try again.',
   '收件箱是空的。': 'Inbox is empty.',
   收件箱筛选: 'Inbox filters',
-  '文件自动化最多 8 个路径': 'A file trigger can watch at most 8 paths',
-  文件自动化至少需要一个监听路径: 'A file trigger needs at least one watch path',
-  文件触发路径不合法: 'Invalid file trigger path',
+  '文件自动化最多 8 个路径': 'A file automation can watch at most 8 paths',
+  文件自动化至少需要一个监听路径: 'A file automation needs at least one watch path',
+  文件触发路径不合法: 'Invalid file automation path',
   '最小间隔必须在 0–3600 秒之间': 'Minimum interval must be between 0 and 3600 seconds',
   '有条目超过 600 字上限，内容已被截断。': 'An entry exceeded the 600-character limit and was truncated.',
   '未决冲突 {n}': '{n} open conflicts',
   '未决问题 {n}': '{n} open questions',
-  未知自动化类型: 'Unknown trigger type',
+  未知自动化类型: 'Unknown automation type',
   未设置口令: 'No secret configured',
   未验证结论: 'Unverified conclusions',
   条目: 'Entry',
@@ -4050,7 +4055,7 @@ const EN = {
   '正在读取运行历史…': 'Loading run history…',
   '正在读取黑板…': 'Loading board…',
   '每 {n} 秒': 'Every {n}s',
-  '每份草稿最多一个 trigger 节点': 'A draft can contain at most one trigger node',
+  '每份草稿最多一个 trigger 节点': 'A draft can contain at most one automation node',
   '每小时上限必须在 1–240 之间': 'Hourly limit must be between 1 and 240',
   '比全局更宽松，不可选': 'Looser than global; unavailable',
   沙箱模式不合法: 'Invalid sandbox mode',
@@ -4062,7 +4067,7 @@ const EN = {
   '没有权限执行这个操作。': 'You do not have permission for this action.',
   '没有符合筛选的黑板条目。': 'No board entries match the filters.',
   '状态已变化，请刷新。': 'The state changed. Refresh to view it.',
-  '由 MCP 调用': 'Triggered by MCP',
+  '由 MCP 调用': 'Started by MCP',
   知识冲突: 'Knowledge conflict',
   '确认执行「{action}」？': 'Confirm "{action}"?',
   确认拒绝: 'Confirm reject',
@@ -4087,7 +4092,7 @@ const EN = {
     'Automations cannot use full access; sandbox must inherit global or be stricter.',
   裁决说明: 'Resolution note',
   '裁决说明（可选）': 'Resolution note (optional)',
-  触发结果状态: 'Trigger outcome states',
+  触发结果状态: 'Run outcome states',
   '讨论 {r} 轮': 'Discussion, {r} rounds',
   '讨论 {r}/{m} 轮': 'Discussion {r}/{m} rounds',
   超时后取消: 'Cancel on timeout',
@@ -4097,7 +4102,7 @@ const EN = {
   '运行 {id}': 'Run {id}',
   运行历史: 'Run history',
   运行完成: 'Run completed',
-  运行结束后触发: 'Trigger after a run ends',
+  运行结束后触发: 'Run after a run ends',
   '还有更多提示，已折叠。': 'More notices are folded.',
   '还没有运行记录。': 'No runs yet.',
   '这个步骤需要你确认后才会继续。': 'This step waits for your confirmation before continuing.',
@@ -4148,15 +4153,15 @@ const EN = {
   已关闭: 'Closed',
   冲突未决: 'Conflict open',
   冲突已解决: 'Conflict resolved',
-  '只在你点击「立即运行」时触发': 'Triggers only when you click Run now',
-  '按固定间隔触发（60–604800 秒）': 'Triggers at a fixed interval (60–604800 seconds)',
+  '只在你点击「立即运行」时触发': 'Runs only when you click Run now',
+  '按固定间隔触发（60–604800 秒）': 'Runs at a fixed interval (60–604800 seconds)',
   监听工作区内的文件变化: 'Watches files in the workspace',
   '由本机调用事件入口触发（口令只写不回显）':
-    'Triggered by the local event endpoint (secret is write-only and never shown)',
-  上游运行结束后触发: 'Triggers after an upstream run ends',
-  '由 MCP 客户端显式触发': 'Triggered explicitly by an MCP client',
+    'Started by the local event endpoint (secret is write-only and never shown)',
+  上游运行结束后触发: 'Runs after an upstream run ends',
+  '由 MCP 客户端显式触发': 'Started explicitly by an MCP client',
   'GitHub 触发在 Phase 4 保持关闭（需网络台账与批准）':
-    'GitHub triggers remain disabled in Phase 4 (network ledger and approval required)',
+    'GitHub automations remain disabled in Phase 4 (network ledger and approval required)',
   费用上限: 'Cost limit',
   '这项确认正在处理中，请等待结果。': 'This approval is being processed; wait for the result.',
   '已提交，正在刷新状态。': 'Submitted; refreshing status.',
@@ -4331,6 +4336,69 @@ const EN = {
   '已使用简化续规划，可确认或手动修改': 'Used simplified continuation planning; you can confirm or edit it',
   '运行中仍可在底部同一个输入框继续追问或调整要求：当前步骤会立刻安全收尾（停止在途进程、取消等待中的审批与提问），已完成成果保留，随后生成只含剩余或新增步骤的续规划计划卡；点「确认并继续」后只跑新步骤，下游会带上已完成成果；也可以直接编辑或放弃续规划。已结束的运行再发消息按普通下一轮处理。结果卡片默认收成紧凑摘要行，点开查看详情，或从卡片「更多」里查看全文、原始输出、下载与复制。':
     'While running, you can keep following up or adjust requirements in the same bottom input: the current step wraps up safely right away (in-flight processes are stopped and pending approvals/questions are cancelled), completed results are kept, and a continuation plan card is generated containing only the remaining or new steps. Click “Confirm and continue” to run only the new steps, with completed results passed downstream; you can also edit or abandon the continuation. Messages sent after a run has ended start a normal next turn. Result cards collapse into compact summary rows by default; expand for details or use “More” for full text, raw output, download and copy.',
+  确认以完全访问发送: 'Confirm and send with full access',
+  '本次任务可绕过工作目录范围与沙箱，仅本次有效。':
+    'This task can bypass working-directory limits and the sandbox; valid for this run only.',
+  本次将以完全访问运行: 'This run will use full access',
+  '可绕过工作目录范围与沙箱，仅本次有效；确认运行后生效，自动化与续规划不继承。':
+    'Can bypass working-directory limits and the sandbox; valid for this run only and applied after you confirm. Automations and follow-up replans never inherit it.',
+  取消完全访问: 'Remove full access',
+  '全局允许开关在设置的权限分类中（默认关闭）；打开后输入区会出现「本次完全访问」单次入口，每次任务单独勾选并在发送前确认，确认运行后生效，发送后自动复位，自动化与续规划不继承。':
+    'The global allow switch lives under Settings → Permissions (off by default). When enabled, the composer shows a one-time “Full access for this task” option; tick it per task and confirm before sending. It applies after you confirm the run, resets after sending, and is never inherited by automations or follow-up replans.',
+  筛选知识: 'Filter knowledge',
+  '查看依据与来源（{n}）': 'View evidence and sources ({n})',
+  查看来源与详情: 'View source and details',
+  '编辑自动化：{name}': 'Edit automation: {name}',
+  '查看运行历史：{name}': 'View run history: {name}',
+  '停止最近一次运行：{name}': 'Stop the latest run: {name}',
+  '模板已产生新版本，当前仍按保存时的版本运行；重新授权后才会使用新版本。':
+    'The template has a newer version; this automation keeps using the saved version until you reauthorize it.',
+  在这些结果后运行: 'Run when these outcomes occur',
+  高级设置: 'Advanced settings',
+  '沙箱、执行参数、限制与模板版本': 'Sandbox, arguments, limits and template version',
+  '沙箱只能继承全局或更严格；自动化固定禁止完全访问。':
+    'Sandbox can only inherit the global setting or be stricter; automations never allow full access.',
+  '每行一个「名称=值」，例如 target=登录模块。':
+    'One “name=value” per line, for example target=login-module.',
+  '两次运行最少间隔（秒）': 'Minimum interval between runs (seconds)',
+  一小时最多自动运行几次: 'Maximum automatic runs per hour',
+  '一次运行最长多久（分钟）': 'Maximum run duration (minutes)',
+  等待审批超时后: 'When an approval times out',
+  '固定使用保存时版本（推荐）': 'Keep the saved version (recommended)',
+  自动跟随最新版本: 'Follow the latest version automatically',
+  通知与版本: 'Notifications and version',
+  '保存时会锁定当前模板版本；模板更新后不会自动跟随，需要重新授权。自动化固定禁止完全访问。':
+    'Saving locks the current template version; later template updates will not be used until you reauthorize. Automations never allow full access.',
+  已保存修改: 'Changes saved',
+  已固定为保存时版本: 'Pinned to the saved version',
+  '模板已更新，需重新授权': 'Template updated; reauthorization needed',
+  外部工具调用: 'External tool call',
+  '文件停止变化后等多久（秒）': 'Wait after file changes stop (seconds)',
+  运行环境: 'Runtime environment',
+  执行限制与预算: 'Limits and budget',
+  只停止正在进行的那一次自动运行: 'Stop only the automatic run in progress',
+  '有记录，可在运行历史里打开': 'Recorded; open it from Run history',
+  当前复核者: 'Current reviewer',
+  已更新: 'Updated',
+  当前模板: 'Current template',
+  确认这条内容可进入后续流程: 'Confirm this entry is ready for downstream steps',
+  '退回未确认状态，后续流程不再直接引用':
+    'Return to unconfirmed; downstream steps will no longer reference it directly',
+  '标记为已核对依据通过（与确认条目不同）':
+    'Mark as verified against its evidence (different from confirming the entry)',
+  '标记这条内容有争议，需要人工复核': 'Mark as disputed; a human review is needed',
+  把未决冲突标为已裁决: 'Resolve the open conflict',
+  '关闭这条条目，不再待处理': 'Close this entry; no longer pending',
+  作废这条条目: 'Supersede this entry',
+  直接修改知识内容: 'Edit the knowledge content directly',
+  '知识库在左侧图标栏的「知识库」里，以右侧抽屉打开：默认只看知识正文、一个轻标签与人话来源（模型显示名+日期）；依据与来源折叠在「查看依据与来源」，每条只露一个主操作与「更多 ⋯」；范围/类型/状态收在「筛选」里，更多筛选默认折叠。':
+    'Open Knowledge from the left rail as a right-hand drawer: by default you see the content, one light tag and a human source (model display name + date); evidence and source are folded under “View evidence and sources”, and each row shows one primary action plus “More ⋯”; scope, type and status live under “Filter”, with more filters folded by default.',
+  '自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）：列表用人话显示名称、何时自动运行、状态与下次/上次运行；点开某条查看/编辑时，基本项外露，高级设置（沙箱、执行参数、执行限制与预算、模板版本）默认折叠。':
+    'Open Automation overview from the left rail as a right-hand drawer over the current session (no page switch): each row shows the name, when it runs automatically, its state, and the next/last run in plain language. Open a row to view or edit: basic fields stay visible and advanced settings (sandbox, arguments, limits and budget, template version) are folded by default.',
+  '抽屉行内操作：每一行只保留立即运行、暂停/启用与「更多」；编辑、运行历史、停止最近一次与删除（内联确认，无模态）收在「更多」里；删除移除自动化并保留历史运行。编辑表单下方另有立即运行 / 停止最近一次 / 测试（不启动）/ 删除。':
+    'Row actions: each row keeps only Run now, Pause/Enable and “More”. Edit, Run history, Stop latest and Delete (inline confirm, no modal) live under “More”; Delete removes the automation and keeps run history. The editor also offers Run now / Stop latest / Test (no run) / Delete.',
+  '自动化从计划卡「更多 → 设为自动化」创建：只问名称、何时自动运行、多久一次或简单条件；保存后出现在总览里。高级设置默认折叠，口令只写不回显，模板新版本需要重新授权，自动化固定禁止完全访问。':
+    'Create an automation from “More → Save as automation” on a plan card: it only asks for a name, when it runs automatically, and the interval or simple condition; after saving it appears in the overview. Advanced settings are folded by default, secrets are write-only, newer template versions need reauthorization, and automations never allow full access.',
 };
 
 let locale = 'zh';

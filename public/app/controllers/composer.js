@@ -287,6 +287,12 @@ function bind(ctx) {
     event.stopPropagation();
     ctx.clearDraftSelection?.();
   });
+  // G2.3：本次完全访问单次开关（只有全局允许时才显示）；勾选只改变本次意图，
+  // 发送按钮文案同步变为「确认以完全访问发送」，无需弹窗二次确认。
+  ui.fullAccessToggle?.addEventListener('change', () => {
+    ctx.state.fullAccess = ui.fullAccessToggle.checked === true;
+    refreshComposer(ctx);
+  });
 
   // 选完必须清空 value：否则连着选同一个文件，change 不会再次触发。
   ui.attachInput?.addEventListener('change', () => {
@@ -448,10 +454,35 @@ function refreshComposer(ctx) {
   ui.modeHint.textContent = hint;
   ui.modeHint.hidden = !hint;
   renderSideCwd(ctx);
+  // 运行中/全局关闭时隐藏，发送成功或切到运行态即复位为关闭，体现「单次」。
+  const activeRun = typeof ctx.isRunActive === 'function' ? ctx.isRunActive() : false;
+  const allowFullAccess = state.settings?.allowFullAccess === true;
+  const showFullAccess = allowFullAccess && !activeRun;
+  if (!showFullAccess) {
+    state.fullAccess = false;
+  }
+  if (ui.fullAccessWrap) ui.fullAccessWrap.hidden = !showFullAccess;
+  if (ui.fullAccessToggle) {
+    ui.fullAccessToggle.checked = showFullAccess && state.fullAccess === true;
+    ui.fullAccessToggle.disabled = !showFullAccess || state.busy === true;
+    ui.fullAccessToggle.setAttribute('aria-label', t('本次完全访问'));
+  }
+  if (ui.fullAccessNote) {
+    const on = showFullAccess && state.fullAccess === true;
+    ui.fullAccessNote.hidden = !on;
+    ui.fullAccessNote.textContent = on ? t('本次任务可绕过工作目录范围与沙箱，仅本次有效。') : '';
+  }
+  if (ui.sendBtn) {
+    ui.sendBtn.classList.toggle('is-full-access', showFullAccess && state.fullAccess === true);
+  }
   ui.sendBtn.disabled = !canSend();
   ui.sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
-  // 空闲显示「发送」；运行中由 syncRunControls 隐藏发送、只显示一个主按钮「停止」。
-  ui.sendLabel.textContent = state.busy ? t('发送中…') : t('发送');
+  // 空闲显示「发送」；勾选完全访问后按钮改为明确的确认文案；运行中由 syncRunControls 控制主按钮「停止」。
+  ui.sendLabel.textContent = state.busy
+    ? t('发送中…')
+    : showFullAccess && state.fullAccess === true
+      ? t('确认以完全访问发送')
+      : t('发送');
   renderContinueNote(ctx);
   ctx.refreshPreflight?.();
 

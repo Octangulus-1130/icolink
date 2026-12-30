@@ -18,7 +18,6 @@ let state;
 let api;
 let toast;
 let errText;
-let askConfirm;
 let TERMINAL;
 let canSend;
 let selectedHarnesses;
@@ -34,7 +33,6 @@ let adoptLiveRun;
 let runViewController;
 let channelsController;
 let syncThreadContext = () => {};
-let confirmBudgetDetail = () => '';
 let refreshRunScope = () => {};
 let onStreamEvent = () => {};
 let tryDraftCommand = () => ({ handled: false });
@@ -52,7 +50,6 @@ export function createRunStreamController(ctx) {
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
-  askConfirm = ctx.askConfirm;
   canSend = ctx.canSend;
   selectedHarnesses = ctx.selectedHarnesses;
   rememberRun = ctx.rememberRun;
@@ -64,7 +61,6 @@ export function createRunStreamController(ctx) {
   syncRunControls = ctx.syncRunControls;
   adoptLiveRun = ctx.adoptLiveRun;
   syncThreadContext = typeof ctx.syncThreadContext === 'function' ? ctx.syncThreadContext : () => {};
-  confirmBudgetDetail = typeof ctx.confirmBudgetDetail === 'function' ? ctx.confirmBudgetDetail : () => '';
   refreshRunScope = typeof ctx.refreshRunScope === 'function' ? ctx.refreshRunScope : () => {};
   onStreamEvent = typeof ctx.onStreamEvent === 'function' ? ctx.onStreamEvent : () => {};
   tryDraftCommand =
@@ -327,27 +323,12 @@ async function send() {
     mediaType: file.mediaType || '',
   }));
 
-  // 完全访问的第二次确认。勾选只是「想用」，真正发出去之前必须再点一次；
-  // 这里不用 toast 而是确认框：它需要一次明确的、可取消的决定。
-  // 运行前成本预检（本次上限 / 不可控项 / 历史参考声明）一并显示在确认框里。
-  if (state.fullAccess) {
-    const budgetDetail = confirmBudgetDetail();
-    const ok = await askConfirm({
-      title: t('以完全访问运行'),
-      message: t('本次任务将以完全访问运行。'),
-      detail: [
-        t('Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。'),
-        budgetDetail,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      confirmLabel: t('仍然运行'),
-      danger: true,
-    });
-    if (!ok) {
-      state.fullAccess = false;
-      return;
-    }
+  // G2.3：完全访问不再用模态确认；勾选后按钮已明确变为「确认以完全访问发送」，
+  // 真正授权在服务端确认运行时再次校验（全局允许 + 草稿携带 + 显式确认）。
+  // 这里只会在全局关闭时兜底丢弃意图，避免向服务端发出必然被拒的请求。
+  if (state.fullAccess && state.settings?.allowFullAccess !== true) {
+    state.fullAccess = false;
+    composerController.refresh();
   }
 
   // 屏幕上是一条已结束的协作时，这次发送接着它往下讲（同一话题的第 N+1 轮），

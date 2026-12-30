@@ -692,3 +692,99 @@ body.is-app .r5-drawer-head {
     width: 24px;
   }
 }
+
+/* ── G2.2 自动化总览打磨：更多菜单、高级设置折叠、人话分组 ── */
+#automation-drawer .trg-row {
+  position: relative;
+}
+#automation-drawer .trg-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: auto;
+  padding: 0 6px;
+  height: 26px;
+  color: var(--content-2);
+  font: 500 12px/1 var(--font-ui);
+}
+#automation-drawer .trg-more-btn .ico {
+  width: 13px;
+  height: 13px;
+}
+#automation-drawer .trg-row-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  align-self: flex-end;
+  order: 9;
+  flex: 1 0 100%;
+  margin-top: 2px;
+  padding: 4px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+#automation-drawer .trg-row-menu[hidden] {
+  display: none !important;
+}
+#automation-drawer .trg-row {
+  flex-wrap: wrap;
+}
+#automation-drawer .trg-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--content-2);
+  font: 400 12px/1.3 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+#automation-drawer .trg-menu-item:hover,
+#automation-drawer .trg-menu-item:focus-visible {
+  background: var(--hover);
+  color: var(--content);
+  outline: none;
+}
+#automation-drawer .trg-menu-item.is-danger {
+  color: var(--err);
+}
+#automation-drawer .trg-advanced[open] > summary {
+  margin-bottom: 8px;
+}
+#automation-drawer .trg-advanced-hint {
+  color: var(--content-3);
+  font: 400 12px/1.3 var(--font-ui);
+}
+#automation-drawer .trg-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#automation-drawer .trg-adv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+#automation-drawer .trg-adv-title {
+  margin: 0;
+  color: var(--content-2);
+  font: 600 12px/1.3 var(--font-ui);
+}
+#automation-drawer .trg-adv-group .field-note {
+  margin: 0;
+  color: var(--content-3);
+  font: 400 12px/1.45 var(--font-ui);
+}
+#automation-drawer .trg-row-extra {
+  display: none;
+}

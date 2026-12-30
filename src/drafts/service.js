@@ -224,6 +224,28 @@ function legacyModuleParams(mode, harnessIds, rounds) {
   return {};
 }
 
+/** G2.3：创建草稿/新一轮时唯一允许申请完全访问的入口；只能在全局允许且请求显式声明时生效。 */
+function fullAccessRequested(core, body = {}, context = {}) {
+  const wanted = body?.fullAccess === true || body?.permissions?.fullAccess === true;
+  if (!wanted) return false;
+  if (core?.config?.settings?.allowFullAccess !== true) {
+    audit(core, 'draft', 'draft.full_access_rejected', {
+      outcome: 'failed',
+      detail: {
+        code: 'full_access_disabled',
+        stage: context.stage || 'plan',
+        ...(context.threadId ? { threadId: context.threadId } : {}),
+      },
+    });
+    throw new HttpError(
+      403,
+      '完全访问已在设置里关闭：先在设置里允许，再为单次任务开启',
+      'full_access_disabled',
+    );
+  }
+  return true;
+}
+
 async function buildDraftPlan(core, body, target, options = {}) {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
@@ -416,8 +438,10 @@ async function persistNewDraft(core, rawDraft, { source, summary }) {
 
 export async function createThreadWithPlan(core, body = {}, options = {}) {
   ensureDraftStores(core);
+  const fullAccess = fullAccessRequested(core, body, { stage: 'plan' });
   const target = resolveDraftTarget(core, body, {});
   const planned = await buildDraftPlan(core, body, target, options);
+  planned.draft.permissions = { fullAccess };
   const now = nowIso();
   const draft = await persistNewDraft(core, planned.draft, {
     source: 'planner',
@@ -473,7 +497,10 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
     return core.drafts.get(current.id);
   });
   if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
-  audit(core, 'draft', 'draft.created', { draft: bound, detail: { mode: planned.plan.mode } });
+  audit(core, 'draft', 'draft.created', {
+    draft: bound,
+    detail: { mode: planned.plan.mode, fullAccess: bound.permissions?.fullAccess === true },
+  });
   audit(core, 'draft', 'draft.confirmed', {
     draft: bound,
     outcome: 'skipped',
@@ -528,6 +555,7 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
   if (!thread) throw new HttpError(404, '找不到这个会话', 'thread_missing');
   if (thread.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
   if (thread.latestTurn >= 9999) throw new HttpError(409, '这个会话的轮次已达上限', 'turn_limit');
+  const fullAccess = fullAccessRequested(core, body, { stage: 'turn_plan', threadId });
   const target = resolveDraftTarget(core, body, {
     projectId: thread.projectId,
     cwd: thread.cwd,
@@ -537,6 +565,7 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
   if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
   const planned = await buildDraftPlan(core, body, target);
+  planned.draft.permissions = { fullAccess };
   const nextTurn = Math.min(thread.latestTurn + 1, 9999);
   const turnId = newTurnId();
   const draft = await persistNewDraft(core, planned.draft, {
@@ -633,7 +662,11 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
   if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
   audit(core, 'draft', 'draft.created', {
     draft: bound,
-    detail: { mode: planned.plan.mode, turn: usedTurn.turn },
+    detail: {
+      mode: planned.plan.mode,
+      turn: usedTurn.turn,
+      fullAccess: bound.permissions?.fullAccess === true,
+    },
   });
   publish(core, threadId, 'turn.created', { turn: publicTurn(usedTurn) }, { draftId: bound.id });
   publish(core, threadId, 'thread.updated', { thread: publicThread(updatedThread) }, { draftId: bound.id });
@@ -1069,6 +1102,7 @@ async function createDerivedDraft(
       confirmedHash: null,
       confirmedAt: null,
       confirmedBy: null,
+      permissions: { fullAccess: false },
       confirmations: [],
       consumedByRunId: null,
       consumedByRunIds: [],
@@ -1180,6 +1214,22 @@ export async function patchDraft(core, id, body = {}, options = {}) {
       }
       for (const key of ['title', 'prompt', 'promptTemplate']) {
         if (typeof body[key] === 'string') candidate[key] = body[key];
+      }
+      if (body.permissions !== undefined) {
+        const perm = body.permissions;
+        if (!perm || typeof perm !== 'object' || Array.isArray(perm)) {
+          throw new HttpError(400, '权限字段不合法', 'draft_invalid');
+        }
+        if (perm.fullAccess === true) {
+          throw new HttpError(
+            400,
+            '不能在编辑草稿时开启完全访问，请在输入区勾选后重新发送',
+            'full_access_not_requested',
+          );
+        }
+        if (perm.fullAccess === false) {
+          candidate.permissions = { ...(candidate.permissions || {}), fullAccess: false };
+        }
       }
       if (Array.isArray(body.params)) candidate.params = body.params;
       if (body.defaults && typeof body.defaults === 'object') {
@@ -1346,7 +1396,10 @@ export async function patchDraft(core, id, body = {}, options = {}) {
       warnings: result.warnings || [],
     };
   } catch (error) {
-    if (error instanceof HttpError && String(error.code || '').startsWith('patch_')) {
+    if (
+      error instanceof HttpError &&
+      (String(error.code || '').startsWith('patch_') || error.code === 'full_access_not_requested')
+    ) {
       audit(core, 'draft', 'draft.patch_rejected', {
         draft: raw,
         outcome: 'failed',
@@ -1939,6 +1992,9 @@ export async function replanDraft(core, id, body = {}) {
         turn: raw.turn,
         revision: raw.revision,
         source: raw.source,
+        // 同一份草稿重新规划仍保持用户原先的完全访问意图（并继续在计划卡可见、确认时才授权）；
+        // 续规划分支不带 permissions，默认 false。
+        permissions: { fullAccess: raw.permissions?.fullAccess === true },
         target: raw.target,
         materials: raw.materials,
         templateId: raw.templateId,
@@ -2471,6 +2527,32 @@ export async function runDraft(
         throw new HttpError(409, '这个会话还有运行中的任务', 'turn_run_active', { runId: active.id });
       const thread = draft.threadId ? core.threads.get(draft.threadId) : null;
       if (thread?.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
+      // G2.3：确认运行是唯一真正授权点——草稿必须显式携带完全访问意图、全局必须允许、
+      // 且本次确认必须带 fullAccess + acknowledgeFullAccess；缺任一都拒绝，绝不静默降级/提权。
+      const draftFullAccess = draft.permissions?.fullAccess === true;
+      const wantsFullAccess = body.fullAccess === true;
+      if (draftFullAccess) {
+        if (core?.config?.settings?.allowFullAccess !== true) {
+          throw new HttpError(
+            403,
+            '完全访问已在设置里关闭：先在设置里允许，再为单次任务开启',
+            'full_access_disabled',
+          );
+        }
+        if (!wantsFullAccess || body.acknowledgeFullAccess !== true) {
+          throw new HttpError(
+            400,
+            '完全访问需要确认运行并显式确认：请确认以完全访问运行，或先在计划卡取消完全访问',
+            'full_access_unacknowledged',
+          );
+        }
+      } else if (wantsFullAccess || body.permissions?.fullAccess === true) {
+        throw new HttpError(
+          400,
+          '这份草稿没有申请完全访问；请在输入区勾选后重新发送',
+          'full_access_not_requested',
+        );
+      }
       const isRerun = body.rerun === true && Boolean(draft.consumedByRunId);
       const now = nowIso();
       let runId = newId('run_');
@@ -2481,8 +2563,8 @@ export async function runDraft(
         ...(allowedHarnessIds ? { allowedHarnessIds } : {}),
         ...(body.timeoutMs && Number.isFinite(Number(body.timeoutMs)) ? { timeoutMs: body.timeoutMs } : {}),
         budget: body.budget && typeof body.budget === 'object' ? body.budget : undefined,
-        fullAccess: body.fullAccess === true,
-        acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+        fullAccess: draftFullAccess,
+        acknowledgeFullAccess: draftFullAccess && body.acknowledgeFullAccess === true,
         ...(body.models && typeof body.models === 'object' ? { models: body.models } : {}),
         ...(body.planFallback !== undefined ? { planFallback: body.planFallback } : {}),
         ...(typeof body.synthesize === 'boolean' ? { synthesize: body.synthesize } : {}),
@@ -2585,7 +2667,13 @@ export async function runDraft(
     });
   } catch (error) {
     if (error instanceof HttpError) {
-      if (error.code === 'draft_stale' || error.code === 'draft_unconfirmed') {
+      if (
+        error.code === 'draft_stale' ||
+        error.code === 'draft_unconfirmed' ||
+        error.code === 'full_access_disabled' ||
+        error.code === 'full_access_unacknowledged' ||
+        error.code === 'full_access_not_requested'
+      ) {
         audit(core, 'draft', 'draft.run_rejected', {
           draft: core.drafts.get(id),
           outcome: 'failed',
@@ -2758,6 +2846,7 @@ export async function runDraft(
       revision: pre.confirmation.revision,
       hash: pre.confirmation.hash,
       origin: run.origin?.kind || 'user',
+      fullAccess: run.permission?.mode === 'full',
     },
   });
   publish(
@@ -2903,6 +2992,8 @@ export async function undoDraft(core, id, body = {}, options = {}) {
         confirmedHash: null,
         confirmedAt: null,
         confirmedBy: null,
+        // 撤销可能回到取消完全访问之前的快照；单次完全访问意图不随撤销复活。
+        permissions: { fullAccess: false },
       },
       { id: draft.id, now },
     );
@@ -2973,6 +3064,8 @@ export async function forkDraft(core, id, body = {}) {
       consumedByRunIds: [],
       runClaim: null,
       abandonedAt: null,
+      // 派生是新草稿/新轮次：完全不继承原草稿的单次完全访问意图。
+      permissions: { fullAccess: false },
       history: [],
       appliedRequestIds: [],
       createdAt: now,
@@ -3180,6 +3273,11 @@ export async function saveAutomation(core, id, body = {}) {
     trigger.permissions?.fullAccess === true ||
     nodeTrigger.permissions?.fullAccess === true
   ) {
+    audit(core, 'automation', 'automation.rejected', {
+      draft,
+      outcome: 'failed',
+      detail: { code: 'automation_full_access_forbidden' },
+    });
     throw new HttpError(409, '自动化不允许完全访问权限', 'automation_full_access_forbidden');
   }
   if (trigger.secret !== undefined) {

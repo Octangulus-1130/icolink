@@ -298,6 +298,17 @@ test('save-automation Phase4：非 manual 触发器+沙箱/预算策略保存；
   });
   assert.equal(full.status, 409);
   assert.equal(full.body.code, 'automation_full_access_forbidden');
+  assert.equal(
+    audits.some(
+      (a) =>
+        a.type === 'automation' &&
+        a.event === 'automation.rejected' &&
+        a.outcome === 'failed' &&
+        a.detail?.code === 'automation_full_access_forbidden',
+    ),
+    true,
+    '自动化拒绝完全访问也写失败审计',
+  );
 
   const badSandbox = await ctx.req('POST', `/api/drafts/${draftId}/save-automation`, {
     baseRevision: 1,

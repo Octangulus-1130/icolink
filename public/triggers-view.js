@@ -24,7 +24,6 @@ import {
   automationFormFromTrigger,
   automationRowModel,
   emptyAutomationForm,
-  maskAutomationPath,
   reauthorizationNotice,
 } from './app/automation-model.js';
 import {
@@ -231,8 +230,12 @@ function renderList(ctx) {
 
     const actions = document.createElement('span');
     actions.className = 'trg-row-actions';
+    const menu = document.createElement('span');
+    menu.className = 'trg-row-menu';
+    menu.hidden = true;
+    menu.setAttribute('role', 'menu');
     const busy = state.togglingId === trigger.id;
-    const makeAction = (action, icon, label, extraClass = '') => {
+    const makeAction = (action, icon, label, extraClass = '', visibleText = '') => {
       const act = document.createElement('button');
       act.type = 'button';
       act.className = `trg-act ${extraClass}`.trim();
@@ -242,52 +245,45 @@ function renderList(ctx) {
       act.setAttribute('aria-label', full);
       act.title = full;
       if (icon) act.append(actionIcon(icon));
+      if (visibleText) {
+        const span = document.createElement('span');
+        span.className = 'trg-more-text';
+        span.textContent = visibleText;
+        act.append(span);
+      }
       if (action === 'toggle') act.classList.toggle('is-on', enabled);
       if (busy && action === 'toggle') {
         act.disabled = true;
         act.setAttribute('aria-busy', 'true');
       }
+      if (action === 'more') {
+        act.setAttribute('aria-haspopup', 'menu');
+        act.setAttribute('aria-expanded', 'false');
+      }
       return act;
     };
+    const moreBtn = makeAction('more', 'i-more', '更多操作：{name}', 'trg-more-btn', t('更多'));
     actions.append(
       makeAction('fire', 'i-play', '立即运行：{name}'),
       makeAction('toggle', '', enabled ? '暂停：{name}' : '启用：{name}', 'trg-switch'),
-      makeAction('delete', 'i-trash', '删除：{name}', 'is-danger'),
+      moreBtn,
     );
-    li.append(actions);
-
-    const extra = document.createElement('div');
-    extra.className = 'trg-row-extra';
-    const historyLink = document.createElement('button');
-    historyLink.type = 'button';
-    historyLink.className = 'trg-history-link';
-    historyLink.dataset.action = 'history';
-    historyLink.dataset.id = trigger.id;
-    historyLink.textContent = t('运行历史');
-    extra.append(historyLink);
-    if (trigger.lastRunId) {
-      const cancelLink = document.createElement('button');
-      cancelLink.type = 'button';
-      cancelLink.className = 'trg-history-link';
-      cancelLink.dataset.action = 'cancel-last';
-      cancelLink.dataset.id = trigger.id;
-      cancelLink.textContent = t('停止最近一次');
-      extra.append(cancelLink);
-    }
-    const paramKeys = Object.keys(trigger.params || {});
-    if (paramKeys.length) {
-      const params = document.createElement('span');
-      params.className = 'trg-item-params';
-      params.textContent = t('参数：{list}', { list: paramKeys.slice(0, 4).join('、') });
-      extra.append(params);
-    }
-    if (trigger.type === 'file' && Array.isArray(trigger.files?.paths) && trigger.files.paths.length) {
-      const paths = document.createElement('span');
-      paths.className = 'trg-item-params';
-      paths.textContent = trigger.files.paths.slice(0, 3).map(maskAutomationPath).join('、');
-      extra.append(paths);
-    }
-    li.append(extra);
+    const addMenuItem = (action, label, danger = false, fullLabel = '') => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = `trg-menu-item${danger ? ' is-danger' : ''}`;
+      item.dataset.action = action;
+      item.dataset.id = trigger.id;
+      item.setAttribute('role', 'menuitem');
+      item.textContent = t(label);
+      item.setAttribute('aria-label', t(fullLabel || label, { name: trigger.name || trigger.id }));
+      menu.append(item);
+    };
+    addMenuItem('edit', '编辑', false, '编辑自动化：{name}');
+    addMenuItem('history', '运行历史', false, '查看运行历史：{name}');
+    if (trigger.lastRunId) addMenuItem('cancel-last', '停止最近一次', false, '停止最近一次运行：{name}');
+    addMenuItem('delete', '删除', true, '删除：{name}');
+    li.append(actions, menu);
 
     if (state.confirmDeleteId === trigger.id) {
       const confirm = document.createElement('div');
@@ -435,7 +431,9 @@ function applyFormValues(ctx, values, { workflowId = '', newForm = true } = {}) 
   }
   dom.name.value = values.name || '';
   dom.type.value = values.type || 'manual';
-  dom.every.value = String(values.everySec ?? 900);
+  const secRaw = Number(values.everySec ?? 900);
+  const minutesRaw = Number.isFinite(secRaw) && secRaw > 0 ? secRaw / 60 : 15;
+  dom.every.value = String(Number(Math.max(1, minutesRaw).toFixed(2)));
   dom.paths.value = values.paths || '';
   if (dom.recursive) dom.recursive.checked = values.recursive !== false;
   dom.debounce.value = String(values.debounceSec ?? 30);
@@ -496,9 +494,7 @@ function fillDraftForm(ctx, draft) {
   state.clearSecret = false;
   state.workflowSignature = `draft:${draft.id}:${draft.revision}`;
   if (dom.workflow) {
-    dom.workflow.replaceChildren(
-      new Option(t('当前草稿 · v{revision}', { revision: draft.revision || 1 }), '__draft__'),
-    );
+    dom.workflow.replaceChildren(new Option(t('当前草稿'), '__draft__'));
     dom.workflow.disabled = true;
     dom.workflow.value = '__draft__';
   }
@@ -543,9 +539,7 @@ function fillDraftForm(ctx, draft) {
   };
   applyFormValues(ctx, values, { workflowId: '__draft__', newForm: true });
   dom.hint.hidden = false;
-  dom.hint.textContent = t('保存会绑定当前草稿版本 v{revision} 与内容指纹；之后模板新版本不会自动跟随。', {
-    revision: draft.revision || 1,
-  });
+  dom.hint.textContent = t('保存后会固定使用当前计划版本；之后计划有更新需要重新授权。');
   state.dirty = false;
   syncTypeFields(ctx);
   renderDraftButton(ctx);
@@ -801,8 +795,18 @@ function renderDefinitionBlock(trigger, health) {
   const row = automationRowModel(trigger) || {};
   statusRow(dl, t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
   statusRow(dl, t('何时运行'), row.typeLabel || trigger.type || '');
-  statusRow(dl, t('模板'), trigger.workflowName || trigger.workflowId);
-  if (row.versionText) statusRow(dl, t('模板版本'), row.versionText);
+  statusRow(
+    dl,
+    t('模板'),
+    trigger.workflowName || trigger.status?.graphSummary?.workflowName || t('当前模板'),
+  );
+  if (row.versionText) {
+    statusRow(
+      dl,
+      t('模板版本'),
+      row.needsReauthorization ? t('模板已更新，需重新授权') : t('已固定为保存时版本'),
+    );
+  }
   if (row.needsReauthorization) statusRow(dl, t('授权'), reauthorizationNotice({ ...trigger, ...row }));
   statusRow(dl, t('沙箱策略'), t(SANDBOX_LABEL[trigger.permissions?.sandboxMode || 'inherit'] || '继承全局'));
   statusRow(dl, t('完全访问'), t('禁止'));
@@ -844,7 +848,7 @@ function renderHistoryBlock(trigger) {
     t('上次运行'),
     trigger.lastRunAt ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}` : t('还没跑过'),
   );
-  statusRow(dl, t('最近运行'), trigger.lastRunId ? trigger.lastRunId : t('没有记录'));
+  statusRow(dl, t('最近运行'), trigger.lastRunId ? t('有记录，可在运行历史里打开') : t('没有记录'));
   if (trigger.lastRunAt) statusRow(dl, t('触发原因'), triggerReasonText(trigger));
   const lastError = skipDetailText(trigger);
   if (lastError) statusRow(dl, t('原因'), lastError);

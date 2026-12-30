@@ -14,6 +14,7 @@ import {
   dirtyConflictPolicy,
   previewNotice,
   readonlyDraft,
+  reviewerFallbackOption,
 } from '../draft-edit-model.js';
 import { impactLine, makeRequestId } from '../patch-diff.js';
 import { KIND_LABEL, availableModels } from '../plan-card-model.js';
@@ -505,7 +506,8 @@ export function createDraftEdit(ctx) {
       });
       const current = form.reviewer.value;
       if (current && !options.some(([val]) => val === current) && current !== node.assignedHarness) {
-        options.push([current, current]);
+        const fallback = reviewerFallbackOption(current, state.harnesses || []);
+        options.push(fallback);
       }
       frag.append(
         renderField(t('复核者'), selectEl('reviewer', options, valueOf('reviewer', current), t('复核者'))),

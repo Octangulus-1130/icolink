@@ -14,6 +14,15 @@ import {
   askUserEditPatch,
 } from './plan-card-model.js';
 import { buildTriggerOps, triggerFormFromNode } from './trigger-model.js';
+import { harnessDisplayName } from './format.js';
+
+/** G2.4：当前复核者不在可用模型列表时的回退显示——显示名优先，未知回退人话「当前复核者」而非内部 id。 */
+export function reviewerFallbackOption(id, harnesses = []) {
+  const key = String(id || '');
+  if (!key) return ['', t('无复核')];
+  const display = harnessDisplayName(key, Array.isArray(harnesses) ? harnesses : []);
+  return [key, display && display !== key ? display : t('当前复核者')];
+}
 
 const TRIGGER_FIELD_MAP = {
   'trigger.type': 'type',

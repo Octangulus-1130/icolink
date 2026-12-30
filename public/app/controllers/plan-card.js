@@ -478,6 +478,33 @@ export function createPlanCardController(ctx) {
     }
   }
 
+  async function clearFullAccess() {
+    const p = plan();
+    if (!p?.draft || busy) return;
+    busy = true;
+    p.error = '';
+    p.errorProblems = [];
+    automationNote = '';
+    render();
+    try {
+      const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}`, {
+        method: 'PATCH',
+        body: { baseRevision: p.draft.revision, permissions: { fullAccess: false } },
+      });
+      if (plan() !== p) return;
+      applyDraftResponse(p, data);
+      closeTransient();
+      ctx.onDraftUpdated?.(p);
+    } catch (error) {
+      if (plan() !== p) return;
+      if (error?.code === 'draft_stale') await refreshStale(p, error);
+      else p.error = errorText(error);
+    } finally {
+      busy = false;
+      if (plan() === p) render();
+    }
+  }
+
   async function replanApply() {
     const p = plan();
     if (!p?.draft || busy) return;
@@ -1014,6 +1041,9 @@ export function createPlanCardController(ctx) {
       }
       return applyOps([addTriggerOp()]);
     }
+    if (action === 'clear-full-access') {
+      return clearFullAccess();
+    }
     if (action === 'undo-draft') {
       moreOpen = false;
       return undoDraft();
@@ -1265,6 +1295,7 @@ export function createPlanCardController(ctx) {
       cwd: input.cwd || '',
       workspace: input.workspace || '',
       projectId: input.projectId || '',
+      ...(input.fullAccess === true ? { fullAccess: true } : {}),
     };
     const previous = input.previous || null;
     const endpoint = previous
@@ -1310,9 +1341,14 @@ export function createPlanCardController(ctx) {
     pendingRisk = null;
     render();
     try {
+      const fullAccess = p.draft?.permissions?.fullAccess === true;
       const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/run`, {
         method: 'POST',
-        body: { confirmedRevision: p.draft.revision, confirm: true },
+        body: {
+          confirmedRevision: p.draft.revision,
+          confirm: true,
+          ...(fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
+        },
         timeout: 120_000,
       });
       p.phase = 'running';

@@ -1181,6 +1181,12 @@
                     共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。
                   </li>
                   <li
+                    data-i18n="知识库在左侧图标栏的「知识库」里，以右侧抽屉打开：默认只看知识正文、一个轻标签与人话来源（模型显示名+日期）；依据与来源折叠在「查看依据与来源」，每条只露一个主操作与「更多 ⋯」；范围/类型/状态收在「筛选」里，更多筛选默认折叠。"
+                  >
+                    知识库在左侧图标栏的「知识库」里，以右侧抽屉打开：默认只看知识正文、一个轻标签与人话来源（模型显示名+日期）；依据与来源折叠在「查看依据与来源」，每条只露一个主操作与「更多
+                    ⋯」；范围/类型/状态收在「筛选」里，更多筛选默认折叠。
+                  </li>
+                  <li
                     data-i18n="统计与审计在左侧图标栏的「统计与评分」里；审计可按时间范围、类型与关键词筛选，并导出 jsonl。"
                   >
                     统计与审计在左侧图标栏的「统计与评分」里；审计可按时间范围、类型与关键词筛选，并导出
@@ -1245,12 +1251,6 @@
                     右栏草稿编辑与版本：点选草稿节点可改标题、提示词/指令、执行者、复核者、轮数/共识、超时、全局预算与自动化启停，删除节点需内联确认；⋯
                     →「版本历史」可查看版本差异并内联回滚，回滚后需重新确认并运行。
                   </li>
-                  <li
-                    data-i18n="F3 尚未实现：黑板 finding、审批卡与收件箱、自动化 trigger 节点与总览 UI、旧模式清理新项；旧运行仍以紧凑摘要与只读投影查看。"
-                  >
-                    F3 尚未实现：黑板 finding、审批卡与收件箱、自动化 trigger 节点与总览
-                    UI、旧模式清理新项；旧运行仍以紧凑摘要与只读投影查看。
-                  </li>
                 </ul>
               </section>
               <section class="tour-step" data-tour-step="6" hidden>
@@ -1258,10 +1258,9 @@
                 <h3 data-i18n="自动运行模板">自动运行模板</h3>
                 <ul class="tour-list">
                   <li
-                    data-i18n="自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；自动化可定时、文件变化或外部 HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。"
+                    data-i18n="自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）：列表用人话显示名称、何时自动运行、状态与下次/上次运行；点开某条查看/编辑时，基本项外露，高级设置（沙箱、执行参数、执行限制与预算、模板版本）默认折叠。"
                   >
-                    自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）；自动化可定时、文件变化或外部
-                    HTTP 请求自动跑模板，新建与行内操作都在抽屉内完成。
+                    自动化总览从左侧图标栏的「自动化总览」进入，以右侧抽屉覆盖当前会话（不换页）：列表用人话显示名称、何时自动运行、状态与下次/上次运行；点开某条查看/编辑时，基本项外露，高级设置（沙箱、执行参数、执行限制与预算、模板版本）默认折叠。
                   </li>
                   <li data-i18n="最小 60 秒。桌面端在跑的时候才生效。">
                     最小 60 秒。桌面端在跑的时候才生效。
@@ -1279,10 +1278,10 @@
                     执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。
                   </li>
                   <li
-                    data-i18n="抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除自动化并保留历史运行。也可在下方表单使用「立即运行 / 停止最近一次 / 测试（不启动）/ 删除」。"
+                    data-i18n="抽屉行内操作：每一行只保留立即运行、暂停/启用与「更多」；编辑、运行历史、停止最近一次与删除（内联确认，无模态）收在「更多」里；删除移除自动化并保留历史运行。编辑表单下方另有立即运行 / 停止最近一次 / 测试（不启动）/ 删除。"
                   >
-                    抽屉行内操作：立即运行按当前配置创建一次运行；暂停/启用切换自动触发；测试只校验模板、执行者、目录与口令，不创建运行；删除移除自动化并保留历史运行。也可在下方表单使用「立即运行
-                    / 停止最近一次 / 测试（不启动）/ 删除」。
+                    抽屉行内操作：每一行只保留立即运行、暂停/启用与「更多」；编辑、运行历史、停止最近一次与删除（内联确认，无模态）收在「更多」里；删除移除自动化并保留历史运行。编辑表单下方另有立即运行
+                    / 停止最近一次 / 测试（不启动）/ 删除。
                   </li>
                   <li data-i18n="测试只校验，不会创建运行，也不占去重与限频窗口。">
                     测试只校验，不会创建运行，也不占去重与限频窗口。
@@ -1293,9 +1292,10 @@
                     定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。
                   </li>
                   <li
-                    data-i18n="新建自动化在抽屉内以紧凑表单完成：选模板、何时运行（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。"
+                    data-i18n="自动化从计划卡「更多 → 设为自动化」创建：只问名称、何时自动运行、多久一次或简单条件；保存后出现在总览里。高级设置默认折叠，口令只写不回显，模板新版本需要重新授权，自动化固定禁止完全访问。"
                   >
-                    新建自动化在抽屉内以紧凑表单完成：选模板、何时运行（定时/文件变化/外部事件/仅手动）、名称、参数、执行限制与启用；测试结果在抽屉内联显示，不再弹出向导或模态框。
+                    自动化从计划卡「更多 →
+                    设为自动化」创建：只问名称、何时自动运行、多久一次或简单条件；保存后出现在总览里。高级设置默认折叠，口令只写不回显，模板新版本需要重新授权，自动化固定禁止完全访问。
                   </li>
                 </ul>
               </section>
@@ -1353,9 +1353,9 @@
                     工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。
                   </li>
                   <li
-                    data-i18n="后端仍保留「完全访问」单次授权能力：全局允许开关在设置的权限分类中（默认关闭），输入区不再暴露本次完全访问勾选或选项入口。"
+                    data-i18n="全局允许开关在设置的权限分类中（默认关闭）；打开后输入区会出现「本次完全访问」单次入口，每次任务单独勾选并在发送前确认，确认运行后生效，发送后自动复位，自动化与续规划不继承。"
                   >
-                    后端仍保留「完全访问」单次授权能力：全局允许开关在设置的权限分类中（默认关闭），输入区不再暴露本次完全访问勾选或选项入口。
+                    全局允许开关在设置的权限分类中（默认关闭）；打开后输入区会出现「本次完全访问」单次入口，每次任务单独勾选并在发送前确认，确认运行后生效，发送后自动复位，自动化与续规划不继承。
                   </li>
                   <li
                     data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
@@ -2102,6 +2102,10 @@
                     </button>
                   </div>
                 </span>
+                <label class="full-access-toggle" id="full-access-toggle-wrap" hidden>
+                  <input type="checkbox" id="full-access-toggle" />
+                  <span data-i18n="本次完全访问">本次完全访问</span>
+                </label>
               </div>
               <div class="composer-right">
                 <span class="continue-note" id="continue-note" hidden></span>
@@ -2176,6 +2180,7 @@
                 </button>
               </div>
             </div>
+            <p class="composer-full-access-note" id="full-access-note" role="note" hidden></p>
           </div>
           <div class="composer-cwd">
             <div class="ws-anchor" id="workspace-anchor">
@@ -2425,49 +2430,33 @@
                   <select id="trg-workflow"></select>
                 </label>
                 <label class="field">
-                  <span data-i18n="何时运行">何时运行</span>
+                  <span data-i18n="何时自动运行">何时自动运行</span>
                   <select id="trg-type">
                     <option value="schedule" data-i18n="定时">定时</option>
                     <option value="file" data-i18n="文件变化">文件变化</option>
                     <option value="webhook" data-i18n="外部事件">外部事件</option>
                     <option value="manual" data-i18n="仅手动">仅手动</option>
-                    <option value="runComplete" data-i18n="运行完成">运行完成</option>
-                    <option value="mcp" data-i18n="MCP 调用">MCP 调用</option>
+                    <option value="runComplete" data-i18n="上游完成后">上游完成后</option>
+                    <option value="mcp" data-i18n="外部工具调用">外部工具调用</option>
                     <option value="github" disabled data-i18n="GitHub（未启用）">GitHub（未启用）</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="沙箱策略">沙箱策略</span>
-                  <select id="trg-sandbox">
-                    <option value="inherit" data-i18n="继承全局">继承全局</option>
-                    <option value="off" data-i18n="关闭沙箱">关闭沙箱</option>
-                    <option value="prefer" data-i18n="优先沙箱">优先沙箱</option>
-                    <option value="required" data-i18n="强制沙箱">强制沙箱</option>
                   </select>
                 </label>
               </div>
               <p class="field-note" id="trg-type-note" hidden></p>
-              <p
-                class="field-note"
-                id="trg-auth-note"
-                data-i18n="保存会绑定当前模板版本与内容指纹；模板产生新版本后不会自动跟随，需要重新授权。自动化禁止完全访问权限。"
-              >
-                保存会绑定当前模板版本与内容指纹；模板产生新版本后不会自动跟随，需要重新授权。自动化禁止完全访问权限。
-              </p>
             </section>
             <section class="trg-section trg-condition">
               <h3 class="trg-section-title" data-i18n="运行条件">运行条件</h3>
               <div class="trg-grid">
                 <label class="field" id="trg-every-field">
-                  <span data-i18n="每多少秒">每多少秒</span>
+                  <span data-i18n="每隔多少分钟">每隔多少分钟</span>
                   <input
                     type="number"
                     id="trg-every"
-                    min="60"
-                    max="604800"
-                    step="60"
-                    value="900"
-                    inputmode="numeric"
+                    min="1"
+                    max="10080"
+                    step="any"
+                    value="15"
+                    inputmode="decimal"
                   />
                 </label>
                 <div class="field field-wide" id="trg-paths-field" hidden>
@@ -2485,7 +2474,7 @@
                   </label>
                 </div>
                 <label class="field" id="trg-debounce-field" hidden>
-                  <span data-i18n="去抖（秒）">去抖（秒）</span>
+                  <span data-i18n="文件停止变化后等多久（秒）">文件停止变化后等多久（秒）</span>
                   <input
                     type="number"
                     id="trg-debounce"
@@ -2519,7 +2508,7 @@
                   </button>
                 </div>
                 <div class="field field-wide" id="trg-run-states-field" hidden>
-                  <span id="trg-run-states-label" data-i18n="在这些结果时触发">在这些结果时触发</span>
+                  <span id="trg-run-states-label" data-i18n="在这些结果后运行">在这些结果后运行</span>
                   <input
                     type="text"
                     id="trg-run-states"
@@ -2531,99 +2520,139 @@
                 </div>
               </div>
             </section>
-            <section class="trg-section">
-              <h3 class="trg-section-title" data-i18n="执行参数">执行参数</h3>
-              <div class="trg-grid">
-                <label class="field field-wide">
-                  <span data-i18n="参数">参数</span>
-                  <textarea
-                    id="trg-params"
-                    rows="3"
-                    data-i18n-placeholder="一行一个：target=登录模块"
-                    placeholder="一行一个：target=登录模块"
-                  ></textarea>
-                </label>
-              </div>
-            </section>
-            <details class="trg-section trg-advanced">
+            <details class="trg-section trg-advanced" id="trg-advanced">
               <summary>
-                <span class="trg-section-title" data-i18n="执行限制">执行限制</span>
+                <span class="trg-section-title" data-i18n="高级设置">高级设置</span>
+                <span class="trg-advanced-hint" data-i18n="沙箱、执行参数、限制与模板版本"
+                  >沙箱、执行参数、限制与模板版本</span
+                >
               </summary>
-              <div class="trg-grid">
-                <label class="field">
-                  <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
-                  <input
-                    type="number"
-                    id="trg-min-interval"
-                    min="0"
-                    max="3600"
-                    step="10"
-                    value="60"
-                    inputmode="numeric"
-                  />
-                </label>
-                <label class="field">
-                  <span data-i18n="每小时上限">每小时上限</span>
-                  <input
-                    type="number"
-                    id="trg-max-runs"
-                    min="1"
-                    max="240"
-                    step="1"
-                    value="6"
-                    inputmode="numeric"
-                  />
-                </label>
-                <label class="field">
-                  <span data-i18n="预算用尽时">预算用尽时</span>
-                  <select id="trg-policy">
-                    <option value="stop" data-i18n="停止">停止</option>
-                    <option value="ask" data-i18n="等授权">等授权</option>
-                    <option value="degrade" data-i18n="降级继续">降级继续</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
-                  <input
-                    type="number"
-                    id="trg-budget-minutes"
-                    min="0"
-                    max="1440"
-                    step="5"
-                    value="0"
-                    inputmode="numeric"
-                  />
-                </label>
-                <label class="field">
-                  <span data-i18n="Token 上限">Token 上限</span>
-                  <input type="number" id="trg-budget-tokens" min="1" step="1" inputmode="numeric" />
-                </label>
-                <label class="field">
-                  <span data-i18n="费用上限（USD）">费用上限（USD）</span>
-                  <input type="number" id="trg-budget-cost" min="0.01" step="0.01" inputmode="decimal" />
-                </label>
-                <label class="field">
-                  <span data-i18n="审批超时后">审批超时后</span>
-                  <select id="trg-inbox-timeout">
-                    <option value="cancel" data-i18n="取消并阻断">取消并阻断</option>
-                    <option value="complete" data-i18n="继续执行（不计为批准）">
-                      继续执行（不计为批准）
-                    </option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="模板版本绑定">模板版本绑定</span>
-                  <select id="trg-graph-pin">
-                    <option value="pinned" data-i18n="绑定当前版本">绑定当前版本</option>
-                    <option value="latest" data-i18n="跟随最新（不推荐）">跟随最新（不推荐）</option>
-                  </select>
-                </label>
+              <div class="trg-adv-body">
+                <div class="trg-adv-group">
+                  <h4 class="trg-adv-title" data-i18n="运行环境">运行环境</h4>
+                  <div class="trg-grid">
+                    <label class="field">
+                      <span data-i18n="沙箱策略">沙箱策略</span>
+                      <select id="trg-sandbox">
+                        <option value="inherit" data-i18n="继承全局">继承全局</option>
+                        <option value="off" data-i18n="关闭沙箱">关闭沙箱</option>
+                        <option value="prefer" data-i18n="优先沙箱">优先沙箱</option>
+                        <option value="required" data-i18n="强制沙箱">强制沙箱</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p class="field-note" data-i18n="沙箱只能继承全局或更严格；自动化固定禁止完全访问。">
+                    沙箱只能继承全局或更严格；自动化固定禁止完全访问。
+                  </p>
+                </div>
+                <div class="trg-adv-group">
+                  <h4 class="trg-adv-title" data-i18n="执行参数">执行参数</h4>
+                  <div class="trg-grid">
+                    <label class="field field-wide">
+                      <span data-i18n="参数">参数</span>
+                      <textarea
+                        id="trg-params"
+                        rows="3"
+                        data-i18n-placeholder="一行一个：target=登录模块"
+                        placeholder="一行一个：target=登录模块"
+                      ></textarea>
+                    </label>
+                  </div>
+                  <p class="field-note" data-i18n="每行一个「名称=值」，例如 target=登录模块。">
+                    每行一个「名称=值」，例如 target=登录模块。
+                  </p>
+                </div>
+                <div class="trg-adv-group">
+                  <h4 class="trg-adv-title" data-i18n="执行限制与预算">执行限制与预算</h4>
+                  <div class="trg-grid">
+                    <label class="field">
+                      <span data-i18n="两次运行最少间隔（秒）">两次运行最少间隔（秒）</span>
+                      <input
+                        type="number"
+                        id="trg-min-interval"
+                        min="0"
+                        max="3600"
+                        step="10"
+                        value="60"
+                        inputmode="numeric"
+                      />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="一小时最多自动运行几次">一小时最多自动运行几次</span>
+                      <input
+                        type="number"
+                        id="trg-max-runs"
+                        min="1"
+                        max="240"
+                        step="1"
+                        value="6"
+                        inputmode="numeric"
+                      />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="预算用尽时">预算用尽时</span>
+                      <select id="trg-policy">
+                        <option value="stop" data-i18n="停止">停止</option>
+                        <option value="ask" data-i18n="等授权">等授权</option>
+                        <option value="degrade" data-i18n="降级继续">降级继续</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span data-i18n="一次运行最长多久（分钟）">一次运行最长多久（分钟）</span>
+                      <input
+                        type="number"
+                        id="trg-budget-minutes"
+                        min="0"
+                        max="1440"
+                        step="5"
+                        value="0"
+                        inputmode="numeric"
+                      />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="Token 上限">Token 上限</span>
+                      <input type="number" id="trg-budget-tokens" min="1" step="1" inputmode="numeric" />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="费用上限（USD）">费用上限（USD）</span>
+                      <input type="number" id="trg-budget-cost" min="0.01" step="0.01" inputmode="decimal" />
+                    </label>
+                    <label class="field">
+                      <span data-i18n="等待审批超时后">等待审批超时后</span>
+                      <select id="trg-inbox-timeout">
+                        <option value="cancel" data-i18n="取消并阻断">取消并阻断</option>
+                        <option value="complete" data-i18n="继续执行（不计为批准）">
+                          继续执行（不计为批准）
+                        </option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span data-i18n="模板版本">模板版本</span>
+                      <select id="trg-graph-pin">
+                        <option value="pinned" data-i18n="固定使用保存时版本（推荐）">
+                          固定使用保存时版本（推荐）
+                        </option>
+                        <option value="latest" data-i18n="自动跟随最新版本">自动跟随最新版本</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p class="field-note trg-clamp-note" id="trg-clamp-note" hidden></p>
+                </div>
+                <div class="trg-adv-group">
+                  <h4 class="trg-adv-title" data-i18n="通知与版本">通知与版本</h4>
+                  <label class="check trg-enabled">
+                    <input type="checkbox" id="trg-notify-failure" checked />
+                    <span data-i18n="失败时通知收件箱">失败时通知收件箱</span>
+                  </label>
+                  <p
+                    class="field-note"
+                    id="trg-auth-note"
+                    data-i18n="保存时会锁定当前模板版本；模板更新后不会自动跟随，需要重新授权。自动化固定禁止完全访问。"
+                  >
+                    保存时会锁定当前模板版本；模板更新后不会自动跟随，需要重新授权。自动化固定禁止完全访问。
+                  </p>
+                </div>
               </div>
-              <label class="check trg-enabled">
-                <input type="checkbox" id="trg-notify-failure" checked />
-                <span data-i18n="失败时通知收件箱">失败时通知收件箱</span>
-              </label>
-              <p class="field-note trg-clamp-note" id="trg-clamp-note" hidden></p>
             </details>
 
             <div class="trg-form-actions">
@@ -2654,8 +2683,8 @@
                   id="trg-cancel"
                   type="button"
                   disabled
-                  title="只停止正在进行的那一次触发运行"
-                  data-i18n-title="只停止正在进行的那一次触发运行"
+                  title="只停止正在进行的那一次自动运行"
+                  data-i18n-title="只停止正在进行的那一次自动运行"
                   data-i18n="停止最近一次"
                 >
                   停止最近一次
@@ -2756,50 +2785,23 @@
       </header>
       <div class="r5-drawer-body knowledge-body">
         <p class="visually-hidden" id="knowledge-sub"></p>
-        <div class="knowledge-search-row">
-          <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
-          <input
-            id="knowledge-search"
-            type="search"
-            maxlength="100"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="搜索知识内容…"
-            data-i18n-placeholder="搜索知识内容…"
-            aria-label="搜索知识内容"
-            title="搜索知识内容"
-            data-i18n-aria="搜索知识内容"
-            data-i18n-title="搜索知识内容"
-          />
-        </div>
-        <div class="knowledge-filter-row">
-          <select
-            id="knowledge-scope"
-            aria-label="范围"
-            title="范围"
-            data-i18n-aria="范围"
-            data-i18n-title="范围"
-          ></select>
-          <select
-            id="knowledge-type"
-            aria-label="类型"
-            title="类型"
-            data-i18n-aria="类型"
-            data-i18n-title="类型"
-          >
-            <option value="" data-i18n="全部类型">全部类型</option>
-            <option value="fact" data-i18n="事实">事实</option>
-            <option value="conclusion" data-i18n="结论">结论</option>
-            <option value="question" data-i18n="待验证">待验证</option>
-            <option value="failure" data-i18n="失败">失败</option>
-            <option value="suggestion" data-i18n="建议">建议</option>
-            <option value="claim" data-i18n="主张">主张</option>
-            <option value="decision" data-i18n="决定">决定</option>
-            <option value="evidence" data-i18n="证据">证据</option>
-            <option value="todo" data-i18n="待办">待办</option>
-            <option value="review_finding" data-i18n="复核问题">复核问题</option>
-            <option value="open_question" data-i18n="未决问题">未决问题</option>
-          </select>
+        <div class="knowledge-toolbar">
+          <div class="knowledge-search-row">
+            <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
+            <input
+              id="knowledge-search"
+              type="search"
+              maxlength="100"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="搜索知识内容…"
+              data-i18n-placeholder="搜索知识内容…"
+              aria-label="搜索知识内容"
+              title="搜索知识内容"
+              data-i18n-aria="搜索知识内容"
+              data-i18n-title="搜索知识内容"
+            />
+          </div>
           <div class="popover-anchor knowledge-advanced-anchor">
             <button
               class="btn btn-quiet btn-sm knowledge-filter-btn"
@@ -2808,10 +2810,10 @@
               aria-haspopup="dialog"
               aria-expanded="false"
               aria-controls="knowledge-advanced-pop"
-              aria-label="更多筛选"
-              title="更多筛选"
-              data-i18n-aria="更多筛选"
-              data-i18n-title="更多筛选"
+              aria-label="筛选知识"
+              title="筛选知识"
+              data-i18n-aria="筛选知识"
+              data-i18n-title="筛选知识"
             >
               <svg class="ico" aria-hidden="true"><use href="#i-filter" /></svg>
               <span data-i18n="筛选">筛选</span>
@@ -2821,15 +2823,24 @@
               class="popover knowledge-advanced-pop"
               id="knowledge-advanced-pop"
               role="dialog"
-              aria-label="更多筛选"
-              data-i18n-aria="更多筛选"
+              aria-label="筛选知识"
+              data-i18n-aria="筛选知识"
               hidden
             >
               <div class="knowledge-adv-grid">
                 <label class="field">
-                  <span data-i18n="交接类型">交接类型</span>
-                  <select id="knowledge-kind">
-                    <option value="" data-i18n="全部交接类型">全部交接类型</option>
+                  <span data-i18n="范围">范围</span>
+                  <select id="knowledge-scope" aria-label="范围" title="范围"></select>
+                </label>
+                <label class="field">
+                  <span data-i18n="类型">类型</span>
+                  <select id="knowledge-type" aria-label="类型" title="类型">
+                    <option value="" data-i18n="全部类型">全部类型</option>
+                    <option value="fact" data-i18n="事实">事实</option>
+                    <option value="conclusion" data-i18n="结论">结论</option>
+                    <option value="question" data-i18n="待验证">待验证</option>
+                    <option value="failure" data-i18n="失败">失败</option>
+                    <option value="suggestion" data-i18n="建议">建议</option>
                     <option value="claim" data-i18n="主张">主张</option>
                     <option value="decision" data-i18n="决定">决定</option>
                     <option value="evidence" data-i18n="证据">证据</option>
@@ -2839,8 +2850,8 @@
                   </select>
                 </label>
                 <label class="field">
-                  <span data-i18n="条目状态">条目状态</span>
-                  <select id="knowledge-status">
+                  <span data-i18n="状态">状态</span>
+                  <select id="knowledge-status" aria-label="状态" title="状态">
                     <option value="" data-i18n="全部状态">全部状态</option>
                     <option value="open" data-i18n="待处理">待处理</option>
                     <option value="claimed" data-i18n="已认领">已认领</option>
@@ -2851,32 +2862,49 @@
                     <option value="blocked" data-i18n="受阻">受阻</option>
                   </select>
                 </label>
-                <label class="field">
-                  <span data-i18n="冲突状态">冲突状态</span>
-                  <select id="knowledge-conflict">
-                    <option value="" data-i18n="全部冲突">全部冲突</option>
-                    <option value="none" data-i18n="无冲突">无冲突</option>
-                    <option value="open" data-i18n="未决冲突">未决冲突</option>
-                    <option value="resolved" data-i18n="冲突已裁决">冲突已裁决</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="阶段">阶段</span>
-                  <select id="knowledge-stage">
-                    <option value="" data-i18n="全部阶段">全部阶段</option>
-                    <option value="draft" data-i18n="草稿">草稿</option>
-                    <option value="confirmed" data-i18n="已确认阶段">已确认阶段</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="核验状态">核验状态</span>
-                  <select id="knowledge-verification">
-                    <option value="" data-i18n="全部状态">全部状态</option>
-                    <option value="pending" data-i18n="待验证">待验证</option>
-                    <option value="verified" data-i18n="已验证">已验证</option>
-                    <option value="disputed" data-i18n="有争议">有争议</option>
-                  </select>
-                </label>
+              </div>
+              <details class="knowledge-adv-more">
+                <summary data-i18n="更多筛选">更多筛选</summary>
+                <div class="knowledge-adv-grid knowledge-adv-grid-more">
+                  <label class="field">
+                    <span data-i18n="交接类型">交接类型</span>
+                    <select id="knowledge-kind">
+                      <option value="" data-i18n="全部交接类型">全部交接类型</option>
+                      <option value="claim" data-i18n="主张">主张</option>
+                      <option value="decision" data-i18n="决定">决定</option>
+                      <option value="evidence" data-i18n="证据">证据</option>
+                      <option value="todo" data-i18n="待办">待办</option>
+                      <option value="review_finding" data-i18n="复核问题">复核问题</option>
+                      <option value="open_question" data-i18n="未决问题">未决问题</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="冲突状态">冲突状态</span>
+                    <select id="knowledge-conflict">
+                      <option value="" data-i18n="全部冲突">全部冲突</option>
+                      <option value="none" data-i18n="无冲突">无冲突</option>
+                      <option value="open" data-i18n="未决冲突">未决冲突</option>
+                      <option value="resolved" data-i18n="冲突已裁决">冲突已裁决</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="阶段">阶段</span>
+                    <select id="knowledge-stage">
+                      <option value="" data-i18n="全部阶段">全部阶段</option>
+                      <option value="draft" data-i18n="草稿">草稿</option>
+                      <option value="confirmed" data-i18n="已确认阶段">已确认阶段</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="核验状态">核验状态</span>
+                    <select id="knowledge-verification">
+                      <option value="" data-i18n="全部状态">全部状态</option>
+                      <option value="pending" data-i18n="待验证">待验证</option>
+                      <option value="verified" data-i18n="已验证">已验证</option>
+                      <option value="disputed" data-i18n="有争议">有争议</option>
+                    </select>
+                  </label>
+                </div>
                 <div class="knowledge-adv-dates">
                   <label class="field">
                     <span data-i18n="起始时间">起始时间</span>
@@ -2887,7 +2915,7 @@
                     <input id="knowledge-to" type="date" />
                   </label>
                 </div>
-              </div>
+              </details>
               <div class="knowledge-adv-foot">
                 <button
                   class="btn btn-quiet btn-sm"
@@ -4668,6 +4696,12 @@
                   </span>
                 </label>
               </div>
+              <p
+                class="field-note"
+                data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。"
+              >
+                打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。
+              </p>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="运行隔离">运行隔离</span>

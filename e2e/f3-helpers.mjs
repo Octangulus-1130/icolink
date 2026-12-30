@@ -350,6 +350,7 @@ export function makeCore(dir, { settings = {} } = {}) {
             origin: input.origin,
             synthesize: input.synthesize === true,
             budget: input.budget,
+            permission: input.fullAccess === true ? { mode: 'full' } : { mode: 'workspace' },
           },
           options.runId ? { id: options.runId } : {},
         );
@@ -359,6 +360,8 @@ export function makeCore(dir, { settings = {} } = {}) {
           prompt: input.prompt || '',
           continuation: input.continuation || null,
           parentRunId: input.parentRunId || null,
+          fullAccess: input.fullAccess === true,
+          acknowledgeFullAccess: input.acknowledgeFullAccess === true,
         });
         store.updateRun(run.id, { state: 'RUNNING', startedAt: now });
         const completedSummary = String(input.continuation?.completed?.[0]?.summary || '').slice(0, 40);

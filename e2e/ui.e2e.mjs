@@ -3644,7 +3644,16 @@ test('UI 冒烟：输入区分层——执行选项独立成组、附件直连�
   assert.equal(await page.locator('#mode-list').count(), 0);
   assert.equal(await page.locator('#rounds-field').count(), 0, '轮数字段已删除');
   assert.equal(await page.locator('#synth-toggle').count(), 0, '结束后汇总开关已删除');
-  assert.equal(await page.locator('#full-access-toggle').count(), 0, '本次完全访问开关已删除');
+  assert.equal(
+    await page.locator('#full-access-toggle').isVisible(),
+    false,
+    '全局关闭时输入区不暴露完全访问',
+  );
+  assert.equal(
+    await page.locator('#full-access-toggle-wrap').isHidden(),
+    true,
+    '全局关闭时单次完全访问入口隐藏',
+  );
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -12195,25 +12204,40 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await clickRail(page, '#knowledge-btn');
   await page.waitForSelector('#knowledge-drawer:not([hidden])', { timeout: 5000 });
   await page.waitForSelector('#knowledge-list .knowledge-row', { timeout: 5000 });
-  // R5：常用两项（范围/类型）直接露出，其余高级筛选收进「筛选」popover。
+  // G2：默认只留搜索框 + 单个「筛选」入口；范围/类型/状态收进 popover，更多筛选折叠。
   assert.equal(await page.locator('#knowledge-search').isVisible(), true);
-  assert.equal(await page.locator('#knowledge-scope').isVisible(), true);
-  assert.equal(await page.locator('#knowledge-type').isVisible(), true);
-  assert.equal(await page.locator('#knowledge-advanced-pop').isVisible(), false, '高级筛选默认收起');
-  await page.click('#knowledge-advanced-toggle');
-  await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5000 });
-  for (const id of ['knowledge-stage', 'knowledge-verification', 'knowledge-from', 'knowledge-to']) {
-    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少知识筛选控件 #${id}`);
-  }
-  for (const id of ['knowledge-kind', 'knowledge-status', 'knowledge-conflict']) {
-    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少交接黑板筛选控件 #${id}`);
-  }
+  assert.equal(await page.locator('#knowledge-advanced-pop').isVisible(), false, '筛选 popover 默认收起');
+  assert.equal(await page.locator('#knowledge-scope').isVisible(), false, '范围默认收进筛选入口');
+  assert.equal(await page.locator('#knowledge-type').isVisible(), false, '类型默认收进筛选入口');
   assert.match(
     await page.locator('#knowledge-list .knowledge-conflict-badge').first().innerText(),
     /未决冲突/,
   );
   assert.match(await page.locator('#knowledge-conflicts').innerText(), /未决冲突/);
+  assert.equal(
+    await page.locator('#knowledge-list .knowledge-evidence').first().isVisible(),
+    false,
+    '原始 citation 默认折叠',
+  );
+  await page.click('#knowledge-list .knowledge-details summary');
   assert.match(await page.locator('#knowledge-list .knowledge-evidence').first().innerText(), /src\/a\.js/);
+  await page.click('#knowledge-advanced-toggle');
+  await page.waitForSelector('#knowledge-advanced-pop:not([hidden])', { timeout: 5000 });
+  for (const id of ['knowledge-scope', 'knowledge-type', 'knowledge-status']) {
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少常用筛选控件 #${id}`);
+  }
+  assert.equal(await page.locator('#knowledge-kind').isVisible(), false, '更多筛选默认折叠');
+  await page.click('.knowledge-adv-more summary');
+  for (const id of [
+    'knowledge-kind',
+    'knowledge-conflict',
+    'knowledge-stage',
+    'knowledge-verification',
+    'knowledge-from',
+    'knowledge-to',
+  ]) {
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少更多筛选控件 #${id}`);
+  }
   await page.selectOption('#knowledge-kind', 'claim');
   await page.waitForTimeout(150);
   assert.ok(knowledgeGets.some((url) => url.includes('kind=claim')));
@@ -12252,10 +12276,16 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.waitForTimeout(250);
   assert.equal(knowledgePosts.at(-1).action, 'confirm');
   assert.equal(knowledgePosts.at(-1).id, 'knowledge-001');
-  await page.locator('#knowledge-list .knowledge-actions button', { hasText: '解决冲突' }).first().click();
+  await page.locator('#knowledge-list .knowledge-more-btn').first().click();
+  await page
+    .locator('#knowledge-list .knowledge-more-menu:not([hidden]) .knowledge-menu-item', {
+      hasText: '解决冲突',
+    })
+    .click();
   await page.waitForTimeout(250);
   assert.equal(knowledgePosts.at(-1).action, 'resolve');
   await page.waitForSelector('#knowledge-list .knowledge-conflict-resolved', { timeout: 5000 });
+  await page.click('#knowledge-list .knowledge-details summary');
   await page.locator('#knowledge-list .knowledge-foot button', { hasText: '打开来源运行' }).first().click();
   await page.waitForFunction(() => document.getElementById('knowledge-drawer')?.hidden === true, null, {
     timeout: 5000,

@@ -300,7 +300,8 @@ test('F3 自动化总览：列表/状态/脱敏/启停暂停/立即运行/历史
   );
   assert.equal(ready.calls.fire.length, 1, '立即运行走手动触发');
   assert.equal(ready.calls.fire[0].manual, true);
-  await schedRow.locator('[data-action="history"]').click();
+  await schedRow.locator('.trg-more-btn').click();
+  await schedRow.locator('.trg-row-menu [data-action="history"]').click();
   await page.waitForSelector('#trg-history:not([hidden])', { timeout: 5_000 });
   await page.waitForSelector('#trg-history-list .trg-history-item', { timeout: 5_000 });
   const historyText = await page.locator('#trg-history').innerText();
@@ -372,7 +373,8 @@ test('F3 自动化总览：列表/状态/脱敏/启停暂停/立即运行/历史
 
   // 删除：内联确认（无模态），先取消再确认
   const delRow = page.locator(`#trg-list .trg-item[data-id="${file.trigger.id}"]`).locator('xpath=..');
-  await delRow.locator('[data-action="delete"]').click();
+  await delRow.locator('.trg-more-btn').click();
+  await delRow.locator('.trg-row-menu [data-action="delete"]').click();
   await page.waitForSelector(
     `#trg-list .trg-item[data-id="${file.trigger.id}"] ~ * .trg-inline-confirm, #trg-list .trg-inline-confirm`,
   );
@@ -380,7 +382,8 @@ test('F3 自动化总览：列表/状态/脱敏/启停暂停/立即运行/历史
   await page.click('#trg-list [data-action="delete-cancel"]');
   await page.waitForFunction(() => !document.querySelector('#trg-list .trg-inline-confirm'));
   assert.ok(ready.triggers.get(file.trigger.id), '取消不删除');
-  await delRow.locator('[data-action="delete"]').click();
+  await delRow.locator('.trg-more-btn').click();
+  await delRow.locator('.trg-row-menu [data-action="delete"]').click();
   await page.click('#trg-list [data-action="delete-confirm"]');
   await page.waitForFunction(
     (id) => !document.querySelector(`#trg-list .trg-item[data-id="${id}"]`),

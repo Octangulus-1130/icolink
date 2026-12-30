@@ -80,6 +80,7 @@ export function createTriggersView({
     badge: document.getElementById('nav-trigger-badge'),
     nav: document.getElementById('nav-triggers'),
     form: document.getElementById('trg-form'),
+    advanced: document.getElementById('trg-advanced'),
     name: document.getElementById('trg-name'),
     workflow: document.getElementById('trg-workflow'),
     type: document.getElementById('trg-type'),
@@ -251,13 +252,33 @@ export function createTriggersView({
   // 行内操作（紧凑图标）：立即运行、暂停/启用、测试（不启动）、删除。
   dom.list?.addEventListener('click', (event) => {
     const button = event.target instanceof Element ? event.target.closest('[data-action]') : null;
-    if (!button) return;
+    if (!button) {
+      if (event.target instanceof Element && !event.target.closest('.trg-row-actions, .trg-row-menu')) {
+        for (const menu of dom.list.querySelectorAll('.trg-row-menu')) {
+          if (!menu.hidden) {
+            menu.hidden = true;
+            menu.closest('li')?.querySelector('.trg-more-btn')?.setAttribute('aria-expanded', 'false');
+          }
+        }
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const id = button.dataset.id || '';
     const action = button.dataset.action || '';
     if (!id || !action) return;
     runRowAction(button, action, id).catch((error) => notify(errText(error), 'error'));
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && target.closest('.trg-row-actions, .trg-row-menu')) return;
+    for (const menu of dom.list.querySelectorAll('.trg-row-menu')) {
+      if (!menu.hidden) {
+        menu.hidden = true;
+        menu.closest('li')?.querySelector('.trg-more-btn')?.setAttribute('aria-expanded', 'false');
+      }
+    }
   });
   dom.historyList?.addEventListener('click', (event) => {
     const button = event.target instanceof Element ? event.target.closest('[data-action]') : null;
@@ -277,7 +298,37 @@ export function createTriggersView({
     }
   });
 
+  // eslint-disable-next-line complexity -- G2.2 行内动作分发：更多菜单/编辑/历史/删除/开关集中一处。
   async function runRowAction(button, action, id) {
+    if (action !== 'more') {
+      for (const menu of dom.list.querySelectorAll('.trg-row-menu')) {
+        if (!menu.hidden) {
+          menu.hidden = true;
+          menu.closest('li')?.querySelector('.trg-more-btn')?.setAttribute('aria-expanded', 'false');
+        }
+      }
+    }
+    if (action === 'more') {
+      const host = button.closest('li');
+      const menu = host?.querySelector('.trg-row-menu');
+      if (!menu) return;
+      const willOpen = menu.hidden;
+      for (const other of dom.list.querySelectorAll('.trg-row-menu')) {
+        if (other !== menu) {
+          other.hidden = true;
+          other.closest('li')?.querySelector('.trg-more-btn')?.setAttribute('aria-expanded', 'false');
+        }
+      }
+      menu.hidden = !willOpen;
+      button.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (willOpen) menu.querySelector('button:not([disabled])')?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === 'edit') {
+      const ok = await controller.select(id, { revealEditor: true });
+      if (ok) dom.name?.focus();
+      return;
+    }
     if (action === 'toggle') {
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
@@ -410,6 +461,14 @@ export function createTriggersView({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      const openMenu = [...(dom.list?.querySelectorAll('.trg-row-menu') || [])].find((menu) => !menu.hidden);
+      if (openMenu) {
+        openMenu.hidden = true;
+        const more = openMenu.closest('li')?.querySelector('.trg-more-btn');
+        more?.setAttribute('aria-expanded', 'false');
+        more?.focus({ preventScroll: true });
+        return;
+      }
       if (dom.history && !dom.history.hidden) {
         controller.closeHistory();
         return;

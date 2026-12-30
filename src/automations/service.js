@@ -64,12 +64,23 @@ function authPin(template, now = new Date().toISOString()) {
   };
 }
 
-function rejectFullAccess(body, existing = null) {
+function rejectFullAccess(core, body, existing = null) {
   if (
     body?.fullAccess === true ||
     body?.permissions?.fullAccess === true ||
     existing?.permissions?.fullAccess === true
   ) {
+    audit(
+      core,
+      'automation.rejected',
+      existing || {
+        id: '',
+        workflowId: typeof body?.workflowId === 'string' ? body.workflowId : '',
+        type: typeof body?.type === 'string' ? body.type : '',
+      },
+      { code: 'automation_full_access_forbidden' },
+      { outcome: 'failed' },
+    );
     throw new HttpError(409, '自动化不允许完全访问权限', 'automation_full_access_forbidden');
   }
 }
@@ -94,13 +105,13 @@ function checkType(type) {
   }
 }
 
-function audit(core, event, trigger, extra = {}) {
+function audit(core, event, trigger, extra = {}, { outcome = 'ok' } = {}) {
   try {
     core.audit?.append?.({
       type: 'automation',
       event,
       actor: { kind: 'user' },
-      outcome: 'ok',
+      outcome,
       detail: {
         automationId: trigger.id,
         workflowId: trigger.workflowId,
@@ -127,7 +138,7 @@ export function createAutomation(core, body = {}) {
   if (body.confirm !== true) {
     throw new HttpError(400, '创建自动化需要显式确认：请传 confirm:true。', 'confirm_required');
   }
-  rejectFullAccess(body);
+  rejectFullAccess(core, body);
   checkSandboxMode(body);
   const type = typeof body.type === 'string' && body.type ? body.type : body.trigger?.type || 'manual';
   checkType(type);
@@ -196,7 +207,7 @@ export function resumeAutomation(core, id, body = {}) {
   if (body?.confirm !== true) {
     throw new HttpError(400, '恢复/启用自动化需要显式确认：请传 confirm:true。', 'confirm_required');
   }
-  rejectFullAccess(body, existing);
+  rejectFullAccess(core, body, existing);
   checkSandboxMode(body);
   const template = core.workflows?.get?.(existing.workflowId);
   if (!template) {
@@ -243,7 +254,7 @@ export function patchAutomation(core, id, body = {}) {
   if (body.confirm !== true) {
     throw new HttpError(400, '修改或启用自动化需要显式确认：请传 confirm:true。', 'confirm_required');
   }
-  rejectFullAccess(body, existing);
+  rejectFullAccess(core, body, existing);
   checkSandboxMode(body);
   const nextType = body.type !== undefined ? body.type : body.trigger?.type || existing.type;
   checkType(nextType);

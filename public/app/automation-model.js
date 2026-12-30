@@ -457,8 +457,5 @@ export function buildDraftAutomationPayload(form, { baseRevision, draftTrigger =
 
 export function reauthorizationNotice(item) {
   if (!item?.needsReauthorization) return '';
-  return t('模板已产生新版本（v{current}），当前绑定 v{pinned}，需重新授权后才会按新版本运行。', {
-    pinned: Number(item.workflowVersion || item.status?.templateVersionPinned || 0),
-    current: Number(item.status?.templateVersionCurrent || 0),
-  });
+  return t('模板已产生新版本，当前仍按保存时的版本运行；重新授权后才会使用新版本。');
 }
