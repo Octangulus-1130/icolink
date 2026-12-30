@@ -772,10 +772,10 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.match(await page.locator('#trg-status').innerText(), /仅手动触发/);
   assert.deepEqual(
     await page.locator('#trg-status .trg-status-heading').allInnerTexts(),
-    ['定义状态', '调度状态', '执行历史'],
-    '状态区应把定义、调度与执行历史分开',
+    ['调度状态', '执行历史'],
+    '状态区保留调度与执行历史（定义信息与表单重复，已收进编辑器）',
   );
-  assert.equal(await page.locator('#trg-status .trg-status-block').count(), 3);
+  assert.equal(await page.locator('#trg-status .trg-status-block').count(), 2);
   assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /手动/);
   await page.click('#trg-test');
   await page.waitForSelector('#trg-test-panel:not([hidden])', { timeout: 5_000 });

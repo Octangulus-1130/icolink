@@ -974,3 +974,122 @@ dialog.sheet button:focus-visible {
     font-size: 11px;
   }
 }
+
+/* ── 7. 界面打磨：统一的冷灰焦点、低饱和钢蓝强调色与抽屉细节 ── */
+:root {
+  --accent: #3f6b8f;
+  --accent-hover: #365f81;
+  --accent-press: #2d506d;
+  --accent-weak: rgba(63, 107, 143, 0.1);
+  --accent-weak-2: rgba(63, 107, 143, 0.2);
+  --accent-text: #355f7f;
+  --on-accent: #ffffff;
+  --focus-ring: #567189;
+  --focus-soft: rgba(86, 113, 137, 0.22);
+  --check-accent: #587892;
+}
+:root[data-theme='dark'] {
+  --accent: #3f6f94;
+  --accent-hover: #497ba2;
+  --accent-press: #366382;
+  --accent-weak: rgba(125, 170, 205, 0.14);
+  --accent-weak-2: rgba(125, 170, 205, 0.24);
+  --accent-text: #94bbd9;
+  --on-accent: #ffffff;
+  --focus-ring: #86a0b5;
+  --focus-soft: rgba(134, 160, 181, 0.26);
+  --check-accent: #7c9ab3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --accent: #3f6f94;
+    --accent-hover: #497ba2;
+    --accent-press: #366382;
+    --accent-weak: rgba(125, 170, 205, 0.14);
+    --accent-weak-2: rgba(125, 170, 205, 0.24);
+    --accent-text: #94bbd9;
+    --on-accent: #ffffff;
+    --focus-ring: #86a0b5;
+    --focus-soft: rgba(134, 160, 181, 0.26);
+    --check-accent: #7c9ab3;
+  }
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-soft);
+}
+.knowledge-search-row:focus-within {
+  border-color: var(--focus-ring);
+  box-shadow: none;
+}
+.knowledge-search-row input:focus-visible {
+  border: 0;
+  box-shadow: none;
+}
+.full-access-toggle:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--check-accent);
+}
+
+/* 自动化：正常启用不额外染绿；操作区层级更清楚；编辑器不重复堆定义状态 */
+#automation-drawer .trg-item-status[data-tone='on'] {
+  color: var(--content-3);
+  font-weight: 400;
+}
+#automation-drawer .trg-item-state[data-state='COMPLETED'] {
+  color: var(--content-3);
+}
+#automation-drawer .trg-form-actions {
+  gap: 4px 8px;
+}
+#automation-drawer .trg-form-buttons {
+  gap: 2px 4px;
+}
+#automation-drawer .trg-form-actions .trg-enabled {
+  margin-right: 2px;
+  color: var(--content-3);
+}
+#automation-drawer .automation-editor > #trg-form-title {
+  font: 600 14px/1.35 var(--font-ui);
+  color: var(--content);
+}
+#automation-drawer .trg-advanced summary {
+  padding: 2px 0;
+  color: var(--content-2);
+}
+#automation-drawer .trg-status {
+  margin-top: 4px;
+}
+
+/* 知识库：通知条收敛为轻提示，卡片留白更舒展 */
+.knowledge-conflicts {
+  padding: 3px 0 3px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--warn) 60%, var(--separator));
+  background: transparent;
+  color: var(--content-3);
+}
+#knowledge-drawer .knowledge-row {
+  gap: 7px;
+  padding: 12px 14px;
+  background: var(--surface);
+}
+#knowledge-drawer .knowledge-content {
+  line-height: 1.55;
+}
+#knowledge-drawer .knowledge-actions {
+  margin-top: 2px;
+}
+#knowledge-drawer .knowledge-details > summary {
+  color: var(--content-3);
+}

@@ -19,7 +19,7 @@ export const TRIGGER_TYPE_LABEL = {
 
 export const TRIGGER_TYPE_HINT = {
   manual: '只在你点击「立即运行」时触发',
-  schedule: '按固定间隔触发（60–604800 秒）',
+  schedule: '按固定间隔自动运行',
   file: '监听工作区内的文件变化',
   webhook: '由本机调用事件入口触发（口令只写不回显）',
   runComplete: '上游运行结束后触发',

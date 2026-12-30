@@ -1254,6 +1254,9 @@ const EN = {
   '定时、文件变化或外部事件，自动跑一条模板。':
     'Run a template on a schedule, on file changes, or from an external event.',
   停止最近一次: 'Stop last run',
+  停止最近运行: 'Stop latest run',
+  取消修改: 'Cancel changes',
+  检查设置: 'Check settings',
   名称: 'Name',
   何时运行: 'When to run',
   定时: 'Schedule',
@@ -4154,7 +4157,7 @@ const EN = {
   冲突未决: 'Conflict open',
   冲突已解决: 'Conflict resolved',
   '只在你点击「立即运行」时触发': 'Runs only when you click Run now',
-  '按固定间隔触发（60–604800 秒）': 'Runs at a fixed interval (60–604800 seconds)',
+  按固定间隔自动运行: 'Runs automatically at a fixed interval',
   监听工作区内的文件变化: 'Watches files in the workspace',
   '由本机调用事件入口触发（口令只写不回显）':
     'Started by the local event endpoint (secret is write-only and never shown)',
@@ -4355,7 +4358,7 @@ const EN = {
     'The template has a newer version; this automation keeps using the saved version until you reauthorize it.',
   在这些结果后运行: 'Run when these outcomes occur',
   高级设置: 'Advanced settings',
-  '沙箱、执行参数、限制与模板版本': 'Sandbox, arguments, limits and template version',
+  '运行环境、参数、通知与版本': 'Runtime, arguments, notifications and version',
   '沙箱只能继承全局或更严格；自动化固定禁止完全访问。':
     'Sandbox can only inherit the global setting or be stricter; automations never allow full access.',
   '每行一个「名称=值」，例如 target=登录模块。':

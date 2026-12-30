@@ -281,7 +281,7 @@ function renderList(ctx) {
     };
     addMenuItem('edit', '编辑', false, '编辑自动化：{name}');
     addMenuItem('history', '运行历史', false, '查看运行历史：{name}');
-    if (trigger.lastRunId) addMenuItem('cancel-last', '停止最近一次', false, '停止最近一次运行：{name}');
+    if (trigger.lastRunId) addMenuItem('cancel-last', '停止最近运行', false, '停止最近一次运行：{name}');
     addMenuItem('delete', '删除', true, '删除：{name}');
     li.append(actions, menu);
 
@@ -344,7 +344,7 @@ function renderWorkflowOptions(ctx) {
     for (const item of state.workflows) {
       const option = document.createElement('option');
       option.value = item.id;
-      option.textContent = `${item.name} · v${item.version}`;
+      option.textContent = item.name;
       dom.workflow.append(option);
     }
   }
@@ -790,31 +790,6 @@ function statusBlock(title, kind) {
   return { section, dl };
 }
 
-function renderDefinitionBlock(trigger, health) {
-  const { section, dl } = statusBlock('定义状态', 'definition');
-  const row = automationRowModel(trigger) || {};
-  statusRow(dl, t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
-  statusRow(dl, t('何时运行'), row.typeLabel || trigger.type || '');
-  statusRow(
-    dl,
-    t('模板'),
-    trigger.workflowName || trigger.status?.graphSummary?.workflowName || t('当前模板'),
-  );
-  if (row.versionText) {
-    statusRow(
-      dl,
-      t('模板版本'),
-      row.needsReauthorization ? t('模板已更新，需重新授权') : t('已固定为保存时版本'),
-    );
-  }
-  if (row.needsReauthorization) statusRow(dl, t('授权'), reauthorizationNotice({ ...trigger, ...row }));
-  statusRow(dl, t('沙箱策略'), t(SANDBOX_LABEL[trigger.permissions?.sandboxMode || 'inherit'] || '继承全局'));
-  statusRow(dl, t('完全访问'), t('禁止'));
-  statusRow(dl, t('配置'), health.state === 'blocked' ? t('有问题，需要先修复') : t('有效'));
-  section.append(dl);
-  return section;
-}
-
 function nextRunText(health) {
   if (!health.next) return '';
   if (health.next.overdue) return t('已过预计时间，等待调度');
@@ -937,7 +912,7 @@ function renderHistory(ctx) {
     cancel.className = 'btn btn-quiet btn-sm';
     cancel.dataset.action = 'cancel-last';
     cancel.dataset.id = state.historyId || '';
-    cancel.textContent = t('停止最近一次');
+    cancel.textContent = t('停止最近运行');
     cancel.disabled = state.cancelPending === true;
     actions.append(open, cancel);
     li.append(info, actions);
@@ -952,11 +927,7 @@ function renderStatus(ctx) {
   if (!state.current) return;
   const trigger = state.current;
   const health = triggerHealth(trigger, { now: Date.now() });
-  dom.status.append(
-    renderDefinitionBlock(trigger, health),
-    renderScheduleBlock(trigger, health),
-    renderHistoryBlock(trigger),
-  );
+  dom.status.append(renderScheduleBlock(trigger, health), renderHistoryBlock(trigger));
   if (trigger.type === 'webhook') dom.status.append(renderWebhook(ctx, trigger));
   if (trigger.type === 'file') dom.status.append(renderFiles(trigger));
 }
