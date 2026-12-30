@@ -1093,3 +1093,180 @@ input[type='radio'] {
 #knowledge-drawer .knowledge-details > summary {
   color: var(--content-3);
 }
+
+/* ── G3.2 首次使用规划引导卡（非模态、空会话主区内） ───────── */
+#empty-state .planner-onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(640px, 100%);
+  margin: 0 auto;
+  padding: 14px 16px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--content);
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+#planner-onboarding .po-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#planner-onboarding .po-title {
+  margin: 0;
+  color: var(--content);
+  font: 600 15px/1.35 var(--font-ui);
+}
+#planner-onboarding .po-sub {
+  margin: 0;
+  max-width: none;
+  color: var(--content-3);
+  font: 400 12px/1.55 var(--font-ui);
+  text-align: left;
+}
+#planner-onboarding .po-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#planner-onboarding .po-choice.is-active {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--content);
+}
+#planner-onboarding .po-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+#planner-onboarding .po-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+#planner-onboarding .po-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+#planner-onboarding .po-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+#planner-onboarding .po-field > span {
+  color: var(--content-3);
+  font: 500 12px/1.2 var(--font-ui);
+}
+#planner-onboarding .po-field input,
+#planner-onboarding .po-field select {
+  width: 100%;
+  min-width: 0;
+}
+#planner-onboarding .po-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+#planner-onboarding .po-note {
+  margin: 0;
+  min-height: 16px;
+  color: var(--content-3);
+  font: 400 12px/1.4 var(--font-ui);
+  text-align: left;
+}
+#planner-onboarding .po-note.is-error {
+  color: var(--err);
+}
+#planner-onboarding .po-note.is-ok {
+  color: var(--ok);
+}
+.settings-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+}
+.plan-warning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+/* G3 详细计划步骤：标题/执行者/编辑一行，描述另起整行缩进，窄屏自然换行 */
+.plan-node-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.plan-node-main > .plan-node-kind {
+  order: 1;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.plan-node-main > .plan-node-title {
+  order: 2;
+  flex: 1 1 160px;
+}
+.plan-node-main > .plan-node-execs {
+  order: 3;
+  margin-left: auto;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.plan-node-main > .plan-node-edit {
+  order: 4;
+}
+.plan-node-main > .plan-node-desc {
+  order: 5;
+  flex: 1 1 100%;
+  max-width: none;
+  padding-left: 24px;
+}
+.plan-node-main > .plan-node-meta {
+  order: 6;
+  flex: 1 1 100%;
+  padding-left: 24px;
+}
+
+.plan-node-main .plan-node-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--content-3);
+  font: 400 12px/1.4 var(--font-ui);
+  word-break: break-word;
+}
+/* 空会话首次引导卡：让 stage 行按内容撑开，避免卡片被 0 高度行遮住。 */
+body[data-view='sessions']:not(.legacy-workbench) .window.is-empty-session:has(#planner-onboarding) .main {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+body[data-view='sessions']:not(.legacy-workbench)
+  .window.is-empty-session:has(#planner-onboarding)
+  .main
+  > .stage {
+  padding: 10px 12px 0;
+  overflow: visible;
+}
+.window.is-empty-session #empty-state:has(#planner-onboarding) {
+  padding: 4px 12px 8px;
+  justify-content: flex-start;
+}
+@media (max-width: 560px) {
+  #empty-state .planner-onboarding-card {
+    padding: 12px;
+  }
+  #planner-onboarding .po-grid {
+    grid-template-columns: 1fr;
+  }
+}

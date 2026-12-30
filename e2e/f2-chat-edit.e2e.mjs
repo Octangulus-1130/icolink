@@ -57,7 +57,7 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
   if (!opened) return;
   const { page, errors } = opened;
   await pickHarnesses(page, ['workbuddy', 'dsh']);
-  await sendPrompt(page, '帮我写一份设计方案');
+  await sendPrompt(page, '写一个简短总结');
   const draftId = await page.locator('#plan-card').getAttribute('data-draft-id');
   const nodeId = await page.locator('#plan-card .plan-node').first().getAttribute('data-node-id');
   assert.match(draftId, /^drf_/);

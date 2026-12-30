@@ -365,6 +365,12 @@ function renderNodeRow(node, draft, models, opts) {
   titleBtn.dataset.nodeId = node.id || '';
   titleBtn.setAttribute('aria-pressed', String(Boolean(node.id && node.id === selectedNodeId)));
   main.append(titleBtn);
+  if (node.kind !== 'ask_user' && String(node.description || '').trim()) {
+    const desc = String(node.description).replace(/\s+/g, ' ').trim();
+    const descEl = el('span', 'plan-node-desc', desc.length > 160 ? `${desc.slice(0, 158)}…` : desc);
+    descEl.title = desc;
+    main.append(descEl);
+  }
 
   const targets = executorTargets(node);
   const execWrap = el('span', 'plan-node-execs');
@@ -825,6 +831,18 @@ export function renderPlanCard({
       warningBox.setAttribute('role', 'status');
       for (const warn of planWarningsRaw) {
         warningBox.append(el('p', 'plan-warning-inline', `⚠ ${t(String(warn?.text || warn?.code || ''))}`));
+        if (warn?.code === 'planner_fallback') {
+          const actions = el('div', 'plan-warning-actions');
+          const retry = el('button', 'btn btn-quiet btn-sm', t('重试规划'));
+          retry.type = 'button';
+          retry.dataset.action = 'retry-plan';
+          retry.disabled = busy;
+          const configure = el('button', 'btn btn-quiet btn-sm', t('去设置规划模型'));
+          configure.type = 'button';
+          configure.dataset.action = 'open-planner-settings';
+          actions.append(retry, configure);
+          warningBox.append(actions);
+        }
       }
       frag.append(warningBox);
     }
@@ -855,6 +873,18 @@ export function renderPlanCard({
         body.append(reasonBox);
       }
       const meta = el('div', 'plan-meta');
+      const plannerSource = draft.planner?.source;
+      if (draft.planner?.model || draft.planner?.provider || draft.planner?.harnessId) {
+        const providerLabel =
+          { deepseek: 'DeepSeek', openai: 'OpenAI', custom: '自定义 API' }[draft.planner.provider] ||
+          t('自有 API');
+        const modelLabel =
+          plannerSource === 'api'
+            ? `${providerLabel}${draft.planner.model ? ` · ${draft.planner.model}` : ''}`
+            : harnessNames[draft.planner.harnessId] || draft.planner.harnessId;
+        if (modelLabel)
+          meta.append(el('span', 'plan-meta-item', t('规划模型：{name}', { name: modelLabel })));
+      }
       if (!single && (est.minAgentCalls !== undefined || est.maxAgentCalls !== undefined)) {
         meta.append(
           el(
@@ -887,7 +917,7 @@ export function renderPlanCard({
         );
       }
       if (draft.planner?.fallback) {
-        meta.append(el('span', 'plan-meta-item plan-warn', t('已使用简化规划')));
+        meta.append(el('span', 'plan-meta-item plan-warn', t('通用多步流程')));
       }
       if (meta.childElementCount) body.append(meta);
 

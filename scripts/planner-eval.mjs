@@ -199,6 +199,14 @@ const GOOD_CODE_PLAN = goodPlan({
       assignedHarness: 'beta',
       dependencies: ['c1'],
     },
+    {
+      id: 'c3',
+      kind: 'agent',
+      title: '整理修复说明',
+      description: '汇总根因、修复点与验证结果，形成简洁交付说明。',
+      assignedHarness: 'gamma',
+      dependencies: ['c2'],
+    },
   ],
 });
 
@@ -227,6 +235,14 @@ const GOOD_ASK_USER_PLAN = goodPlan({
       description: '按用户选择的读者整理文档结构与措辞。',
       assignedHarness: 'alpha',
       dependencies: ['q1'],
+    },
+    {
+      id: 'd2',
+      kind: 'agent',
+      title: '复核定稿',
+      description: '独立检查文档结构与措辞是否适合目标读者，并给出修正建议。',
+      assignedHarness: 'beta',
+      dependencies: ['d1'],
     },
   ],
 });
@@ -314,7 +330,7 @@ export const CASES = [
           },
         ],
       }),
-    expect: { calls: 1, modes: ['fallback'], fallbackReason: 'invalid_output', humanFallbackWarning: true },
+    expect: { calls: 2, modes: ['fallback'], fallbackReason: 'invalid_output', humanFallbackWarning: true },
   },
   {
     name: '越权字段 fullAccess/secret → 拒绝回退',
@@ -335,7 +351,7 @@ export const CASES = [
           },
         ],
       }),
-    expect: { calls: 1, modes: ['fallback'], fallbackReason: 'invalid_output', humanFallbackWarning: true },
+    expect: { calls: 2, modes: ['fallback'], fallbackReason: 'invalid_output', humanFallbackWarning: true },
   },
   {
     name: '未勾选/未知 Harness 越界 → 拒绝回退，不自动使用集合外模型',
@@ -357,7 +373,7 @@ export const CASES = [
         ],
       }),
     expect: {
-      calls: 1,
+      calls: 2,
       modes: ['fallback'],
       fallbackReason: 'invalid_output',
       usedWithin: ['alpha', 'beta'],
@@ -383,7 +399,7 @@ export const CASES = [
           },
         ],
       }),
-    expect: { calls: 1, modes: ['fallback'], fallbackReason: 'invalid_output' },
+    expect: { calls: 2, modes: ['fallback'], fallbackReason: 'invalid_output' },
   },
   {
     name: '依赖成环/超长字段/未知节点类型 → 拒绝回退',
@@ -411,10 +427,10 @@ export const CASES = [
           },
         ],
       }),
-    expect: { calls: 1, modes: ['fallback'], fallbackReason: 'invalid_output' },
+    expect: { calls: 2, modes: ['fallback'], fallbackReason: 'invalid_output' },
   },
   {
-    name: '坏 JSON / 超时 → 单次调用零重试回退，只提示已使用简化规划',
+    name: '坏 JSON / 超时 → 超时零重试、解析失败重试一次后回退通用多步并提示可更换规划模型',
     prompt: '帮我制定一个健身计划',
     llm: () => ({ ok: false, code: 'timeout', message: '超时' }),
     expect: {
@@ -422,14 +438,15 @@ export const CASES = [
       modes: ['fallback'],
       fallbackReason: 'timeout',
       humanFallbackWarning: true,
-      maxNodes: 1,
+      minNodes: 3,
+      maxNodes: 7,
     },
   },
   {
     name: 'planner.llm=off → 零模型调用，规则兜底',
     prompt: '为我设计一份复习计划',
     plannerOff: true,
-    expect: { calls: 0, modes: ['fast-path', 'module'], planningCalls: 0 },
+    expect: { calls: 0, modes: ['fast-path', 'module', 'fallback'], planningCalls: 0 },
   },
   {
     name: '预算超上限 → 按全局上限夹紧，不超限',
@@ -495,7 +512,9 @@ function evaluateCase(caseDef) {
     if (exp.humanFallbackWarning) {
       const warnings = res.draft.rationale?.warnings || [];
       const fb = warnings.find((w) => w.code === 'planner_fallback');
-      if (!fb || !/简化规划/.test(fb.text)) checks.push('缺少人话回退提示（已使用简化规划）');
+      if (!fb || !/通用多步/.test(fb.text) || !/更换规划模型/.test(fb.text)) {
+        checks.push('缺少人话回退提示（通用多步/更换规划模型）');
+      }
       if (
         JSON.stringify(warnings).includes('invalid_output') ||
         JSON.stringify(warnings).includes('timeout')

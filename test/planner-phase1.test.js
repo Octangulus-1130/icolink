@@ -231,17 +231,35 @@ test('Planner 模组实例化：首批 6 个 + mod_relay 均过校验并可编�
 test('Planner LLM：仅一次调用、成功生成计划、审计且不创建 run', async (t) => {
   let calls = 0;
   const llmOutput = JSON.stringify({
-    title: '对比方案',
-    blocks: [
+    title: '架构对比与重构方案',
+    summary: '先对比两版架构，再给出实施方案并独立复核',
+    rationale: { summary: '并行对比两版实现后汇总，再独立复核', reasons: ['需求要求对比与复核'] },
+    nodes: [
       {
-        id: 'b1',
-        moduleId: 'mod_parallel_compare',
-        params: { participants: [{ harnessId: 'alpha' }, { harnessId: 'beta' }], instruction: '对比两版' },
+        id: 'n1',
+        kind: 'agent',
+        title: '对比两版架构',
+        description: '分别梳理两版架构的优缺点、改动范围与风险。',
+        assignedHarness: 'alpha',
         dependencies: [],
       },
+      {
+        id: 'n2',
+        kind: 'agent',
+        title: '起草重构实施方案',
+        description: '根据对比结论给出分阶段重构步骤与验收标准。',
+        assignedHarness: 'beta',
+        dependencies: ['n1'],
+      },
+      {
+        id: 'n3',
+        kind: 'agent',
+        title: '独立复核方案',
+        description: '独立检查方案是否覆盖风险与验收点，指出遗漏。',
+        assignedHarness: 'gamma',
+        dependencies: ['n2'],
+      },
     ],
-    rationale: { summary: '并行对比两版实现后汇总', reasons: ['需求要求对比'] },
-    estimates: { agentCalls: 3, planningCalls: 0 },
   });
   const core = fakeCore(t, {
     llmCall: async () => {
@@ -269,7 +287,8 @@ test('Planner LLM：仅一次调用、成功生成计划、审计且不创建 ru
   assert.equal(result.plan.llm.usage.tokensSource, 'measured');
   assert.equal(result.draft.planner.mode, 'llm');
   assert.equal(result.draft.planner.fallback, null);
-  assert.ok(result.draft.graph.tasks.some((n) => n.kind === 'parallel'));
+  assert.equal(result.draft.graph.tasks.length, 3, '复杂任务生成 3 步具体计划');
+  assert.ok(result.draft.graph.tasks.every((n) => n.title && !n.title.includes('先调研对比两版架构')));
   const audit = core.audits.find((a) => a.event === 'planner.planned');
   assert.ok(audit);
   assert.equal(audit.type, 'planner');
@@ -279,13 +298,19 @@ test('Planner LLM：仅一次调用、成功生成计划、审计且不创建 ru
   assert.equal(core.store.list().length, 0, '规划不创建 run');
 });
 
-test('Planner LLM 失败/非法/超时/关闭：零重试回退单节点草稿并说明原因', async (t) => {
+test('Planner LLM 失败/非法/超时/关闭：失败重试一次后回退通用多步草稿并说明原因', async (t) => {
   const prompt =
     '先调研对比两版架构并规划完整实现，再独立复核、讨论两轮找共识，让 alpha beta gamma 一起，完整实现重构';
   const scenarios = [
-    { name: 'invalid', call: async () => ({ ok: true, text: 'not json' }), expect: 'invalid_output' },
+    {
+      name: 'invalid',
+      expectCalls: 2,
+      call: async () => ({ ok: true, text: 'not json' }),
+      expect: 'invalid_output',
+    },
     {
       name: 'illegal-block',
+      expectCalls: 2,
       call: async () => ({
         ok: true,
         text: JSON.stringify({ blocks: [{ moduleId: 'mod_missing', params: {} }] }),
@@ -294,6 +319,7 @@ test('Planner LLM 失败/非法/超时/关闭：零重试回退单节点草稿�
     },
     {
       name: 'throw',
+      expectCalls: 2,
       call: async () => {
         throw new Error('boom');
       },
@@ -301,6 +327,7 @@ test('Planner LLM 失败/非法/超时/关闭：零重试回退单节点草稿�
     },
     {
       name: 'timeout',
+      expectCalls: 1,
       call: async () => ({ ok: false, code: 'timeout', message: '超时' }),
       expect: 'timeout',
     },
@@ -314,16 +341,26 @@ test('Planner LLM 失败/非法/超时/关闭：零重试回退单节点草稿�
       },
     });
     const res = await planDraft(core, baseRequest({ prompt, harnessIds: [] }));
-    assert.equal(calls, 1, `${item.name} 只调用一次（零重试）`);
+    assert.equal(
+      calls,
+      item.expectCalls,
+      `${item.name} ${item.expectCalls === 1 ? '超时不自动重试（避免超过请求超时）' : '失败重试一次后回退（连续失败）'}`,
+    );
     assert.equal(res.ok, true);
     assert.equal(res.plan.mode, 'fallback', `${item.name}: ${JSON.stringify(res.plan)}`);
     assert.equal(res.plan.fallback.from, 'llm');
     assert.equal(res.plan.fallback.reason, item.expect);
     assert.equal(res.draft.planner.mode, 'fast-path');
     assert.equal(res.draft.planner.fallback.reason, item.expect);
-    assert.equal(res.draft.graph.tasks.length, 1);
+    assert.ok(res.draft.graph.tasks.length >= 3 && res.draft.graph.tasks.length <= 7, '复杂回退为通用多步');
     assert.equal(res.draft.graph.tasks[0].kind, 'agent');
+    assert.notEqual(
+      `${res.draft.graph.tasks[0].title} ${res.draft.graph.tasks[0].description}`,
+      prompt,
+      '回退不把原话当唯一节点',
+    );
     assert.ok(res.draft.rationale.warnings.some((w) => w.code === 'planner_fallback'));
+    assert.ok(res.draft.rationale.warnings.some((w) => /通用多步/.test(w.text)));
   }
   // enabled:'off' 完全不调用
   let offCalls = 0;

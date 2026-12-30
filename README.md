@@ -179,6 +179,24 @@ Phase F3 在 F1/F2 基础上补齐前端收尾能力；只改前端与最小样�
 - **测试与截图**：新增 `test/g2-features.test.js`（完全访问接口拒绝与拒绝审计/草稿意图/确认门/不继承/fork/undo/人工接管重试不继承/取消与直传拒绝、复核者显示名、自动化人话与显示名）、`e2e/g2-ux.e2e.mjs`（已纳入 `npm run test:e2e`：知识库清爽视图/依据折叠/六动作/筛选/390 窄屏 110 字正文展开、自动化行内更多/高级折叠/设为自动化/口令不回显、完全访问关闭隐藏→勾选风险→计划卡提示→确认运行记录→复位→取消→拒绝→追问不继承）与 `e2e/g2-visual.mjs`（`e2e/shots/*-g2-*.png` 88 张，light/dark × 1440/1280/960/390；审计无溢出/模态/触发器/指纹/内部 id，并逐张人工核对关键截图）。
 - **边界与未做（诚实说明）**：G2 已完成，但未消耗真实 Harness 额度、未发版（版本仍 2.5.0），真实 Harness/LLM 体验与完全访问/自动化真机验收仍需主人确认；GitHub 触发器保持禁用；auto 派活/工作区隔离/运行期原生 loop/`nodes steer` 注入不在本轮范围；旧安装副本 `%LOCALAPPDATA%\Programs\icolink` 未改动（成品重建到 `D:/Apps/icolink`）。
 
+## G3 工作目录同步修复、规划模型/自有 API、简单直跑与复杂详细计划（2026-12-30，未发版，版本号仍为 2.5.0）
+
+- **G3.1 工作目录同步保存与显示修复**：
+  - 根因：保存弹窗只 PATCH `workspaceRoots`，当前目录仍由前端按旧字面规则推断；「当前目录是已保存根的子目录（如 `.../icolink/test1`）」虽然 `isNew=false`，但服务端从未校验该目录是否存在/仍允许，响应也没有权威 `cwd`；同时输入区 cwd pill 在 flex/百分比 `max-width` 下被压缩到约一个字宽，`test1` 只显示成 “t”，让人以为切换没生效。
+  - 修复：`PATCH /api/settings` 支持可选 `cwd`，服务端用 `authorizeCwd` 对目标目录做真实路径校验（存在、是目录、在允许 roots 内），返回规范化 `cwd`；不存在/过宽（如 `C:\`）直接拒绝并保持原 cwd；前端以服务端返回的 `cwd` 为准，立即同步 `state.cwd`、`localStorage('icolink.cwd')`、composer pill、侧栏、Workbench 与预算预检，刷新后仍保持，下一轮发送使用该 cwd；移除根目录后若当前 cwd 落在被移除范围内则回退到剩余根；错误在弹窗内联人话提示、不关闭弹窗、不悄悄换目录。cwd pill CSS 改为可读的多字宽度（`min(360px, 60vw)` 上限省略、完整路径放 `title`/aria），390 窄屏仍可读。
+- **G3.2 规划模型真实可用 + 规划模型可选 + 首次引导接入自有 API**：
+  - 根因：默认规划模型取 `ranked[0]`（本机可能排到较慢的 Codex CLI），默认超时仅 45s 且只调用一次，超时/只读沙箱/JSON 校验失败后静默回退 `singleTaskFallback` 把用户原话当唯一节点；设置里也没有可见的规划模型/API 入口。
+  - 规划模型：默认按快速可靠优先选本机模型（`dsh` → `workbuddy` → `opencode` → `claude` → `qwen` → …，不再默认选 Codex）；默认超时放宽到 75s（可配 1–120s）；`settings.planner.llm.source/harnessId/timeoutMs` 在设置「规划模型」区可见可选；解析兼容 ```json 代码块与前后说明；失败原因写审计（不含正文/密钥），计划卡人话提示「规划模型暂时不可用或响应超时，已先用通用多步流程；可在设置里更换规划模型或重试。」并提供「重试规划」「去设置规划模型」轻入口。
+  - 自有 OpenAI 兼容 API（`src/planner/api.js`）：支持 DeepSeek / OpenAI / 自定义 Base URL + 模型名 + API Key；Key 只写不回显，独立存放在既有受保护 secrets（`ICOLINK_PLANNER_API_KEY`），不进入 `/api/state`、设置响应、日志、事件、审计、错误文本或 URL；Base URL 仅允许 http/https、拒绝 userinfo/query/hash，重定向一律拒绝（不把 key 发到其他主机），带超时与 256KB 响应体上限；每次调用审计 `planner.api_call`（provider/model/status/耗时/token，不含 key/正文）；`POST /api/planner/test` 做连接测试并审计。
+  - 首次引导：首次启动（`onboarding.plannerDone=false` 且尚无 planner 配置）在空会话主区显示非模态欢迎设置卡（不是弹窗、不挡操作、可跳过）：「接入 DeepSeek / 接入 OpenAI / 自定义 API / 先用本机模型 / 暂时跳过」；API 需「测试并保存」成功后才落盘，失败内联人话错误并保留输入；选完/跳过后写 `onboarding.plannerDone=true` 不再重复出现；设置里随时可改规划模型、超时、API 配置并「测试连接」。
+- **G3.3 LLM 判定复杂度 + 简单任务直接运行**：
+  - 复杂度：安全护栏（涉及软件/代码/文件/系统/优化/改进/设计/计划/调研/重构/修复/安装/删除等默认 complex）+ 规划模型轻量分类（只输出 JSON `{level,reason}`，短超时，严格校验）；模型不可用/坏输出/超时保守回退 complex（仅明显 trivial 的算术/翻译/解释/写一句短文案才 simple）；带 fullAccess/材料/附件一律 complex。
+  - 简单直跑：设置新增 `simpleAutoRun`（配置默认开启，设置可关）；仅当主界面显式请求（`autoSimple:true`）且设置开启且分类 simple 且非 fullAccess、无材料/附件时，服务端创建最小草稿后经同一 `runDraft` 确认门（内部 confirm）自动启动运行；审计 `draft.auto_run`（原因/分类来源/是否启动/runId，不含正文）与 `run.started detail.autoRun`，同一草稿用幂等键避免重复启动；仍可停止；自动启动失败内联人话错误并保留计划卡「确认并运行」重试。复杂任务、`simpleAutoRun=false`、旧 API 未带偏好、fullAccess、材料、分类坏输出都继续走计划卡确认门，确认门/权限/沙箱语义未放宽。
+- **G3.4 复杂任务必须产出细致计划与工作流**：
+  - LLM 提示要求复杂/开放需求拆出 3–7 个具体可执行步骤（动作短语标题 + 具体交付/验收描述 + 依赖），禁止把用户原话当节点标题或唯一节点；校验对复杂任务要求 3–7 步、拒绝原话单节点/步数不足，不合格回退通用多步流程（梳理现状与目标 → 设计可执行方案 → 按方案实施改动 → 独立复核与验证 → 整理交付与说明，带依赖边），标题概括（如「软件优化方案设计」）而不照抄原话；计划卡展示每步标题/描述/执行者与依赖，理由折叠处显示规划模型人话名与思路，右栏流程图保留垂直有向边。
+- **测试与截图**：新增 `test/g3-features.test.js`（cwd 服务端校验、规划 API 安全客户端/设置 key 只写/连接测试/超时/坏 JSON/重定向/超限/脱敏审计、LLM 分类与自动运行/复杂确认/边界、复杂详细计划/原话单节点回退/依赖图/默认模型避开 Codex）、`e2e/g3-ux.e2e.mjs`（已纳入 `npm run test:e2e`：cwd test1 pill/刷新/下一轮 cwd/新目录/无效拒绝/移除回退、首次引导跳过/本机/API 错误与测试保存/key 不回显/设置重测、简单直跑无计划卡/复杂确认/设置开关、详细 5 步计划/回退提示/重试/去设置）与 `e2e/g3-visual.mjs`（`e2e/shots/*-g3-*.png` 88 张，light/dark × 1440/1280/960/390，逐张人工核对关键截图）。
+- **偏差与边界（诚实说明）**：未消耗真实 Harness/API 额度（全部本地 mock HTTP / 受控假 orchestrator；真实 API/CLI 需主人用自己 key 真机验收）；规划 LLM 解析/调用失败会重试一次，超时不自动重试（避免超过前端请求超时），连续失败后回退通用多步并给「重试规划」按钮；未改版本号/未发版（仍 2.5.0）；未启用 GitHub 触发/auto 派活/工作区隔离/运行期原生 loop/steer 注入；旧安装副本 `%LOCALAPPDATA%\Programs\icolink` 未动（成品重建到 `D:/Apps/icolink`）。
+
 ## 真机验收后修复（2026-12-29，未发版，版本号仍为 2.5.0）
 
 针对 2026-12-29 真实 Harness 真机验收报告中的非阻塞项做的最小修复；不改已冻结 API 契约语义、不自动放行复核、不宣称已发版：

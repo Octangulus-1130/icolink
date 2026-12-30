@@ -518,7 +518,7 @@ export function createPlanCardController(ctx) {
       const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/replan`, {
         method: 'POST',
         body: { baseRevision: p.draft.revision, mode: 'apply' },
-        timeout: 120_000,
+        timeout: 300_000,
       });
       if (plan() !== p) return;
       applyDraftResponse(p, data);
@@ -1056,6 +1056,15 @@ export function createPlanCardController(ctx) {
       return undefined;
     }
     if (action === 'confirm-replan') return replanApply();
+    if (action === 'retry-plan') {
+      moreOpen = false;
+      panel = null;
+      return replanApply();
+    }
+    if (action === 'open-planner-settings') {
+      ctx.openPlannerSettings?.();
+      return undefined;
+    }
     return undefined;
   }
 
@@ -1296,13 +1305,14 @@ export function createPlanCardController(ctx) {
       workspace: input.workspace || '',
       projectId: input.projectId || '',
       ...(input.fullAccess === true ? { fullAccess: true } : {}),
+      ...(input.autoSimple === true ? { autoSimple: true } : {}),
     };
     const previous = input.previous || null;
     const endpoint = previous
       ? `/api/threads/${encodeURIComponent(previous.threadId || previous.id)}/turns`
       : '/api/threads';
     try {
-      const data = await request(endpoint, { method: 'POST', body, timeout: 120_000 });
+      const data = await request(endpoint, { method: 'POST', body, timeout: 300_000 });
       const current = state.draftPlan === p ? p : null;
       if (!current) return false;
       current.phase = 'draft_ready';
@@ -1311,7 +1321,19 @@ export function createPlanCardController(ctx) {
       current.draft = data.draft;
       current.graphView = data.graphView;
       current.plan = data.plan;
+      current.autoRun = data.autoRun || null;
       current.error = '';
+      if (data.autoRun && data.autoRun.attempted === true) {
+        if (data.autoRun.started === true && data.run?.id) {
+          // G3.3：简单任务直接运行——不显示计划卡，直接进入运行中卡片与结果流。
+          current.phase = 'running';
+          current.run = data.run;
+          clear();
+          ctx.onRunStarted?.(data, p);
+          return true;
+        }
+        current.error = t(String(data.autoRun.message || '自动运行没有启动，请点「确认并运行」重试。'));
+      }
       render();
       ctx.onDraftReady?.(current);
       ctx.onDraftUpdated?.(current);

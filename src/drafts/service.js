@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { HttpError } from '../security.js';
+import { classifyPromptComplexity } from '../planner/classify.js';
 import { newId, nowIso, redact } from '../util.js';
 import { cleanTitle, planContinuation, rosterFor } from '../followup/plan.js';
 import { DraftStore, ThreadStore } from './store.js';
@@ -405,7 +406,18 @@ async function buildDraftPlan(core, body, target, options = {}) {
     now: nowIso(),
     llmCall: core?.__plannerLlmCall || null,
   };
+  if (body.autoSimple === true) {
+    const classifierRequest = { ...request, classifierCall: core?.__plannerClassifierCall || null };
+    request.classification = await classifyPromptComplexity(core, classifierRequest, {
+      prompt,
+      fullAccess: options.fullAccess === true,
+      materials: request.materials,
+      attachments: Array.isArray(body.attachments) && body.attachments.length > 0,
+    });
+    request.complexityOverride = request.classification;
+  }
   const planned = await planDraft(core, request);
+  planned.classification = request.classification || null;
   const targetFound = planned.draft.target || {};
   targetFound.projectId = target.projectId;
   targetFound.cwd = target.cwd;
@@ -415,6 +427,100 @@ async function buildDraftPlan(core, body, target, options = {}) {
   planned.draft.target = targetFound;
   planned.draft.materials = materials;
   return planned;
+}
+
+/** G3.3：简单任务在主界面显式请求自动运行时，创建完最小草稿后立刻走确认门启动。 */
+async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
+  const settings = core?.config?.settings || {};
+  const classification = planned?.classification || null;
+  const materials = Array.isArray(planned?.draft?.materials) ? planned.draft.materials : [];
+  const eligible =
+    body?.autoSimple === true &&
+    settings.simpleAutoRun !== false &&
+    classification?.level === 'simple' &&
+    planned?.plan?.complexity?.level === 'simple' &&
+    fullAccess !== true &&
+    body?.fullAccess !== true &&
+    body?.permissions?.fullAccess !== true &&
+    materials.length === 0 &&
+    !(Array.isArray(body?.materials) && body.materials.length > 0);
+  if (!eligible) return { result, autoRun: null };
+  const draftId = result?.draft?.id;
+  const draft = draftId ? core.drafts.get(draftId) : null;
+  if (!draft) return { result, autoRun: null };
+  const autoMeta = {
+    reason: 'simple',
+    source: classification.source || 'llm',
+    model: classification.model || classification.harnessId || '',
+  };
+  try {
+    const runResult = await runDraft(
+      core,
+      draftId,
+      { confirmedRevision: draft.revision, confirm: true },
+      { idempotencyKey: `auto_${draftId}`, autoRun: autoMeta },
+    );
+    const runId = runResult?.run?.id || '';
+    audit(core, 'draft', 'draft.auto_run', {
+      draft: core.drafts.get(draftId),
+      detail: {
+        started: true,
+        runId,
+        reason: autoMeta.reason,
+        source: autoMeta.source,
+        model: autoMeta.model,
+        turn: draft.turn || 1,
+      },
+    });
+    return {
+      result: {
+        ...result,
+        ...runResult,
+        thread: runResult.thread || result.thread || null,
+        autoRun: {
+          attempted: true,
+          started: true,
+          reason: autoMeta.reason,
+          source: autoMeta.source,
+          model: autoMeta.model,
+          runId,
+        },
+      },
+      autoRun: { started: true, runId },
+    };
+  } catch (error) {
+    const code = error instanceof HttpError ? error.code || 'auto_run_failed' : 'auto_run_failed';
+    const message =
+      error instanceof HttpError && error.message
+        ? error.message
+        : '自动运行没有启动，请点「确认并运行」重试。';
+    audit(core, 'draft', 'draft.auto_run', {
+      draft: core.drafts.get(draftId),
+      outcome: 'failed',
+      detail: {
+        started: false,
+        code,
+        reason: autoMeta.reason,
+        source: autoMeta.source,
+        turn: draft.turn || 1,
+      },
+    });
+    return {
+      result: {
+        ...result,
+        autoRun: {
+          attempted: true,
+          started: false,
+          reason: autoMeta.reason,
+          source: autoMeta.source,
+          model: autoMeta.model,
+          code,
+          message,
+        },
+      },
+      autoRun: { started: false, code },
+    };
+  }
 }
 
 async function persistNewDraft(core, rawDraft, { source, summary }) {
@@ -440,7 +546,7 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
   ensureDraftStores(core);
   const fullAccess = fullAccessRequested(core, body, { stage: 'plan' });
   const target = resolveDraftTarget(core, body, {});
-  const planned = await buildDraftPlan(core, body, target, options);
+  const planned = await buildDraftPlan(core, body, target, { ...options, fullAccess });
   planned.draft.permissions = { fullAccess };
   const now = nowIso();
   const draft = await persistNewDraft(core, planned.draft, {
@@ -534,7 +640,7 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
     },
     { draftId: bound.id },
   );
-  return {
+  const result = {
     thread: publicThread(thread),
     turn: publicTurn(thread.turns[0]),
     draft: publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) }),
@@ -545,8 +651,11 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
       estimates: bound.rationale?.estimates || planned.plan.estimates,
       problems: [],
       complexity: planned.plan.complexity,
+      classifier: planned.classification || null,
     },
   };
+  const auto = await maybeAutoRunSimple(core, result, planned, { body, fullAccess });
+  return auto.result;
 }
 
 export async function createTurnWithPlan(core, threadId, body = {}) {
@@ -564,7 +673,7 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
   if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
-  const planned = await buildDraftPlan(core, body, target);
+  const planned = await buildDraftPlan(core, body, target, { fullAccess });
   planned.draft.permissions = { fullAccess };
   const nextTurn = Math.min(thread.latestTurn + 1, 9999);
   const turnId = newTurnId();
@@ -689,7 +798,7 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
     { draftId: bound.id, revision: bound.revision, source: bound.source, planner: bound.planner },
     { draftId: bound.id },
   );
-  return {
+  const result = {
     thread: publicThread(updatedThread),
     turn: publicTurn(usedTurn),
     draft: publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) }),
@@ -700,8 +809,11 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
       estimates: bound.rationale?.estimates || planned.plan.estimates,
       problems: [],
       complexity: planned.plan.complexity,
+      classifier: planned.classification || null,
     },
   };
+  const auto = await maybeAutoRunSimple(core, result, planned, { body, fullAccess });
+  return auto.result;
 }
 
 export function getDraft(core, id, { preview = false } = {}) {
@@ -2423,7 +2535,7 @@ export async function runDraft(
   core,
   id,
   body = {},
-  { idempotencyKey = '', trial: optionsTrial = false, allowedHarnessIds = null } = {},
+  { idempotencyKey = '', trial: optionsTrial = false, allowedHarnessIds = null, autoRun = null } = {},
 ) {
   ensureDraftStores(core);
   if (body.confirm !== true) throw new HttpError(400, '运行草稿需要显式 confirm:true', 'confirm_required');
@@ -2847,6 +2959,13 @@ export async function runDraft(
       hash: pre.confirmation.hash,
       origin: run.origin?.kind || 'user',
       fullAccess: run.permission?.mode === 'full',
+      ...(autoRun
+        ? {
+            autoRun: true,
+            autoRunReason: autoRun.reason || 'simple',
+            autoRunSource: autoRun.source || 'llm',
+          }
+        : {}),
     },
   });
   publish(

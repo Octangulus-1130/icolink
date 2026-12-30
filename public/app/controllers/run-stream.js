@@ -350,6 +350,7 @@ async function send() {
       workspace: state.cwd || '',
       projectId: projectIdForCwd(state.projects, state.cwd),
       fullAccess: state.fullAccess === true,
+      autoSimple: state.settings?.simpleAutoRun === true,
     });
     if (!ok) return;
     ui.prompt.value = '';

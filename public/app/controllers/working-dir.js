@@ -93,17 +93,25 @@ export async function saveWorkspace(ctx) {
   ui.wsNote.classList.remove('is-error');
   setError(ctx, 'wsCwdNote', '');
   try {
-    const data = await request('/api/settings', { method: 'PATCH', body: { workspaceRoots: roots } });
+    const data = await request('/api/settings', {
+      method: 'PATCH',
+      body: { workspaceRoots: roots, cwd: target },
+    });
     state.settings = data.settings;
+    if (data.secrets && typeof data.secrets === 'object') state.secrets = data.secrets;
     const savedRoots = data.settings.workspaceRoots || [];
     const keptCurrent = current.filter((root) => savedRoots.includes(root)).length;
+    // 服务端会对工作目录做真实路径校验（存在、在允许范围内）；以它返回的规范路径为准。
+    const serverCwd = typeof data.cwd === 'string' ? data.cwd : undefined;
     // 新目录被服务端规范化成真实路径时，savedRoots 会比保留下来的旧根多出至少一条；
     // 不能只拿用户输入的原始字符串做词法包含判断（链接 / junction 会误判成失败）。
     const accepted =
-      Boolean(target) &&
-      (!isNew
-        ? savedRoots.some((root) => insidePath(target, root))
-        : savedRoots.length > keptCurrent || savedRoots.some((root) => insidePath(target, root)));
+      serverCwd !== undefined
+        ? Boolean(serverCwd)
+        : Boolean(target) &&
+          (!isNew
+            ? savedRoots.some((root) => insidePath(target, root))
+            : savedRoots.length > keptCurrent || savedRoots.some((root) => insidePath(target, root)));
     if (!accepted && target) {
       // 新目录不存在或范围过宽：保留原工作目录，留在 popover 里说清楚，不悄悄换到第一项。
       state.cwd =
@@ -122,7 +130,12 @@ export async function saveWorkspace(ctx) {
     // 若本次确实新增了一个根，就对齐到那条服务端根；现有根内的子目录仍保留用户选择。
     const addedRoots = savedRoots.filter((root) => !current.includes(root));
     const matched = exact || (isNew && addedRoots.length === 1 ? addedRoots[0] : '');
-    state.cwd = target ? matched || target : savedRoots[0] || '';
+    state.cwd =
+      serverCwd !== undefined
+        ? serverCwd || savedRoots[0] || ''
+        : target
+          ? matched || target
+          : savedRoots[0] || '';
     prefs.set(cwdKey, state.cwd);
     renderSavedWorkspaceRoots(ctx);
     syncAll(ctx);
@@ -133,8 +146,26 @@ export async function saveWorkspace(ctx) {
     else notify(t('已切换工作目录：{name}', { name: state.cwd }));
   } catch (error) {
     if (error.code !== 'unauthorized') {
-      ui.wsNote.textContent = errorText(error);
-      ui.wsNote.classList.add('is-error');
+      const friendly = new Set([
+        'cwd_missing',
+        'cwd_not_dir',
+        'cwd_forbidden',
+        'cwd_unresolvable',
+        'cwd_required',
+        'root_too_broad',
+        'roots_empty',
+      ]);
+      const message = friendly.has(error.code)
+        ? t('这个工作目录不存在或不可用，请换一个。')
+        : errorText(error);
+      if (friendly.has(error.code)) {
+        ui.wsNote.textContent = '';
+        ui.wsNote.classList.remove('is-error');
+        setError(ctx, 'wsCwdNote', message);
+      } else {
+        ui.wsNote.textContent = message;
+        ui.wsNote.classList.add('is-error');
+      }
       ui.wsCwd.setAttribute('aria-invalid', 'true');
     }
   } finally {

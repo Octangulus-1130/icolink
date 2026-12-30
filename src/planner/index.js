@@ -1,4 +1,4 @@
-/* eslint-disable complexity, max-lines-per-function -- 规划入口按确定性规则、模块、单次 LLM、回退的固定顺序收口。 */
+/* eslint-disable complexity, max-lines, max-lines-per-function -- 规划入口按确定性规则、模块、单次 LLM、回退的固定顺序收口。 */
 import { HttpError } from '../security.js';
 import { clampBudgetToCeiling } from '../budget.js';
 import { normalizeDraft, normalizeNode } from '../drafts/schema.js';
@@ -6,9 +6,135 @@ import { validateDraftGraph } from '../drafts/validate.js';
 import { expandComposites } from '../drafts/expand.js';
 import { scoreComplexity, overlapThresholds } from './complexity.js';
 import { rankHarnesses, selectRule, singleTaskFallback, makeWarnings } from './rules.js';
-import { callPlannerLlm } from './llm.js';
+import { callPlannerLlm, choosePlannerHarness } from './llm.js';
 import { sanitizeHumanText } from './structured.js';
 import { instantiateModule } from '../modules/registry.js';
+
+const FALLBACK_WARNING_TEXT =
+  '规划模型暂时不可用或响应超时，已先用通用多步流程；可在设置里更换规划模型或重试。';
+
+function normalizeComparable(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, '')
+    .replace(/[，。,.!?！？；;：:"'「」『』()（）【】[\]]/g, '')
+    .toLowerCase();
+}
+
+function isOriginalPromptNode(node, prompt) {
+  const p = normalizeComparable(prompt);
+  if (!p) return false;
+  const title = normalizeComparable(node?.title);
+  const description = normalizeComparable(node?.description);
+  if (title && title === p) return true;
+  if (description && description === p) return true;
+  if (title && p.length >= 8 && (title.includes(p) || p.includes(title))) {
+    const ratio = Math.min(title.length, p.length) / Math.max(title.length, p.length);
+    if (ratio >= 0.85) return true;
+  }
+  return false;
+}
+
+function validateComplexPlanDetail(nodes, prompt, ctx = {}) {
+  const raw = Array.isArray(nodes) ? nodes : [];
+  let expanded = raw;
+  try {
+    const exp = expandComposites(raw, { harnessIds: ctx.harnessIds || [] });
+    if (Array.isArray(exp?.tasks) && exp.tasks.length) expanded = exp.tasks;
+  } catch {
+    expanded = raw;
+  }
+  const list = expanded.filter((node) =>
+    ['agent', 'verify', 'panel', 'parallel', 'aggregate', 'review', 'loop', 'ask_user'].includes(
+      node?.kind || 'agent',
+    ),
+  );
+  if (list.length < 3 || list.length > 7) {
+    return { ok: false, message: '复杂任务需要 3–7 个具体步骤' };
+  }
+  if (raw.length === 1 && (raw[0]?.kind || 'agent') === 'agent' && isOriginalPromptNode(raw[0], prompt)) {
+    return { ok: false, message: '不能直接把用户原话当作唯一节点' };
+  }
+  const titles = new Set(list.map((node) => normalizeComparable(node?.title)).filter(Boolean));
+  if (titles.size < 2) return { ok: false, message: '步骤标题需要具体可执行' };
+  return { ok: true };
+}
+
+function genericComplexTitle(prompt) {
+  const text = String(prompt || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/软件|系统|应用|程序|产品/.test(text) && /优化|改进|升级/.test(text)) return '软件优化方案设计';
+  if (/重构|修复|排查|调试/.test(text)) return '问题修复与重构计划';
+  if (/调研|研究|分析|评估/.test(text)) return '调研分析计划';
+  if (/设计|方案|规划|计划/.test(text)) return '方案设计与执行计划';
+  if (!text) return '多步任务计划';
+  return text.length > 18 ? `${text.slice(0, 16)}…` : text;
+}
+
+function genericComplexNodes(ctx) {
+  const ranked = rankHarnesses(ctx);
+  const ids = ranked.map((item) => item.id).filter(Boolean);
+  const idsWithFallback = ids.length
+    ? ids
+    : (ctx.harnessIds || []).filter(Boolean).length
+      ? [...new Set(ctx.harnessIds.filter(Boolean))]
+      : (ctx.roster || [])
+          .filter((item) => item && item.id && item.detected !== false && item.enabled !== false)
+          .map((item) => item.id);
+  if (!idsWithFallback.length) return [];
+  const maker1 = idsWithFallback[0];
+  const maker2 = idsWithFallback[1] || maker1;
+  const reviewer =
+    idsWithFallback.find((id) => id !== maker2 && id !== maker1) ||
+    idsWithFallback.find((id) => id !== maker2) ||
+    '';
+  const brief = sanitizeHumanText(ctx.prompt, 120) || '当前需求';
+  const nodes = [
+    {
+      id: 'g1_clarify',
+      kind: 'agent',
+      title: '梳理现状与目标',
+      description: `先围绕「${brief}」梳理当前情况、约束与要达成的结果，列出关键问题与验收标准。`,
+      assignedHarness: maker1,
+      dependencies: [],
+    },
+    {
+      id: 'g2_design',
+      kind: 'agent',
+      title: '设计可执行方案',
+      description: '基于梳理结果给出可落地的分步方案：范围、改动点、执行顺序、风险与验证方式。',
+      assignedHarness: maker1,
+      dependencies: ['g1_clarify'],
+    },
+    {
+      id: 'g3_execute',
+      kind: 'agent',
+      title: '按方案实施改动',
+      description: '按已确认的方案逐项实现或调整，保留可审查的改动说明与产物；遇到不确定点先记录再处理。',
+      assignedHarness: maker2,
+      dependencies: ['g2_design'],
+    },
+  ];
+  if (reviewer) {
+    nodes.push({
+      id: 'g4_review',
+      kind: 'agent',
+      title: '独立复核与验证',
+      description: '独立检查实施结果是否满足目标与验收标准，指出遗漏、风险与需要修正的问题。',
+      assignedHarness: reviewer,
+      dependencies: ['g3_execute'],
+    });
+  }
+  nodes.push({
+    id: reviewer ? 'g5_deliver' : 'g4_deliver',
+    kind: 'agent',
+    title: '整理交付与说明',
+    description: '汇总改动、验证结果、已知风险与后续建议，形成面向普通人的交付说明。',
+    assignedHarness: maker1,
+    dependencies: reviewer ? ['g3_execute', 'g4_review'] : ['g3_execute'],
+  });
+  return nodes;
+}
 
 const DEFAULT_THRESHOLDS = { simpleMax: 1, moduleMax: 3, llmMin: 4, llmLongPrompt: 160 };
 
@@ -134,7 +260,7 @@ function buildRationale(rule, nodes, ctx, estimates, { llm = null, fallback = nu
   if (fallback) {
     allWarnings.push({
       code: 'planner_fallback',
-      text: '已使用简化规划，可确认或手动修改',
+      text: FALLBACK_WARNING_TEXT,
     });
   }
   const reasons = [...(rule.reasons || [])];
@@ -266,27 +392,59 @@ function validateBuilt(ctx, nodes) {
   return check;
 }
 
-function fallbackPlan(ctx, { from, reason, message, harnessId, usage, durationMs, complexity }) {
-  const base = singleTaskFallback(ctx, { ruleId: 'single', mode: 'fallback' });
-  const nodes = normalizePlannerNodes(base.nodes);
+function fallbackPlan(
+  ctx,
+  { from, reason, message, harnessId, usage, durationMs, complexity, source, provider, model },
+) {
+  const needsDetail =
+    complexity?.level === 'complex' ||
+    (complexity?.signals || []).some((signal) => signal === 'open_goal' || signal === 'high_impact');
+  const genericNodes = needsDetail ? normalizePlannerNodes(genericComplexNodes(ctx)) : [];
+  const useGeneric = needsDetail && genericNodes.length >= 3;
+  const base = useGeneric
+    ? {
+        ruleId: 'generic_complex',
+        mode: 'fallback',
+        nodes: genericNodes,
+        moduleIds: ['mod_plan_execute_summary'],
+        moduleId: 'mod_plan_execute_summary',
+        summary: '通用多步计划',
+        reasons: [{ code: 'generic_complex', text: '把复杂需求拆成梳理、方案、实施、复核与交付等多步' }],
+        warnings: [],
+        assignment: [],
+      }
+    : singleTaskFallback(ctx, { ruleId: 'single', mode: 'fallback' });
+  const rawNodes = base.nodes;
+  const nodes = normalizePlannerNodes(rawNodes);
   const estimates = computeEstimates(nodes, ctx);
   const fallback = { from: from || 'llm', reason: reason || 'error', at: new Date().toISOString() };
   const rationale = buildRationale(base, nodes, ctx, estimates, {
     fallback,
     warnings: [],
   });
+  if (useGeneric) ctx.title = genericComplexTitle(ctx.prompt);
   return {
     nodes,
     mode: 'fallback',
-    ruleId: 'single',
-    moduleIds: ['mod_single_task'],
+    ruleId: useGeneric ? 'generic_complex' : 'single',
+    moduleIds: base.moduleIds || ['mod_single_task'],
     rationale,
     estimates: rationale.estimates,
     warnings: rationale.warnings,
     fallback,
-    llm: harnessId
-      ? { harnessId, usage: usage || null, durationMs: durationMs || 0, attempts: 1, message: message || '' }
-      : null,
+    llm:
+      harnessId || source || provider || model
+        ? {
+            harnessId: harnessId || '',
+            usage: usage || null,
+            durationMs: durationMs || 0,
+            attempts: 1,
+            message: message || '',
+            source: source || 'local',
+            provider: provider || '',
+            model: model || '',
+          }
+        : null,
     complexity,
   };
 }
@@ -392,7 +550,7 @@ export async function planDraft(core, request = {}) {
     materials: request.materials || [],
   };
 
-  const complexity = scoreComplexity(prompt, {
+  let complexity = scoreComplexity(prompt, {
     roster,
     harnessIds,
     materials: request.materials || [],
@@ -400,6 +558,36 @@ export async function planDraft(core, request = {}) {
     moduleId: moduleId || undefined,
     templateId: templateId || undefined,
   });
+  const override =
+    request.complexityOverride && typeof request.complexityOverride === 'object'
+      ? request.complexityOverride
+      : null;
+  if (override && (override.level === 'simple' || override.level === 'complex')) {
+    const signals = [...(complexity.signals || [])];
+    if (override.level === 'complex') {
+      for (const sig of [
+        'classifier_complex',
+        ...(Array.isArray(override.signals) ? override.signals : []),
+      ]) {
+        if (sig && !signals.includes(sig)) signals.push(sig);
+      }
+      complexity = {
+        ...complexity,
+        score: Math.max(complexity.score, 4),
+        level: 'complex',
+        signals,
+        classifier: { source: override.source || '', reason: override.reason || '' },
+      };
+    } else if (complexity.level === 'simple') {
+      // LLM 只能在确定性判断本来就简单时确认 simple；多步/模组类信号保持复杂，不降级。
+      complexity = {
+        ...complexity,
+        level: 'simple',
+        signals,
+        classifier: { source: override.source || '', reason: override.reason || '' },
+      };
+    }
+  }
 
   let rule;
   let mode;
@@ -411,24 +599,27 @@ export async function planDraft(core, request = {}) {
 
   const ranked = rankHarnesses(ctx);
 
-  const hasOpenGoal = (complexity.signals || []).includes('open_goal');
   const presetRule =
     complexity.level === 'complex' && prompt.length <= thresholds.llmLongPrompt
       ? selectRule(ctx, { planMode: 'module' })
       : null;
+  const highImpact = (complexity.signals || []).includes('high_impact');
+  const deterministicModule = Boolean(presetRule && presetRule.ruleId !== 'single');
+  const hasOpenGoal =
+    (complexity.signals || []).some((signal) => ['open_goal', 'classifier_complex'].includes(signal)) ||
+    (highImpact && !deterministicModule);
+  const complexTarget = complexity.level === 'complex' || hasOpenGoal;
   // 确定性快路径继续负责真正简单/常见短指令与显式模组短指令；
   // 开放式/多步骤/需要拆解的目标（即使字面不长、规则关键词没命中）交给 LLM 主规划。
+  const deterministicScore = complexity.score - (highImpact ? 4 : 0);
   const shortDeterministic =
     presetRule &&
     presetRule.ruleId !== 'single' &&
     !hasOpenGoal &&
     prompt.length <= thresholds.llmLongPrompt &&
-    complexity.score <= 9;
-  const llmHarness = (() => {
-    const wanted = settings.llm?.harnessId;
-    if (wanted && ranked.some((h) => h.id === wanted)) return wanted;
-    return ranked[0]?.id || '';
-  })();
+    deterministicScore <= 9;
+  const plannerSource = settings.llm?.source === 'api' ? 'api' : 'local';
+  const llmHarness = choosePlannerHarness(ranked, settings.llm?.harnessId || '');
 
   if (planMode === 'single') {
     rule = singleTaskFallback(ctx, { ruleId: 'single', mode: 'fast-path' });
@@ -469,23 +660,28 @@ export async function planDraft(core, request = {}) {
   } else if (
     planMode === 'auto' &&
     llmEnabled !== 'off' &&
-    llmHarness &&
-    (complexity.level === 'complex' || hasOpenGoal) &&
+    (plannerSource === 'api' || llmHarness) &&
+    complexTarget &&
     !shortDeterministic
   ) {
-    // 主规划器：LLM 只调用一次、可关闭；任何失败/不合法输出回退简化规划（不抛技术错误）。
+    // 主规划器：LLM 只调用一次、可关闭；任何失败/不合法输出回退通用多步规划（不抛技术错误）。
     const llmResult = await callPlannerLlm({ core, request, ctx, harnessId: llmHarness });
     usedLlm = true;
     const durationMs = llmResult.durationMs || 0;
     if (llmResult.ok) {
       const nodes = normalizePlannerNodes(llmResult.nodes);
       const check = validateBuilt(ctx, nodes);
-      if (check.ok) {
+      const detailCheck =
+        check.ok && complexTarget ? validateComplexPlanDetail(nodes, prompt, ctx) : { ok: true };
+      if (check.ok && detailCheck.ok) {
         llmMeta = {
-          harnessId: llmHarness,
+          harnessId: llmResult.harnessId || llmHarness || '',
+          source: llmResult.source || plannerSource,
+          provider: llmResult.provider || '',
+          model: llmResult.model || '',
           usage: llmResult.usage,
           durationMs,
-          attempts: 1,
+          attempts: llmResult.attempts || 1,
         };
         const llmSummary =
           sanitizeHumanText(llmResult.rationale?.summary, 500) ||
@@ -513,7 +709,17 @@ export async function planDraft(core, request = {}) {
             .map((text) => ({ code: 'planner_warning', text })),
           assignment: [],
         };
-        if (llmResult.title) ctx.title = sanitizeHumanText(llmResult.title, 60) || ctx.title;
+        const rawTitle = llmResult.title ? sanitizeHumanText(llmResult.title, 60) : '';
+        const comparableTitle = normalizeComparable(rawTitle);
+        const comparablePrompt = normalizeComparable(prompt);
+        const titleIsPrompt =
+          Boolean(comparableTitle) &&
+          (comparableTitle === normalizeComparable(prompt.slice(0, 60)) ||
+            (comparableTitle.length >= 8 &&
+              (comparablePrompt.startsWith(comparableTitle) || comparableTitle === comparablePrompt)));
+        if (titleIsPrompt) ctx.title = genericComplexTitle(prompt);
+        else if (rawTitle) ctx.title = rawTitle;
+        else if (complexTarget) ctx.title = genericComplexTitle(prompt);
         mode = 'llm';
         ruleId = null;
         moduleIds = rule.moduleIds;
@@ -521,11 +727,16 @@ export async function planDraft(core, request = {}) {
         fallback = {
           from: 'llm',
           reason: 'invalid_output',
-          message: check.problems?.[0]?.message || '规划输出未通过校验',
+          message: !check.ok
+            ? check.problems?.[0]?.message || '规划输出未通过校验'
+            : detailCheck.message || '规划步骤不够具体',
           at: new Date().toISOString(),
-          harnessId: llmHarness,
+          harnessId: llmResult.harnessId || llmHarness || '',
           usage: llmResult.usage,
           durationMs,
+          source: llmResult.source || plannerSource,
+          provider: llmResult.provider || '',
+          model: llmResult.model || '',
         };
       }
     } else {
@@ -534,16 +745,29 @@ export async function planDraft(core, request = {}) {
         reason: llmResult.reason || 'error',
         message: llmResult.message || '',
         at: new Date().toISOString(),
-        harnessId: llmHarness,
+        harnessId: llmResult.harnessId || llmHarness || '',
         usage: llmResult.usage,
         durationMs,
+        source: llmResult.source || plannerSource,
+        provider: llmResult.provider || '',
+        model: llmResult.model || '',
       };
     }
   } else if (complexity.level === 'complex') {
-    // complex 但 LLM 关闭/无可用执行者：确定性规则模组兜底。
+    // complex 但 LLM 关闭/无可用执行者：确定性规则模组兜底；若仍只有单节点则用通用多步流程。
     rule = selectRule(ctx, { planMode: 'module' });
-    mode = 'module';
-    ruleId = rule.ruleId;
+    if (rule.ruleId === 'single' && !(Array.isArray(rule.warnings) && rule.warnings.length)) {
+      fallback = {
+        from: 'rule',
+        reason: 'generic_fallback',
+        message: '复杂任务需要通用多步流程',
+        at: new Date().toISOString(),
+      };
+      rule = null;
+    } else {
+      mode = rule.ruleId === 'single' ? 'fast-path' : 'module';
+      ruleId = rule.ruleId;
+    }
   } else {
     rule = selectRule(ctx, { planMode: 'auto' });
     mode = rule.ruleId === 'single' ? 'fast-path' : 'module';
@@ -559,13 +783,24 @@ export async function planDraft(core, request = {}) {
       usage: fallback?.usage,
       durationMs: fallback?.durationMs,
       complexity,
+      source: fallback?.source,
+      provider: fallback?.provider,
+      model: fallback?.model,
     });
     const draft = await finalizeDraft(core, request, ctx, fb, complexity, {
       llmMeta: fb.llm
-        ? { harnessId: fb.llm.harnessId, usage: fb.llm.usage, durationMs: fb.llm.durationMs || 0 }
+        ? {
+            harnessId: fb.llm.harnessId,
+            usage: fb.llm.usage,
+            durationMs: fb.llm.durationMs || 0,
+            source: fb.llm.source,
+            provider: fb.llm.provider,
+            model: fb.llm.model,
+          }
         : llmMeta,
       fallback: { ...fb.fallback, message: fb.llm?.message || fallback?.message || '' },
       usedLlm,
+      title: ctx.title || genericComplexTitle(prompt),
     });
     return draft;
   }
@@ -581,13 +816,24 @@ export async function planDraft(core, request = {}) {
       usage: llmMeta?.usage,
       durationMs: llmMeta?.durationMs,
       complexity,
+      source: llmMeta?.source,
+      provider: llmMeta?.provider,
+      model: llmMeta?.model,
     });
     const draft = await finalizeDraft(core, request, ctx, fb, complexity, {
       llmMeta: fb.llm
-        ? { harnessId: fb.llm.harnessId, usage: fb.llm.usage, durationMs: fb.llm.durationMs || 0 }
+        ? {
+            harnessId: fb.llm.harnessId,
+            usage: fb.llm.usage,
+            durationMs: fb.llm.durationMs || 0,
+            source: fb.llm.source,
+            provider: fb.llm.provider,
+            model: fb.llm.model,
+          }
         : llmMeta,
       fallback: { ...fb.fallback, message: fb.llm?.message || '' },
       usedLlm,
+      title: ctx.title || genericComplexTitle(prompt),
     });
     return draft;
   }
@@ -612,7 +858,11 @@ export async function planDraft(core, request = {}) {
     llmMeta,
     fallback: null,
     usedLlm,
-    title: ctx.title,
+    title:
+      complexTarget &&
+      (!ctx.title || normalizeComparable(ctx.title) === normalizeComparable(prompt.slice(0, 60)))
+        ? genericComplexTitle(prompt)
+        : ctx.title,
   });
   return draft;
 }
@@ -633,6 +883,9 @@ async function finalizeDraft(core, request, ctx, rule, complexity, options = {})
     ruleId: options.ruleId ?? rule.ruleId ?? null,
     moduleIds: options.moduleIds || rule.moduleIds || [],
     harnessId: options.llmMeta?.harnessId || null,
+    source: options.llmMeta ? options.llmMeta.source || 'local' : null,
+    provider: options.llmMeta?.provider || '',
+    model: options.llmMeta?.model || '',
     usage: options.llmMeta?.usage || null,
     durationMs: options.llmMeta?.durationMs || 0,
     fallback: options.fallback
@@ -697,10 +950,13 @@ async function finalizeDraft(core, request, ctx, rule, complexity, options = {})
       : null,
     llm: options.llmMeta
       ? {
-          harnessId: options.llmMeta.harnessId,
+          harnessId: options.llmMeta.harnessId || '',
+          source: options.llmMeta.source || 'local',
+          provider: options.llmMeta.provider || '',
+          model: options.llmMeta.model || '',
           usage: options.llmMeta.usage,
           durationMs: options.llmMeta.durationMs || 0,
-          attempts: 1,
+          attempts: options.llmMeta.attempts || 1,
         }
       : null,
   };
@@ -709,7 +965,16 @@ async function finalizeDraft(core, request, ctx, rule, complexity, options = {})
     mode: plan.mode,
     ruleId: plan.ruleId,
     moduleIds: plan.moduleIds,
-    llm: plan.llm,
+    llm: options.llmMeta
+      ? {
+          harnessId: options.llmMeta.harnessId || '',
+          source: options.llmMeta.source || 'local',
+          provider: options.llmMeta.provider || '',
+          model: options.llmMeta.model || '',
+          usage: options.llmMeta.usage || null,
+          durationMs: options.llmMeta.durationMs || 0,
+        }
+      : null,
     fallback: plan.fallback,
     complexity,
     plannerDurationMs: options.llmMeta?.durationMs || 0,

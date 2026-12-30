@@ -10,6 +10,7 @@
    与运行工作空间不是一回事。 */
 
 import { getLocale, t } from '../../i18n.js';
+import { harnessDisplayName } from '../format.js';
 import { setUpdateNote } from '../ui.js';
 import {
   bindWorkingDir,
@@ -841,10 +842,182 @@ async function runBaselineAction(ctx, action) {
 
 /* ── 设置 ───────────────────────────────────────────────── */
 
+function fillPlannerHarnessSelect(ctx, wanted) {
+  const { ui, state } = ctx;
+  if (!ui.setPlannerHarness) return;
+  const list = (Array.isArray(state.harnesses) ? state.harnesses : []).filter(
+    (item) => item && item.id && item.detected !== false && item.enabled !== false,
+  );
+  const options = [new Option(t('自动选择（推荐）'), '')];
+  for (const item of list) {
+    options.push(new Option(harnessDisplayName(item.id, list), item.id));
+  }
+  if (wanted && !options.some((opt) => opt.value === wanted)) {
+    options.push(new Option(harnessDisplayName(wanted, list), wanted));
+  }
+  ui.setPlannerHarness.replaceChildren(...options);
+  ui.setPlannerHarness.value = wanted || '';
+}
+
+function plannerApiForm(ctx) {
+  const { ui, state } = ctx;
+  const existingApi = state.settings?.planner?.llm?.api || {};
+  return {
+    provider: ['deepseek', 'openai', 'custom'].includes(ui.setPlannerApiProvider?.value)
+      ? ui.setPlannerApiProvider.value
+      : 'deepseek',
+    baseUrl: String(ui.setPlannerApiBase?.value || '').trim(),
+    model: String(ui.setPlannerApiModel?.value || '').trim(),
+    timeoutMs: Number(existingApi.timeoutMs) > 0 ? Number(existingApi.timeoutMs) : 30_000,
+  };
+}
+
+function setPlannerNote(ctx, text, tone = '') {
+  const { ui } = ctx;
+  if (!ui.setPlannerNote) return;
+  ui.setPlannerNote.textContent = text || '';
+  ui.setPlannerNote.classList.toggle('is-error', tone === 'error');
+  ui.setPlannerNote.classList.toggle('is-ok', tone === 'ok');
+}
+
+function syncPlannerFields(ctx) {
+  const { ui } = ctx;
+  if (!ui.setPlannerSource) return;
+  const source = ui.setPlannerSource.value === 'api' ? 'api' : 'local';
+  if (ui.setPlannerHarnessField) ui.setPlannerHarnessField.hidden = source !== 'local';
+  if (ui.setPlannerApiFields) ui.setPlannerApiFields.hidden = source !== 'api';
+  if (ui.setPlannerApiActions) ui.setPlannerApiActions.hidden = source !== 'api';
+  if (ui.setPlannerApiBase) {
+    const provider = ui.setPlannerApiProvider?.value || 'deepseek';
+    ui.setPlannerApiBase.placeholder =
+      provider === 'openai'
+        ? 'https://api.openai.com/v1'
+        : provider === 'custom'
+          ? t('例如 https://api.example.com/v1')
+          : 'https://api.deepseek.com/v1';
+  }
+}
+
+function fillPlannerSettings(ctx, settings, clampInt) {
+  const { ui, state } = ctx;
+  if (!ui.setPlannerSource) return;
+  const planner = settings.planner || {};
+  const llm = planner.llm || {};
+  const api = llm.api || {};
+  ui.setPlannerSource.value = llm.source === 'api' ? 'api' : 'local';
+  if (ui.setPlannerTimeout) {
+    ui.setPlannerTimeout.value = String(
+      clampInt(Math.round((Number(llm.timeoutMs) || 75_000) / 1000), 1, 120, 75),
+    );
+  }
+  fillPlannerHarnessSelect(ctx, typeof llm.harnessId === 'string' ? llm.harnessId : '');
+  if (ui.setPlannerApiProvider) {
+    ui.setPlannerApiProvider.value = ['deepseek', 'openai', 'custom'].includes(api.provider)
+      ? api.provider
+      : 'deepseek';
+  }
+  if (ui.setPlannerApiBase) ui.setPlannerApiBase.value = api.baseUrl || '';
+  if (ui.setPlannerApiModel) ui.setPlannerApiModel.value = api.model || '';
+  if (ui.setPlannerApiKey) {
+    ui.setPlannerApiKey.value = '';
+    ui.setPlannerApiKey.placeholder = state.secrets?.ICOLINK_PLANNER_API_KEY
+      ? t('已配置，留空不修改')
+      : t('只写不回显');
+  }
+  if (ui.setSimpleAutoRun) ui.setSimpleAutoRun.checked = settings.simpleAutoRun !== false;
+  setPlannerNote(ctx, '');
+  syncPlannerFields(ctx);
+}
+
+function plannerPayloadFromForm(ctx, settings, clampInt) {
+  const { ui } = ctx;
+  const existing = settings?.planner && typeof settings.planner === 'object' ? settings.planner : {};
+  const existingLlm =
+    existing.llm && typeof existing.llm === 'object' && !Array.isArray(existing.llm) ? existing.llm : {};
+  const source = ui.setPlannerSource?.value === 'api' ? 'api' : 'local';
+  const api = plannerApiForm(ctx);
+  const formApiTimeout = Number(existingLlm.api?.timeoutMs) || api.timeoutMs;
+  const payload = {
+    ...existing,
+    llm: {
+      ...existingLlm,
+      enabled: 'auto',
+      source,
+      harnessId:
+        source === 'local'
+          ? String(ui.setPlannerHarness?.value || '')
+          : typeof existingLlm.harnessId === 'string'
+            ? existingLlm.harnessId
+            : '',
+      timeoutMs: clampInt(ui.setPlannerTimeout?.value, 1, 120, 75) * 1000,
+      api:
+        source === 'api'
+          ? {
+              provider: api.provider,
+              baseUrl: api.baseUrl,
+              model: api.model,
+              timeoutMs: Math.max(3000, Math.min(120_000, Number(formApiTimeout) || 30_000)),
+            }
+          : existingLlm.api && typeof existingLlm.api === 'object'
+            ? { ...existingLlm.api }
+            : { provider: 'deepseek', baseUrl: '', model: '', timeoutMs: 30_000 },
+    },
+    classifier:
+      existing.classifier && typeof existing.classifier === 'object'
+        ? { ...existing.classifier }
+        : { enabled: true, timeoutMs: 15_000 },
+  };
+  const key = String(ui.setPlannerApiKey?.value || '').trim();
+  if (key) payload.llm.apiKey = key;
+  return payload;
+}
+
+async function testPlannerFromSettings(ctx) {
+  const { ui, request, errorText } = ctx;
+  if (!ui.plannerTestBtn || ui.plannerTestBtn.disabled) return;
+  const api = plannerApiForm(ctx);
+  const key = String(ui.setPlannerApiKey?.value || '').trim();
+  if (!api.model) {
+    setPlannerNote(ctx, t('请先填写模型名。'), 'error');
+    ui.setPlannerApiModel?.focus();
+    return;
+  }
+  if (api.provider === 'custom' && !api.baseUrl) {
+    setPlannerNote(ctx, t('自定义 API 需要填写 Base URL。'), 'error');
+    ui.setPlannerApiBase?.focus();
+    return;
+  }
+  ui.plannerTestBtn.disabled = true;
+  ui.plannerTestBtn.setAttribute('aria-busy', 'true');
+  setPlannerNote(ctx, t('正在测试连接…'));
+  try {
+    const data = await request('/api/planner/test', {
+      method: 'POST',
+      body: {
+        ...api,
+        ...(key ? { apiKey: key } : {}),
+        timeoutMs: 20_000,
+      },
+      timeout: 30_000,
+    });
+    if (data?.ok === true) {
+      setPlannerNote(ctx, t('连接成功（{ms} 毫秒）', { ms: Number(data.durationMs) || 0 }), 'ok');
+    } else {
+      setPlannerNote(ctx, t(String(data?.message || '连接失败')), 'error');
+    }
+  } catch (error) {
+    if (error?.code !== 'unauthorized') setPlannerNote(ctx, errorText(error), 'error');
+  } finally {
+    ui.plannerTestBtn.disabled = false;
+    ui.plannerTestBtn.removeAttribute('aria-busy');
+  }
+}
+
 // eslint-disable-next-line complexity -- 打开设置时逐项回填既有控件，线性分支集中在此
 function openSettings(ctx) {
   const { state, ui, prefs, clampInt } = ctx;
   const settings = state.settings || {};
+  fillPlannerSettings(ctx, settings, clampInt);
   const version = state.app?.version || '';
   const label = version ? `v${version}` : '';
   ui.settingsVersion.textContent = label || '—';
@@ -989,6 +1162,15 @@ async function saveSettings(ctx) {
     // 0 = 永久保留。只影响产物索引的元数据，不动工作区里的文件。
     artifactRetentionDays: clampInt(ui.setArtifactDays.value, 0, 3650, 30),
     synthesizeByDefault: ui.setSynth.checked,
+    simpleAutoRun: ui.setSimpleAutoRun ? ui.setSimpleAutoRun.checked : true,
+    // 规划模型与自有 API：密钥只在用户输入新值时随请求写入，不回显。
+    planner: plannerPayloadFromForm(ctx, state.settings, clampInt),
+    onboarding: {
+      plannerDone:
+        state.settings?.onboarding?.plannerDone === true ||
+        ui.setPlannerSource?.value === 'api' ||
+        Boolean(ui.setPlannerHarness?.value),
+    },
     // 只是「允许申请」的开关，保存它不会给任何一次运行发权限。
     allowFullAccess: ui.setAllowFullAccess.checked,
     // 启动时自动恢复可安全续跑的运行。默认关闭，只对常驻服务生效。
@@ -1045,6 +1227,19 @@ async function saveSettings(ctx) {
   };
   const previousLocale = state.settings?.locale === 'en' ? 'en' : 'zh';
   const previousDefaultSynth = state.settings?.synthesizeByDefault !== false;
+  if (ui.setPlannerSource?.value === 'api') {
+    const plannerApi = plannerApiForm(ctx);
+    if (!plannerApi.model) {
+      ui.settingsNote.textContent = t('请填写规划 API 的模型名。');
+      ui.setPlannerApiModel?.focus();
+      return;
+    }
+    if (plannerApi.provider === 'custom' && !plannerApi.baseUrl) {
+      ui.settingsNote.textContent = t('自定义 API 需要填写 Base URL。');
+      ui.setPlannerApiBase?.focus();
+      return;
+    }
+  }
 
   ui.saveSettings.disabled = true;
   ui.settingsNote.textContent = '';
@@ -1054,6 +1249,7 @@ async function saveSettings(ctx) {
     if (!reloadOk) return;
     const data = await request('/api/settings', { method: 'PATCH', body: next });
     state.settings = data.settings;
+    if (data.secrets && typeof data.secrets === 'object') state.secrets = data.secrets;
     state.historyLimit = clampInt(data.settings.historyLimit, 4, 40, 12);
     applyTheme(data.settings.theme);
     renderHistory();
@@ -1231,10 +1427,32 @@ async function clearLogs(ctx) {
   }
 }
 
+// eslint-disable-next-line complexity -- 设置页事件绑定集中一处，规划模型/测试连接分支与既有绑定线性排列。
 function bind(ctx) {
   const { ui } = ctx;
   bindWorkingDir(ctx);
   ui.openSettings.addEventListener('click', () => openSettings(ctx));
+  ui.setPlannerSource?.addEventListener('change', () => {
+    setPlannerNote(ctx, '');
+    syncPlannerFields(ctx);
+  });
+  ui.setPlannerApiProvider?.addEventListener('change', () => {
+    if (ui.setPlannerApiBase) {
+      const provider = ui.setPlannerApiProvider.value;
+      if (provider === 'deepseek') ui.setPlannerApiBase.value = '';
+      else if (provider === 'openai') ui.setPlannerApiBase.value = '';
+      else if (/api\.(?:deepseek|openai)\.com/i.test(ui.setPlannerApiBase.value))
+        ui.setPlannerApiBase.value = '';
+    }
+    syncPlannerFields(ctx);
+  });
+  ui.plannerTestBtn?.addEventListener('click', () => {
+    testPlannerFromSettings(ctx).catch((error) => {
+      if (error?.code !== 'unauthorized') {
+        ctx.notify?.(ctx.errorText?.(error) || String(error), 'error');
+      }
+    });
+  });
 
   /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
   bindSettingsNav(ctx);

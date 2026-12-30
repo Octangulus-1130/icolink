@@ -28,6 +28,7 @@ import {
 import { DECISION_GATE_DEFAULT, sanitizeDecisionGateSettings } from './decision-gate.js';
 import { EVENTS_PERSIST_DEFAULT, sanitizeEventsSettings } from './event-spill.js';
 import { DEFAULT_EMPIRICAL_SCORING, sanitizeEmpiricalScoring } from './harness-score/policy.js';
+import { sanitizePlannerApiConfig } from './planner/api.js';
 
 export { bridgePlan, bridgeSuggestedFor, decideBridge, endpointProtocolOf };
 import {
@@ -129,10 +130,23 @@ function defaultSettings() {
     legacyEnvPassthrough: [],
     // P2-5：单步展示/上下文输出软上限（超过先截断落盘继续跑，默认保持 2 MB 安全上限）。
     stepOutputLimitChars: 2_000_000,
-    // 规划器（Phase 1）：LLM 规划默认 auto（仅复杂/长提示时调用一次、超时 45s、可关闭）。
+    // 规划器（G3）：LLM 规划默认 auto（复杂/开放式需求调用）、超时放宽到 75s（可配 1–120s）、可关闭。
     planner: {
-      llm: { enabled: 'auto', harnessId: '', timeoutMs: 45000, maxPromptChars: 6000, maxOutputChars: 24000 },
+      llm: {
+        enabled: 'auto',
+        source: 'local',
+        harnessId: '',
+        timeoutMs: 75000,
+        maxPromptChars: 6000,
+        maxOutputChars: 24000,
+        api: sanitizePlannerApiConfig(null),
+      },
+      classifier: { enabled: true, timeoutMs: 15000 },
     },
+    // G3.3：简单只读/纯回答任务由主界面显式请求时直接运行；可在设置里关闭。
+    simpleAutoRun: true,
+    // G3.2：首次使用引导是否已完成（跳过/接入 API/选择本机模型后为 true）。
+    onboarding: { plannerDone: false },
     // P1-4：启动后/每日静默检查更新（可关闭，不自动安装；失败静默）。
     autoCheckUpdates: true,
   };
@@ -142,10 +156,15 @@ function sanitizePlannerSettings(raw) {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const llmRaw = source.llm && typeof source.llm === 'object' && !Array.isArray(source.llm) ? source.llm : {};
   const enabled = llmRaw.enabled === 'off' ? 'off' : llmRaw.enabled === 'on' ? 'on' : 'auto';
-  const timeout = clampInt(llmRaw.timeoutMs, 1000, 120_000, 45000);
+  const sourceMode = llmRaw.source === 'api' ? 'api' : 'local';
+  const timeout = clampInt(llmRaw.timeoutMs, 1000, 120_000, 75000);
   const maxPromptChars = clampInt(llmRaw.maxPromptChars, 1000, 6000, 6000);
   const maxOutputChars = clampInt(llmRaw.maxOutputChars, 1000, 24000, 24000);
   const harnessId = typeof llmRaw.harnessId === 'string' ? llmRaw.harnessId.trim().slice(0, 40) : '';
+  const classifierRaw =
+    source.classifier && typeof source.classifier === 'object' && !Array.isArray(source.classifier)
+      ? source.classifier
+      : {};
   const thresholdsRaw = source.thresholds && typeof source.thresholds === 'object' ? source.thresholds : {};
   const thresholds = {};
   for (const key of ['simpleMax', 'moduleMax', 'llmMin']) {
@@ -153,9 +172,26 @@ function sanitizePlannerSettings(raw) {
     if (Number.isInteger(n) && n >= 0 && n <= 10) thresholds[key] = n;
   }
   return {
-    llm: { enabled, harnessId, timeoutMs: timeout, maxPromptChars, maxOutputChars },
+    llm: {
+      enabled,
+      source: sourceMode,
+      harnessId,
+      timeoutMs: timeout,
+      maxPromptChars,
+      maxOutputChars,
+      api: sanitizePlannerApiConfig(llmRaw.api),
+    },
+    classifier: {
+      enabled: classifierRaw.enabled !== false,
+      timeoutMs: clampInt(classifierRaw.timeoutMs, 3000, 30_000, 15_000),
+    },
     ...(Object.keys(thresholds).length ? { thresholds } : {}),
   };
+}
+
+function sanitizeOnboardingSettings(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return { plannerDone: source.plannerDone === true };
 }
 
 /**
@@ -339,6 +375,8 @@ function sanitizeSettings(raw) {
     autoCheckUpdates:
       typeof source.autoCheckUpdates === 'boolean' ? source.autoCheckUpdates : base.autoCheckUpdates,
     planner: sanitizePlannerSettings(source.planner),
+    simpleAutoRun: source.simpleAutoRun !== false,
+    onboarding: sanitizeOnboardingSettings(source.onboarding),
   };
 }
 
@@ -915,6 +953,12 @@ export class ConfigStore {
     else delete this.data.secrets[key];
     this.save();
     return { key, configured: Boolean(clean) };
+  }
+
+  /** G3.2：规划 API Key 只供服务端规划客户端读取，绝不通过任何 API 回传。 */
+  plannerApiKey() {
+    const raw = this.data?.secrets?.ICOLINK_PLANNER_API_KEY;
+    return typeof raw === 'string' ? raw.trim() : '';
   }
 
   /**

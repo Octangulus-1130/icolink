@@ -115,6 +115,10 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/projects.js', ['app/controllers/projects.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/harnesses.js', ['app/controllers/harnesses.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/settings.js', ['app/controllers/settings.js', 'text/javascript; charset=utf-8']],
+  [
+    '/app/controllers/planner-onboarding.js',
+    ['app/controllers/planner-onboarding.js', 'text/javascript; charset=utf-8'],
+  ],
   ['/app/controllers/working-dir.js', ['app/controllers/working-dir.js', 'text/javascript; charset=utf-8']],
   ['/app/settings-nav.js', ['app/settings-nav.js', 'text/javascript; charset=utf-8']],
   ['/project-scope.js', ['project-scope.js', 'text/javascript; charset=utf-8']],

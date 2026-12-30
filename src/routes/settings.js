@@ -5,12 +5,72 @@
  * 检测用模块内的 in-flight promise 合并重复点击，避免叠加子进程。
  */
 
-import { HttpError } from '../security.js';
+/* eslint-disable max-lines-per-function -- 设置路由按 method/pathname 线性分派，拆分反而增加跳转成本。 */
+import { HttpError, authorizeCwd } from '../security.js';
 import { clearDetectCache } from '../registry.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { applyBaseline, baselineSummary, restoreBaseline } from '../safety-baseline.js';
 import { probeLimitRuntime } from '../sandbox/limits.js';
+import { sanitizePlannerApiConfig, testPlannerConnection } from '../planner/api.js';
+
+function sanitizeKeyInput(value) {
+  if (typeof value !== 'string') return undefined;
+  if (/[\u0000\r\n]/.test(value)) return undefined;
+  return value.trim().slice(0, 200);
+}
+
+/** 从设置 PATCH 里剥出只写密钥：返回不含 apiKey 的 patch 与待写入的密钥值。 */
+function extractPlannerApiKey(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { patch: body, key: undefined, present: false, invalid: false };
+  }
+  let key;
+  let present = false;
+  let invalid = false;
+  const capture = (raw) => {
+    present = true;
+    const clean = sanitizeKeyInput(raw);
+    if (clean === undefined) invalid = true;
+    else key = clean;
+  };
+  const patch = { ...body };
+  if (Object.prototype.hasOwnProperty.call(patch, 'plannerApiKey')) {
+    capture(patch.plannerApiKey);
+    delete patch.plannerApiKey;
+  }
+  if (patch.planner && typeof patch.planner === 'object' && !Array.isArray(patch.planner)) {
+    const planner = { ...patch.planner };
+    if (Object.prototype.hasOwnProperty.call(planner, 'apiKey')) {
+      capture(planner.apiKey);
+      delete planner.apiKey;
+    }
+    if (planner.llm && typeof planner.llm === 'object' && !Array.isArray(planner.llm)) {
+      const llm = { ...planner.llm };
+      if (Object.prototype.hasOwnProperty.call(llm, 'apiKey')) {
+        capture(llm.apiKey);
+        delete llm.apiKey;
+      }
+      planner.llm = llm;
+    }
+    patch.planner = planner;
+  }
+  return { patch, key, present, invalid };
+}
+
+function plannerAudit(core, event, detail = {}, outcome = 'ok') {
+  try {
+    core.audit?.append?.({
+      type: 'planner',
+      event,
+      actor: { kind: 'user' },
+      outcome,
+      detail: { ...detail },
+    });
+  } catch {
+    /* 审计失败不阻断设置保存 */
+  }
+}
 
 export function createSettingsRoutes({ core, publicHarness }) {
   // 同一时刻只跑一次检测，后来者复用在跑的那次结果。
@@ -108,11 +168,93 @@ export function createSettingsRoutes({ core, publicHarness }) {
       return true;
     }
 
-    if (pathname === '/api/settings' && method === 'PATCH') {
+    if (pathname === '/api/planner/test' && method === 'POST') {
       const body = await readJsonBody(req);
+      const apiInput = body?.api && typeof body.api === 'object' ? body.api : body;
+      const api = {
+        provider: apiInput.provider,
+        baseUrl: apiInput.baseUrl,
+        model: apiInput.model,
+        timeoutMs: apiInput.timeoutMs,
+      };
+      const safeApi = sanitizePlannerApiConfig(api);
+      const keyProvided =
+        Object.prototype.hasOwnProperty.call(body || {}, 'apiKey') ||
+        Object.prototype.hasOwnProperty.call(apiInput || {}, 'apiKey');
+      const rawInlineKey = body?.apiKey ?? apiInput?.apiKey;
+      const inlineKey = sanitizeKeyInput(rawInlineKey);
+      if (keyProvided && rawInlineKey !== undefined && rawInlineKey !== '' && inlineKey === undefined) {
+        plannerAudit(
+          core,
+          'planner.api_tested',
+          {
+            ok: false,
+            code: 'planner_key_invalid',
+            provider: safeApi.provider,
+            model: safeApi.model,
+            durationMs: 0,
+          },
+          'failed',
+        );
+        sendJson(res, 200, {
+          ok: false,
+          code: 'planner_key_invalid',
+          message: 'API Key 格式不合法',
+          durationMs: 0,
+          provider: '',
+          model: '',
+        });
+        return true;
+      }
+      const key = inlineKey
+        ? inlineKey
+        : typeof core.config.plannerApiKey === 'function'
+          ? core.config.plannerApiKey()
+          : '';
+      const result = await testPlannerConnection({
+        api,
+        apiKey: key,
+        timeoutMs: body?.timeoutMs || apiInput.timeoutMs || 15_000,
+      });
+      plannerAudit(
+        core,
+        'planner.api_tested',
+        {
+          ok: result.ok === true,
+          code: result.code || '',
+          provider: safeApi.provider || '',
+          model: safeApi.model || '',
+          durationMs: Number(result.durationMs) || 0,
+        },
+        result.ok === true ? 'ok' : 'failed',
+      );
+      sendJson(res, 200, {
+        ok: result.ok === true,
+        code: result.code || '',
+        message: result.message || '',
+        durationMs: Number(result.durationMs) || 0,
+        provider: result.provider || '',
+        model: result.model || '',
+      });
+      return true;
+    }
+
+    if (pathname === '/api/settings' && method === 'PATCH') {
+      const rawBody = await readJsonBody(req);
+      const {
+        patch,
+        key: plannerKey,
+        present: plannerKeyPresent,
+        invalid: plannerKeyInvalid,
+      } = extractPlannerApiKey(rawBody);
+      const body = patch;
+      if (plannerKeyInvalid) {
+        throw new HttpError(400, 'API Key 格式不合法', 'planner_key_invalid');
+      }
       const before = core.config.settings.historyRetentionRuns;
       const beforeAudit = core.config.settings.auditRetentionDays;
       const beforeFull = core.config.settings.allowFullAccess === true;
+      const beforePlanner = core.config.settings.planner || {};
       // 沙箱与资源上限的「降级」比开完全访问更隐蔽：required→off 之后每次
       // 运行都裸跑，而界面上只是少了一行提示。变更必须进审计。
       const beforeSandbox = core.config.settings.sandbox?.mode || 'off';
@@ -120,7 +262,44 @@ export function createSettingsRoutes({ core, publicHarness }) {
       const beforeRoots = Array.isArray(core.config.settings.workspaceRoots)
         ? core.config.settings.workspaceRoots.length
         : 0;
-      const settings = core.config.updateSettings(body);
+      const settingsPatch = { ...(body || {}) };
+      delete settingsPatch.cwd;
+      // G3.1 / 原子性：在写入配置或密钥前先校验 cwd 是否存在且在允许范围；
+      // 不存在/过宽（例如 C:\）直接拒绝，不留下“报错但配置已改”的半保存状态。
+      let resolvedCwd;
+      if (Object.prototype.hasOwnProperty.call(rawBody || {}, 'cwd') && typeof rawBody.cwd === 'string') {
+        const wanted = rawBody.cwd.trim();
+        if (wanted) {
+          const candidateRoots = Array.isArray(settingsPatch.workspaceRoots)
+            ? settingsPatch.workspaceRoots.filter((root) => typeof root === 'string' && root.trim())
+            : Array.isArray(core.config.settings.workspaceRoots)
+              ? core.config.settings.workspaceRoots
+              : [];
+          resolvedCwd = authorizeCwd(wanted, candidateRoots).real;
+        } else {
+          resolvedCwd = '';
+        }
+      }
+      const settings = core.config.updateSettings(settingsPatch);
+      if (plannerKeyPresent && plannerKey !== undefined) {
+        core.config.setSecret?.('ICOLINK_PLANNER_API_KEY', plannerKey);
+      }
+      const plannerChanged =
+        JSON.stringify(beforePlanner) !== JSON.stringify(settings.planner || {}) || plannerKeyPresent;
+      if (plannerChanged) {
+        const llm = settings.planner?.llm || {};
+        plannerAudit(core, 'planner.config_changed', {
+          source: llm.source === 'api' ? 'api' : 'local',
+          harnessId: llm.harnessId || '',
+          provider: llm.api?.provider || '',
+          model: llm.api?.model || '',
+          timeoutMs: Number(llm.timeoutMs) || 0,
+          hasApiKey: Boolean(
+            typeof core.config.plannerApiKey === 'function' ? core.config.plannerApiKey() : '',
+          ),
+          onboardingDone: settings.onboarding?.plannerDone === true,
+        });
+      }
       // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
       // 「保存成功，但历史还是 40 条」，下次启动才变。
       let retention = null;
@@ -192,7 +371,15 @@ export function createSettingsRoutes({ core, publicHarness }) {
         /* 不影响设置保存 */
       }
       // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
-      sendJson(res, 200, { settings, retention, audit: auditPruned });
+      sendJson(res, 200, {
+        settings,
+        retention,
+        audit: auditPruned,
+        ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+        ...(typeof core.config.secretsSummary === 'function'
+          ? { secrets: core.config.secretsSummary() }
+          : {}),
+      });
       return true;
     }
 

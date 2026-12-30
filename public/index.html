@@ -1145,6 +1145,13 @@
                     点开模型选择器可以调整参与模型（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。
                   </li>
                   <li
+                    data-i18n="写需求后先由规划模型判断复杂度：简单单步/只读问答在「简单任务直接运行」开启时会直接运行，不出计划卡与确认；涉及软件、代码、文件、系统、优化、设计、计划等复杂任务会拆成 3–7 步具体计划（含步骤描述、执行者与依赖），在计划卡确认后才会运行。规划模型或自有 API 可在首次引导与设置「规划模型」里选择。"
+                  >
+                    写需求后先由规划模型判断复杂度：简单单步/只读问答在「简单任务直接运行」开启时会直接运行，不出计划卡与确认；涉及软件、代码、文件、系统、优化、设计、计划等复杂任务会拆成
+                    3–7 步具体计划（含步骤描述、执行者与依赖），在计划卡确认后才会运行。规划模型或自有 API
+                    可在首次引导与设置「规划模型」里选择。
+                  </li>
+                  <li
                     data-i18n="点「发送」或按回车先生成计划卡与右侧草稿图；在计划卡里确认或手动编辑后，点「确认并运行」才会启动；运行后右侧切到只读运行图，左侧保留每轮对话，顶部保留质量、材料、产出、运行工作空间与黑板；运行菜单里是续跑、存为模板、分支与导出。"
                   >
                     点「发送」或按回车先生成计划卡与右侧草稿图；在计划卡里确认或手动编辑后，点「确认并运行」才会启动；运行后右侧切到只读运行图，左侧保留每轮对话，顶部保留质量、材料、产出、运行工作空间与黑板；运行菜单里是续跑、存为模板、分支与导出。
@@ -1348,9 +1355,22 @@
                 <h3 data-i18n="工作目录与隔离">工作目录与隔离</h3>
                 <ul class="tour-list">
                   <li
+                    data-i18n="规划模型在设置「运行与执行 → 规划模型」里：可选本机已安装模型或自有 OpenAI 兼容 API（DeepSeek / OpenAI / 自定义 Base URL + 模型名 + API Key），可改超时并测试连接；API Key 只写不回显。首次使用会在空会话主区显示非模态欢迎设置卡，可接入 API、先用本机模型或暂时跳过，之后随时可改。"
+                  >
+                    规划模型在设置「运行与执行 → 规划模型」里：可选本机已安装模型或自有 OpenAI 兼容
+                    API（DeepSeek / OpenAI / 自定义 Base URL + 模型名 + API Key），可改超时并测试连接；API Key
+                    只写不回显。首次使用会在空会话主区显示非模态欢迎设置卡，可接入
+                    API、先用本机模型或暂时跳过，之后随时可改。
+                  </li>
+                  <li
                     data-i18n="工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。"
                   >
                     工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。
+                  </li>
+                  <li
+                    data-i18n="输入区下方的工作目录标签只显示目录名、完整路径在悬停提示里；点开可填已保存根的子目录或新目录，保存时由服务端校验目录存在且允许，不存在或范围过宽会在弹窗内联报错且不改当前目录；刷新后保持当前目录。"
+                  >
+                    输入区下方的工作目录标签只显示目录名、完整路径在悬停提示里；点开可填已保存根的子目录或新目录，保存时由服务端校验目录存在且允许，不存在或范围过宽会在弹窗内联报错且不改当前目录；刷新后保持当前目录。
                   </li>
                   <li
                     data-i18n="全局允许开关在设置的权限分类中（默认关闭）；打开后输入区会出现「本次完全访问」单次入口，每次任务单独勾选并在发送前确认，确认运行后生效，发送后自动复位，自动化与续规划不继承。"
@@ -4377,6 +4397,96 @@
                   </span>
                 </label>
               </div>
+            </section>
+            <section class="field-group" id="settings-planner-group">
+              <h3 data-i18n="规划模型">规划模型</h3>
+              <p
+                class="field-note"
+                data-i18n="用来拆解复杂任务和判断任务简单或复杂；API Key 只写入本机，不回显。"
+              >
+                用来拆解复杂任务和判断任务简单或复杂；API Key 只写入本机，不回显。
+              </p>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="规划模型来源">规划模型来源</span>
+                  <select id="set-planner-source">
+                    <option value="local" data-i18n="本机已安装模型">本机已安装模型</option>
+                    <option value="api" data-i18n="自有 API 模型（OpenAI 兼容）">
+                      自有 API 模型（OpenAI 兼容）
+                    </option>
+                  </select>
+                </label>
+                <label class="field" id="set-planner-harness-field">
+                  <span data-i18n="本机规划模型">本机规划模型</span>
+                  <select id="set-planner-harness"></select>
+                </label>
+                <label class="field">
+                  <span data-i18n="规划超时（秒）">规划超时（秒）</span>
+                  <input
+                    type="number"
+                    id="set-planner-timeout"
+                    min="1"
+                    max="120"
+                    step="1"
+                    inputmode="numeric"
+                  />
+                </label>
+              </div>
+              <div class="field-row" id="set-planner-api-fields" hidden>
+                <label class="field">
+                  <span data-i18n="API 服务">API 服务</span>
+                  <select id="set-planner-api-provider">
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="custom" data-i18n="自定义">自定义</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="Base URL（可选，自定义时必填）">Base URL（可选，自定义时必填）</span>
+                  <input
+                    type="url"
+                    id="set-planner-api-base"
+                    spellcheck="false"
+                    placeholder="https://api.deepseek.com/v1"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="模型名">模型名</span>
+                  <input
+                    type="text"
+                    id="set-planner-api-model"
+                    spellcheck="false"
+                    placeholder="例如 deepseek-chat"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="API Key（只写不回显）">API Key（只写不回显）</span>
+                  <input
+                    type="password"
+                    id="set-planner-api-key"
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    placeholder="留空表示不修改"
+                    data-i18n-placeholder="留空表示不修改"
+                  />
+                </label>
+              </div>
+              <div class="field-row" id="set-planner-api-actions" hidden>
+                <button type="button" class="btn btn-quiet btn-sm" id="planner-test-btn" data-i18n="测试连接">
+                  测试连接
+                </button>
+                <span class="field-note" id="set-planner-note" role="status"></span>
+              </div>
+              <label class="check check-inline settings-check-row">
+                <input type="checkbox" id="set-simple-auto-run" />
+                <span data-i18n="简单任务直接运行（不弹计划卡）">简单任务直接运行（不弹计划卡）</span>
+              </label>
+              <p
+                class="field-note"
+                data-i18n="只有明确单步、只读或纯回答的任务才会直接运行；涉及软件、代码、文件、系统或优化等复杂任务仍会先给出多步计划让你确认。"
+              >
+                只有明确单步、只读或纯回答的任务才会直接运行；涉及软件、代码、文件、系统或优化等复杂任务仍会先给出多步计划让你确认。
+              </p>
             </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>

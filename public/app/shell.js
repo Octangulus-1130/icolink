@@ -23,6 +23,7 @@ import { createScoresController } from './controllers/scores.js';
 import { createProjectsController } from './controllers/projects.js';
 import { createHarnessesController } from './controllers/harnesses.js';
 import { createSettingsController } from './controllers/settings.js';
+import { createPlannerOnboardingController } from './controllers/planner-onboarding.js';
 import { createExportController } from './controllers/export.js';
 import { createComposerController } from './controllers/composer.js';
 import { createBudgetController } from './controllers/budget.js';
@@ -88,7 +89,8 @@ let runViewController = null,
 let approvalCards = null,
   askUserCards = null,
   inboxController = null,
-  blackboardSummary = null;
+  blackboardSummary = null,
+  plannerOnboardingController = null;
 let currentView = '',
   switchingView = false;
 let lastInboxRunSig = '';
@@ -251,7 +253,8 @@ function toggleSidebar(force, persist = true) {
 
 /** 空状态不再放说明或首次使用卡片：内容统一在 ? 使用指南里。 */
 function renderEmpty() {
-  // 保留钩子给 composer：没有运行时的空舞台由 CSS 自然留白。
+  // 空会话主区只承载克制的首次引导卡（非模态、可跳过）；没有引导时保持为空。
+  plannerOnboardingController?.render?.();
 }
 
 /** 当前视图的「未保存守卫」。没有守卫或没有改动就返回 null。 */
@@ -691,6 +694,12 @@ function createViewControllers() {
     hasUnsavedRightEdit: (nodeId) => workbenchController?.hasUnsavedRightEdit?.(nodeId) === true,
     warnUnsavedRightEdit: () => workbenchController?.warnUnsavedRightEdit?.(),
     shouldAdoptDraftEvents: () => workbenchController?.shouldAdoptDraftEvents?.() === true,
+    openPlannerSettings: () => {
+      settingsController?.open?.();
+      window.setTimeout(() => {
+        document.getElementById('settings-planner-group')?.scrollIntoView?.({ block: 'center' });
+      }, 60);
+    },
     onDraftReady: () => {
       composerController.refresh();
     },
@@ -933,6 +942,14 @@ function createHarnessAndProjectControllers() {
     dirtyGuard,
   });
   settingsController.bind();
+  plannerOnboardingController = createPlannerOnboardingController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    refreshComposer: () => composerController?.refresh?.(),
+  });
   doctorController = createDoctorController({
     request: api,
     notify: toast,

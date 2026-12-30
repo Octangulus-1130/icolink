@@ -244,6 +244,8 @@ export function sanitizeModel(value) {
 
 /** 只接受预设声明过的密钥名，避免配置文件变成任意环境变量的注入点。 */
 export const SECRET_KEYS = new Set(PRESETS.flatMap((preset) => preset.auth?.envKeys || []));
+// G3.2：规划模型自有 API Key 独立存放，只供规划客户端使用，不作为任何 Harness 的环境变量。
+SECRET_KEYS.add('ICOLINK_PLANNER_API_KEY');
 
 export function sanitizeSecretValue(value) {
   if (typeof value !== 'string') return undefined;

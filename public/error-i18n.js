@@ -60,6 +60,7 @@ const EN = {
   full_access_disabled: 'Full access is disabled in settings; enable it before granting it to a single run.',
   full_access_unacknowledged: 'Full access requires explicit acknowledgement for every run.',
   full_access_not_requested: 'This plan did not request full access; tick it in the composer and send again.',
+  planner_key_invalid: 'Invalid API key format.',
   thread_active: 'This topic is still running; wait for this turn to finish first.',
   thread_busy: 'This topic is preparing its next turn; try again in a moment.',
   task_missing: 'This task does not exist.',

@@ -241,6 +241,7 @@ function makeCore(dir) {
     budget: {},
     theme: 'system',
     locale: 'zh',
+    onboarding: { plannerDone: true },
   });
 
   const workflows = new WorkflowStore(path.join(dir, 'workflows.json'));

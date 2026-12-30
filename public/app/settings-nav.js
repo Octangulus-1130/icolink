@@ -128,7 +128,7 @@ export function bindSettingsNav(ctx) {
     const target = document.getElementById(button.dataset.settingsJump);
     if (!target || target.hidden) return;
     setActiveSettingsCategory(ctx, target.id);
-    jumpUntil = Date.now() + 700;
+    jumpUntil = Date.now() + 1100;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     target.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
   });
