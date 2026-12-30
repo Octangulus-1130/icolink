@@ -614,3 +614,221 @@ dialog.sheet button:focus-visible {
     margin-left: 0;
   }
 }
+
+/* ── H1.2 「向你提问」卡：线程内联、无模态、亮/暗/390 不溢出 ────── */
+.stage > .ask-user-cards {
+  width: 100%;
+  max-width: 860px;
+  margin-left: auto;
+  margin-right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-user-cards[hidden] {
+  display: none !important;
+}
+.ask-user-card {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--separator-strong);
+  border-left: 2px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--content);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-ui);
+  min-width: 0;
+}
+.ask-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.ask-title-wrap {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ask-title {
+  font: 600 13px/1.4 var(--font-ui);
+  color: var(--content);
+  overflow-wrap: anywhere;
+}
+.ask-badge {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--separator-strong);
+  background: transparent;
+  color: var(--content-2);
+  font: 500 12px/1.4 var(--font-ui);
+  white-space: nowrap;
+}
+.ask-badge[data-status='answered'] {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--separator-strong));
+  color: var(--accent-text);
+}
+.ask-question {
+  margin: 0;
+  font: 500 14px/1.5 var(--font-ui);
+  color: var(--content);
+  overflow-wrap: anywhere;
+}
+.ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ask-option {
+  appearance: none;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--content);
+  font: 500 13px/1.4 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ask-option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--content-3) 10%, var(--surface));
+}
+.ask-option.is-selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.ask-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ask-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ask-recommended {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--separator-strong);
+  color: var(--content-3);
+  font: 400 11px/1.5 var(--font-ui);
+  white-space: nowrap;
+}
+.ask-option-desc {
+  color: var(--content-3);
+  font: 400 12px/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.ask-hint {
+  margin: 0;
+  color: var(--content-3);
+  font: 400 12px/1.5 var(--font-ui);
+}
+.ask-free-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ask-free-label {
+  color: var(--content-2);
+  font: 500 12px/1.4 var(--font-ui);
+}
+.ask-free-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--content);
+  font: 400 13px/1.5 var(--font-ui);
+  resize: vertical;
+}
+.ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ask-result,
+.ask-notice {
+  margin: 0;
+  color: var(--content-2);
+  font: 400 13px/1.5 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.ask-error {
+  margin: 0;
+  color: var(--danger, #b42318);
+  font: 400 12px/1.5 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.plan-editor-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.plan-editor-check input {
+  width: auto;
+}
+.inbox-ask-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.inbox-ask-option {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* ── H1.3 模型实时活动行：仅一行克制状态，不铺日志 ─────────────── */
+.ch-activity {
+  margin: 0;
+  padding: 0 2px 2px 30px;
+  color: var(--content-3);
+  font: 400 12px/1.5 var(--font-ui);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ch-activity[hidden] {
+  display: none !important;
+}
+.rt-activity {
+  display: block;
+  color: var(--content-3);
+  font: 400 12px/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.rt-activity[hidden] {
+  display: none !important;
+}
+@media (max-width: 480px) {
+  .ask-user-card {
+    padding: 9px 10px;
+  }
+  .ask-option {
+    flex: 1 1 100%;
+  }
+  .ch-activity {
+    padding-left: 4px;
+  }
+}

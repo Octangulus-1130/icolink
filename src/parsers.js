@@ -13,6 +13,7 @@
  */
 
 const MAX_LINE = 1_000_000;
+import { summarizeToolInput } from './activity.js';
 
 function pushSegment(list, stream, text) {
   if (!text) return;
@@ -223,7 +224,8 @@ function createDegradeReporter(onDegrade) {
   };
 }
 
-function createClaudeJsonParser({ onTool = null, onUsage = null, onDegrade = null } = {}) {
+// eslint-disable-next-line max-lines-per-function -- 解析器含工具活动/思考/usage/降级旁路，集中一处。
+function createClaudeJsonParser({ onTool = null, onUsage = null, onDegrade = null, onActivity = null } = {}) {
   let rest = '';
   let sawMainText = false;
   let sawResult = false;
@@ -256,9 +258,26 @@ function createClaudeJsonParser({ onTool = null, onUsage = null, onDegrade = nul
     }
   }
 
+  /** H1.3 活动摘要是旁路：只报当前工具动作，不携带参数正文整体。 */
+  function reportActivity(info) {
+    if (typeof onActivity !== 'function') return;
+    try {
+      onActivity(info);
+    } catch {
+      // 活动上报失败不影响正文解析。
+    }
+  }
+
   function visitBlock(block) {
     if (!block || typeof block !== 'object') return;
     if (block.type === 'tool_use' && typeof block.name === 'string') {
+      const summary = summarizeToolInput(block.name, block.input);
+      reportActivity({
+        type: 'tool_start',
+        name: block.name.slice(0, 60),
+        kind: summary.kind,
+        detail: summary.detail,
+      });
       pending.set(String(block.id || ''), {
         name: block.name.slice(0, 60),
         argKeys: argKeysOf(block.input),
@@ -271,6 +290,7 @@ function createClaudeJsonParser({ onTool = null, onUsage = null, onDegrade = nul
       const start = pending.get(id);
       if (!start) return;
       pending.delete(id);
+      reportActivity({ type: 'tool_end', name: start.name, ok: block.is_error !== true });
       reportTool({
         name: start.name,
         argKeys: start.argKeys,
@@ -583,12 +603,20 @@ export function createDshReasoningParser() {
  * 注意：`--json` 模式下 DSH 不再把思考写到 stderr，推理内容只能从这里拿；
  * 它按 assistant 消息提交时才出现（不是逐字增量），但仍与正文分开。
  */
-export function createDshJsonParser({ onUsage = null, onDegrade = null } = {}) {
+export function createDshJsonParser({ onUsage = null, onDegrade = null, onActivity = null } = {}) {
   let rest = '';
   let sawText = false;
   let usageTotal = 0;
   let usageSteps = 0;
   const reportDegrade = createDegradeReporter(onDegrade);
+  const reportActivity = (info) => {
+    if (typeof onActivity !== 'function') return;
+    try {
+      onActivity(info);
+    } catch {
+      /* 活动上报失败不影响正文 */
+    }
+  };
 
   function noteStepUsage(raw) {
     const tokens = dshUsageTokens(raw);
@@ -608,6 +636,7 @@ export function createDshJsonParser({ onUsage = null, onDegrade = null } = {}) {
     }
   }
 
+  // eslint-disable-next-line complexity -- 逐行事件解析含正文/思考/usage/活动摘要分支。
   function readLine(line) {
     const trimmed = line.trim();
     if (!trimmed) return [];
@@ -626,6 +655,28 @@ export function createDshJsonParser({ onUsage = null, onDegrade = null } = {}) {
     }
     if (event.type === 'thinking' && typeof event.text === 'string' && event.text) {
       return [{ stream: 'think', text: event.text }];
+    }
+    // H1.3：DSH 的 tool_call / tool_result 事件只用于活动摘要，不改变正文。
+    if (event.type === 'tool_call' || event.type === 'tool_use' || event.type === 'function_call') {
+      const name = String(event.name || event.tool || event.tool_name || event.function?.name || '').slice(
+        0,
+        60,
+      );
+      let input = event.input ?? event.arguments ?? event.args ?? event.function?.arguments ?? {};
+      if (typeof input === 'string') {
+        try {
+          input = JSON.parse(input);
+        } catch {
+          input = { command: input };
+        }
+      }
+      const summary = summarizeToolInput(name, input);
+      reportActivity({ type: 'tool_start', name, kind: summary.kind, detail: summary.detail });
+      return [];
+    }
+    if (event.type === 'tool_result' || event.type === 'tool_end') {
+      reportActivity({ type: 'tool_end' });
+      return [];
     }
     if (event.type === 'text' && typeof event.text === 'string' && event.text) {
       sawText = true;
@@ -682,8 +733,11 @@ export function createDshJsonParser({ onUsage = null, onDegrade = null } = {}) {
   };
 }
 
-export function createStreamParser(format, { onTool = null, onUsage = null, onDegrade = null } = {}) {
-  if (format === 'claude-json') return createClaudeJsonParser({ onTool, onUsage, onDegrade });
-  if (format === 'dsh-json') return createDshJsonParser({ onUsage, onDegrade });
+export function createStreamParser(
+  format,
+  { onTool = null, onUsage = null, onDegrade = null, onActivity = null } = {},
+) {
+  if (format === 'claude-json') return createClaudeJsonParser({ onTool, onUsage, onDegrade, onActivity });
+  if (format === 'dsh-json') return createDshJsonParser({ onUsage, onDegrade, onActivity });
   return createPlainParser();
 }

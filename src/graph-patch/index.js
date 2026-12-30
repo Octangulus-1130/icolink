@@ -8,6 +8,7 @@ import {
   RESERVED_NODE_IDS,
 } from '../drafts/schema.js';
 import { normalizeNode, DRAFT_LIMITS } from '../drafts/schema.js';
+import { validateAskUserSpec } from '../ask-user.js';
 
 const ALLOWED_OPS = new Set([
   'addNode',
@@ -72,6 +73,13 @@ const UPDATE_KEYS = new Set([
   'approval',
   'transform',
   'position',
+  'question',
+  'options',
+  'allowMultiple',
+  'allowFreeText',
+  'recommendedId',
+  'timeoutMs',
+  'onTimeout',
 ]);
 
 function fail(code, message, extra = {}) {
@@ -140,6 +148,20 @@ function applyOneOp(state, op, ctx) {
     const nodeKind = typeof raw.kind === 'string' ? raw.kind : 'agent';
     if (!LOGICAL_KINDS.includes(nodeKind))
       return fail('patch_invalid', `不支持的节点类型：${nodeKind.slice(0, 24)}`);
+    if (nodeKind === 'ask_user') {
+      const checked = validateAskUserSpec(
+        raw.askUser && typeof raw.askUser === 'object' ? { askUser: raw.askUser } : raw,
+      );
+      if (!checked.ok) {
+        return fail(
+          checked.problems[0]?.code || 'ask_user_invalid',
+          checked.problems[0]?.message || '向你提问不合法',
+          {
+            problems: checked.problems,
+          },
+        );
+      }
+    }
     const id = typeof raw.id === 'string' && raw.id ? raw.id : nextNodeId(tasks, 'n');
     if (!NODE_ID_RE.test(id) || id.startsWith('__') || RESERVED_NODE_IDS.has(id)) {
       return fail('patch_invalid', '节点 id 不合法或为保留名');
@@ -202,6 +224,26 @@ function applyOneOp(state, op, ctx) {
       (target.reviewPolicy?.independence || 'different-harness') === 'different-harness'
     ) {
       return fail('review_not_independent', '复核者不能与被复核任务使用同一个 Harness');
+    }
+    if (target.kind === 'ask_user') {
+      const checked = validateAskUserSpec({
+        question: target.question,
+        options: target.options,
+        allowMultiple: target.allowMultiple,
+        allowFreeText: target.allowFreeText,
+        recommendedId: target.recommendedId,
+        timeoutMs: target.timeoutMs,
+        onTimeout: target.onTimeout,
+      });
+      if (!checked.ok) {
+        return fail(
+          checked.problems[0]?.code || 'ask_user_invalid',
+          checked.problems[0]?.message || '向你提问不合法',
+          {
+            problems: checked.problems,
+          },
+        );
+      }
     }
     return { ok: true };
   }
@@ -977,6 +1019,11 @@ export function diffDrafts(before, after, options = {}) {
     'branch',
     'params',
     'position',
+    'question',
+    'options',
+    'allowMultiple',
+    'allowFreeText',
+    'recommendedId',
     'condition',
     'joinMode',
     'joinCount',

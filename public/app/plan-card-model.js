@@ -43,6 +43,7 @@ export const KIND_LABEL = {
   'fan-out': '并行映射',
   approval: '人工确认',
   transform: '字段变换',
+  ask_user: '向你提问',
 };
 
 export const KIND_ICON = {
@@ -63,6 +64,7 @@ export const KIND_ICON = {
   'fan-out': 'i-kind-join',
   approval: 'i-check',
   transform: 'i-edit',
+  ask_user: 'i-edit',
 };
 
 const COMPOSITE_PARAM_TARGETS = {
@@ -248,6 +250,104 @@ export function addReviewOp(target, reviewerHarness) {
   const reviewer = String(reviewerHarness || '').trim();
   if (!reviewer) return null;
   return { op: 'addReview', targetId: target.id, reviewerHarness: reviewer, maxRevisions: 1 };
+}
+
+/** 把「每行一个选项」解析成 2–6 个合法选项（去重、有界）；0 行表示只让用户输入。 */
+export function parseAskOptionLines(rawText) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return { ok: true, options: [] };
+  if (lines.length > 6) return { ok: false, reason: 'too_many', options: [] };
+  if (lines.length < 2) return { ok: false, reason: 'too_few', options: [] };
+  const seen = new Set();
+  const options = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const label = lines[i].slice(0, 120);
+    const key = label.toLowerCase();
+    if (seen.has(key)) return { ok: false, reason: 'duplicate', options: [] };
+    seen.add(key);
+    options.push({ id: `opt${i + 1}`, label });
+  }
+  return { ok: true, options };
+}
+
+/** H1.2 计划卡「+ 添加步骤 → 向你提问」：人话小表单 → addNode(ask_user)。 */
+export function addAskUserOp(draft, form = {}) {
+  const question = String(form.question || '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, 500);
+  if (!question) return { ok: false, error: 'question_required' };
+  const existing = (Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : []).filter(
+    (node) => node?.kind === 'ask_user',
+  );
+  if (existing.length >= 3) return { ok: false, error: 'limit_exceeded' };
+  const parsed = parseAskOptionLines(form.optionsText);
+  if (!parsed.ok) return { ok: false, error: parsed.reason };
+  const allowFreeText = form.allowFreeText !== false;
+  if (!parsed.options.length && !allowFreeText) return { ok: false, error: 'no_answer_channel' };
+  const node = {
+    kind: 'ask_user',
+    title: `向你提问：${question}`.slice(0, 60),
+    question,
+    options: parsed.options,
+    allowMultiple: form.allowMultiple === true,
+    allowFreeText,
+    dependencies: flowTailIds(draft?.graph?.tasks),
+  };
+  return { ok: true, op: { op: 'addNode', node } };
+}
+
+/** ask_user 行内编辑 → updateNode patch（保留已有选项 id/描述/推荐项）。 */
+// eslint-disable-next-line complexity -- 选项 id/描述/推荐项保留与校验分支集中一处。
+export function askUserEditPatch(node, draftValue = {}) {
+  const question = String(draftValue.question ?? node?.question ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, 500);
+  if (!question) return { ok: false, error: 'question_required' };
+  const rawText = draftValue.optionsText ?? (node?.options || []).map((item) => item.label).join('\n');
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 1 || lines.length > 6) return { ok: false, error: 'options_range' };
+  const current = Array.isArray(node?.options) ? node.options : [];
+  const options = [];
+  const seenLabels = new Set();
+  const usedIds = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const label = lines[i].slice(0, 120);
+    const key = label.toLowerCase();
+    if (seenLabels.has(key)) return { ok: false, error: 'duplicate' };
+    seenLabels.add(key);
+    const matched = current.find((item) => item.label === label);
+    let id = matched?.id || (current[i]?.id && !usedIds.has(current[i].id) ? current[i].id : `opt${i + 1}`);
+    while (usedIds.has(id)) id = `opt${i + 1}_${options.length + 1}`;
+    usedIds.add(id);
+    options.push({
+      id,
+      label,
+      ...(matched?.description ? { description: matched.description } : {}),
+    });
+  }
+  const allowFreeText = draftValue.allowFreeText !== false;
+  if (!options.length && !allowFreeText) return { ok: false, error: 'no_answer_channel' };
+  const recommendedId = options.some((item) => item.id === node?.recommendedId) ? node.recommendedId : '';
+  const patch = {};
+  if (question !== String(node?.question || '')) patch.question = question;
+  if (JSON.stringify(options) !== JSON.stringify(current)) patch.options = options;
+  const allowMultiple = draftValue.allowMultiple === true;
+  if (allowMultiple !== (node?.allowMultiple === true)) patch.allowMultiple = allowMultiple;
+  if (allowFreeText !== (node?.allowFreeText !== false)) patch.allowFreeText = allowFreeText;
+  if (recommendedId !== String(node?.recommendedId || '')) patch.recommendedId = recommendedId;
+  if (question !== String(node?.question || '')) {
+    const title = `向你提问：${question}`.slice(0, 60);
+    if (title !== String(node?.title || '')) patch.title = title;
+  }
+  return { ok: true, patch };
 }
 
 /** 该 agent 是否已被独立 review/verify 节点覆盖（含 targetId 或依赖关系）。 */

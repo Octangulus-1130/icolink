@@ -122,6 +122,64 @@ export function compileApprovalClause(text, draft, ctx) {
   return ok(ops, '添加人工确认节点（等待批准/拒绝/超时，不伪造批准）', 'add_approval');
 }
 
+export function compileAskUserClause(text, draft, ctx) {
+  if (
+    !/(向你提问|ask_user|提问节点)/i.test(text) &&
+    !/(加|添加|新增|增加|插入|问我|问一下).{0,8}(提问|问题)/.test(text)
+  ) {
+    return null;
+  }
+  if (
+    !/(加|添加|新增|增加|插入|在.+后|加一个|加个)/.test(text) &&
+    !/(向你提问|ask_user|提问节点)/i.test(text)
+  ) {
+    return null;
+  }
+  const existing = (draft.graph?.tasks || []).filter((item) => item?.kind === 'ask_user').length;
+  if (existing >= 3) return fail('ask_user_limit_exceeded', '每份计划最多 3 个「向你提问」节点');
+  const quoted = /[“"「『]([^”"」』]{1,500})[”"」』]/.exec(text);
+  const afterColon = /(?:提问|问题|问一下|问|ask)\s*[:：]\s*(.{1,500})/.exec(text);
+  const afterAsk = /(?:问一下|问)\s*(.{2,500})/.exec(text);
+  const rawQuestion = quoted?.[1] || afterColon?.[1] || afterAsk?.[1] || '';
+  const question = rawQuestion
+    .split(/\s*(?:选项\s*[:：]|多选|只能选|不要自由|不允许补充|不让补充)/)[0]
+    .trim()
+    .replace(/[。！!?？]+$/g, '')
+    .trim();
+  if (!question) {
+    return fail('patch_invalid', '请说明要问的问题，例如“加一个提问：先做哪一版？”', {
+      suggestions: ['加一个提问：先做哪一版？'],
+    });
+  }
+  let options = [];
+  const optMatch = /选项\s*[:：]\s*(.{1,400})/.exec(text);
+  if (optMatch) {
+    const labels = optMatch[1]
+      .split(/[,，、|/]/)
+      .map((item) => item.trim().slice(0, 120))
+      .filter(Boolean);
+    if (labels.length < 2 || labels.length > 6) {
+      return fail('ask_user_options_invalid', '选项需要 2–6 个，用 / 或顿号分隔');
+    }
+    options = labels.map((label, index) => ({ id: `opt${index + 1}`, label }));
+  }
+  const source = resolveSource(text, draft, ctx);
+  if (source.error) return source.error;
+  const from = source.node;
+  const id = nextId(draft.graph.tasks || [], 'ask');
+  const node = {
+    id,
+    kind: 'ask_user',
+    title: '向你提问',
+    question,
+    options,
+    allowMultiple: /多选/.test(text),
+    allowFreeText: !/(只能选|不要自由|不允许补充|不让补充)/.test(text),
+    dependencies: from ? [from.id] : [],
+  };
+  return ok([{ op: 'addNode', node }], '添加「向你提问」节点（等待用户回答后继续）', 'add_ask_user');
+}
+
 export function compileTransformClause(text, draft, ctx) {
   if (!/(转换|字段变换|模板变换|transform)/i.test(text)) return null;
   if (!/(加|添加|新增|增加|在.+后)/.test(text)) return null;

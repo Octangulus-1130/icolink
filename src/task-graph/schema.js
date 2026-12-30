@@ -14,6 +14,7 @@
  */
 
 import { normalizeReviewIndependence } from './review.js';
+import { normalizeAskUserSpec, hasAskUserSpec } from '../ask-user.js';
 
 /** 任务状态。终态之外的三个都意味着「这张图还没跑完」。 */
 export const TASK_STATUS = Object.freeze({
@@ -263,6 +264,15 @@ export function normalizeTask(raw, index = 0) {
           }
         : null,
     approvalState: '',
+    // H1.2「向你提问」：纯运行时等待节点，不调用 Harness；不写任何自动答案。
+    askUser:
+      source.askUser && typeof source.askUser === 'object'
+        ? normalizeAskUserSpec(source.askUser)
+        : hasAskUserSpec(source)
+          ? normalizeAskUserSpec(source)
+          : null,
+    askUserState: '',
+    askUserAnswer: null,
     // 运行期动态 fan-out（over 字段）：在单任务内按上游结构化数组有界展开。
     fanOut:
       source.fanOut && typeof source.fanOut === 'object'

@@ -332,6 +332,29 @@ function nodeFromParts(parts) {
         decision: task?.approvalState || approvalBase.decision || 'pending',
       })
     : summarizeApproval(task?.approval || design?.approval);
+  const askBase = task?.askUser || (design && design.kind === 'ask_user' ? design : null);
+  const askSummary = askBase
+    ? {
+        question: text(askBase.question || design?.question || '', 500),
+        options: (Array.isArray(askBase.options) ? askBase.options : []).slice(0, 6).map((item) => ({
+          id: idText(item?.id, 24),
+          label: text(item?.label || '', 120),
+          ...(item?.description ? { description: text(item.description, 200) } : {}),
+        })),
+        allowMultiple: askBase.allowMultiple === true,
+        allowFreeText: askBase.allowFreeText !== false,
+        recommendedId: idText(askBase.recommendedId || '', 24),
+        state: text(task?.askUserState || design?.askUserState || '', 20),
+        answer:
+          task?.askUserAnswer && typeof task.askUserAnswer === 'object'
+            ? {
+                selected: safeList(task.askUserAnswer.selected, 6, 24),
+                freeText: text(task.askUserAnswer.freeText || '', 2000),
+                text: text(task.askUserAnswer.text || '', 2400),
+              }
+            : null,
+      }
+    : null;
   return {
     id,
     title: text(title || design?.title || task?.title || current?.label || current?.name || id, 80),
@@ -339,11 +362,13 @@ function nodeFromParts(parts) {
       text(
         task?.approval
           ? 'approval'
-          : task?.transform
-            ? 'transform'
-            : task?.fanOut
-              ? design?.kind || 'fan-out'
-              : design?.kind || task?.taskType || kind,
+          : task?.askUser || design?.kind === 'ask_user'
+            ? 'ask_user'
+            : task?.transform
+              ? 'transform'
+              : task?.fanOut
+                ? design?.kind || 'fan-out'
+                : design?.kind || task?.taskType || kind,
         20,
       ) || 'agent',
     role,
@@ -367,6 +392,7 @@ function nodeFromParts(parts) {
     findings: findings.slice(0, GRAPH_VIEW_LIMITS.maxFindingsPerNode),
     artifacts: { count: artifactSource.length, items: artifactItems },
     approval: approvalSummary,
+    askUser: askSummary,
     budget:
       summarizeBudget(task?.budget) || (current?.usage ? { usage: summarizeUsage(current.usage) } : null),
     usage: summarizeUsage(current?.usage),

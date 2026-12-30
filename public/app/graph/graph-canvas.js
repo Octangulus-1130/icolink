@@ -54,6 +54,7 @@ const KIND_LABEL = {
   step: '步骤',
   trigger: '触发',
   approval: '确认',
+  ask_user: '提问',
   transform: '变换',
   'fan-out': '并行映射',
   panel: '讨论',
@@ -371,6 +372,7 @@ export function createGraphCanvas({
     return bits.join(' · ');
   }
 
+  // eslint-disable-next-line complexity -- 节点状态/提问/批准等多来源标签按直白顺序判断
   function fillNode(entry, node) {
     const tone = nodeStatusTone(node.status);
     entry.el.dataset.status = tone;
@@ -408,6 +410,7 @@ export function createGraphCanvas({
     entry.refs.title.textContent = node.title || node.id;
     let statusLabel = statusText(node.status);
     if (triggerView) statusLabel = triggerView.statusLabel;
+    else if (node.askUser?.state === 'pending' || node.askUser?.pending) statusLabel = t('等待你的回答');
     else if (node.approval?.pending) statusLabel = t('等待批准');
     else if (node.needsHuman) statusLabel = t('待人工');
     entry.refs.statusLabel.textContent = statusLabel;
@@ -783,7 +786,13 @@ export function createGraphCanvas({
   function locateActive() {
     const active =
       laidNodes.find((node) => nodeStatusTone(node.status) === 'running') ||
-      laidNodes.find((node) => node.approval?.pending || node.needsHuman);
+      laidNodes.find(
+        (node) =>
+          node.askUser?.state === 'pending' ||
+          node.askUser?.pending ||
+          node.approval?.pending ||
+          node.needsHuman,
+      );
     if (!active) return false;
     onLocateActive(active.id);
     return true;

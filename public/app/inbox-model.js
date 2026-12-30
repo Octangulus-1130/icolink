@@ -7,6 +7,7 @@ import { t } from '../i18n.js';
 export const INBOX_KINDS = Object.freeze([
   'decision',
   'approval',
+  'ask_user',
   'budget',
   'review_human',
   'knowledge_conflict',
@@ -16,6 +17,7 @@ export const INBOX_KINDS = Object.freeze([
 export const INBOX_KIND_LABEL = {
   decision: '待决定',
   approval: '人工确认',
+  ask_user: '需要你回答',
   budget: '预算授权',
   review_human: '人工复核',
   knowledge_conflict: '知识冲突',
@@ -25,6 +27,7 @@ export const INBOX_KIND_LABEL = {
 export const INBOX_KIND_ICON = {
   decision: 'i-check',
   approval: 'i-shield',
+  ask_user: 'i-kind-agent',
   budget: 'i-chart',
   review_human: 'i-edit',
   knowledge_conflict: 'i-book',
@@ -38,6 +41,7 @@ export const INBOX_ACTION_LABEL = {
   grant: '追加额度',
   deny: '忽略并停止',
   approve: '批准',
+  answer: '去回答',
   acknowledge: '已处理',
   ignore: '忽略',
   resolve: '裁决',
@@ -48,6 +52,7 @@ export const INBOX_ACTION_LABEL = {
 const ACTION_TONE = {
   accept: 'primary',
   approve: 'primary',
+  answer: 'primary',
   grant: 'primary',
   resolve: 'primary',
   acknowledge: 'primary',
@@ -167,6 +172,15 @@ export function inboxItemView(item) {
         Number.isFinite(Date.parse(String(item?.expiresAt || ''))) &&
         Date.parse(String(item.expiresAt)) <= Date.now()),
     actions: inboxActionsFor(item),
+    askOptions: (Array.isArray(item?.askOptions) ? item.askOptions : [])
+      .filter((option) => option && option.id && option.label)
+      .slice(0, 6)
+      .map((option) => ({
+        id: String(option.id).slice(0, 24),
+        label: safeInboxText(option.label, 120),
+      })),
+    allowMultiple: item?.allowMultiple === true,
+    allowFreeText: item?.allowFreeText !== false,
     isNotification: kind === 'automation_failure',
     canLocate: Boolean(threadId || runId || automationId),
   };

@@ -20,6 +20,7 @@ import {
 } from './schema.js';
 import { expandComposites } from './expand.js';
 import { WHEN_FIELD_RE, WHEN_OPS, isSafePattern } from '../task-graph/schema.js';
+import { MAX_ASK_USER_NODES, validateAskUserSpec } from '../ask-user.js';
 
 const MAX_PROBLEMS = 12;
 const FIELD_FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
@@ -267,6 +268,22 @@ function validateRawCompositeBounds(rawTasks, problems) {
       }
       if (total > 16000) add(problems, 'transform_too_large', 'transform 模板总长度超限', id);
     }
+    if (raw.kind === 'ask_user' || raw.askUser) {
+      const rawSpec =
+        raw.askUser && typeof raw.askUser === 'object'
+          ? { askUser: raw.askUser }
+          : {
+              question: raw.question,
+              options: raw.options,
+              allowMultiple: raw.allowMultiple,
+              allowFreeText: raw.allowFreeText,
+              recommendedId: raw.recommendedId,
+              timeoutMs: raw.timeoutMs,
+              onTimeout: raw.onTimeout,
+            };
+      const checked = validateAskUserSpec(rawSpec);
+      for (const problem of checked.problems || []) add(problems, problem.code, problem.message, id);
+    }
     if (raw.kind === 'subflow') {
       if (
         raw.moduleId !== undefined &&
@@ -318,6 +335,15 @@ export function validateDraftGraph(tasks, { harnessIds = [], rawTasks = null, sk
   const approvals = list.filter((n) => n.kind === 'approval');
   if (approvals.length > MAX_APPROVAL_NODES) {
     add(problems, 'approval_limit_exceeded', '每张图最多 8 个人工确认节点', approvals[MAX_APPROVAL_NODES].id);
+  }
+  const askUsers = list.filter((n) => n.kind === 'ask_user');
+  if (askUsers.length > MAX_ASK_USER_NODES) {
+    add(
+      problems,
+      'ask_user_limit_exceeded',
+      `每张图最多 ${MAX_ASK_USER_NODES} 个「向你提问」节点`,
+      askUsers[MAX_ASK_USER_NODES].id,
+    );
   }
 
   const triggers = list.filter((n) => n.kind === 'trigger');
@@ -743,6 +769,20 @@ export function validateDraftGraph(tasks, { harnessIds = [], rawTasks = null, sk
             add(problems, 'transform_template_invalid', `transform 引用了不存在的节点 ${m[1]}`, id);
           }
         }
+      }
+    } else if (node.kind === 'ask_user') {
+      const checked = validateAskUserSpec({
+        question: node.question,
+        options: node.options,
+        allowMultiple: node.allowMultiple,
+        allowFreeText: node.allowFreeText,
+        recommendedId: node.recommendedId,
+        timeoutMs: node.timeoutMs,
+        onTimeout: node.onTimeout,
+      });
+      for (const problem of checked.problems || []) add(problems, problem.code, problem.message, id);
+      if (typeof node.assignedHarness === 'string' && node.assignedHarness) {
+        add(problems, 'ask_user_invalid', '「向你提问」节点不需要指定执行者', id);
       }
     }
     // 归一化后的 agent 节点可能携带 approval/transform/fanOut（模板/运行期逻辑元数据）：

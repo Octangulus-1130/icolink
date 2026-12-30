@@ -21,6 +21,7 @@ const isBad = (state) => state === STATES.FAILED || state === STATES.TIMED_OUT |
  * @returns {{state:string, outcome:string|null, note:string}}
  *          note 非空表示需要补一句说明（目前只有「全部因条件不成立而跳过」）
  */
+// eslint-disable-next-line complexity -- 终态判定按顺序分支收口。
 export function finalVerdict({ run, graphOutcome = null }) {
   // P1-7：被重跑替代的旧尝试不参与终态判定，只看最新尝试。
   const currentSteps = (run.steps || []).filter((step) => !step?.supersededBy);
@@ -44,6 +45,11 @@ export function finalVerdict({ run, graphOutcome = null }) {
   if (run.cancelled) {
     state = STATES.CANCELLED;
     outcome = null;
+  } else if (!states.length && graphOutcome?.ok === true) {
+    // 只有等待/确定性节点（例如单独的「向你提问」或人工确认）时没有 Agent step，
+    // 但任务图已全部完成，应算完成而不是失败。
+    state = STATES.COMPLETED;
+    outcome = OUTCOMES.OK;
   } else if (!states.length && allSkipped) {
     state = STATES.COMPLETED;
     outcome = OUTCOMES.OK;

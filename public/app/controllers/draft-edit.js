@@ -406,6 +406,50 @@ export function createDraftEdit(ctx) {
 
     if (isTrigger) {
       renderTriggerFields(draft, node, frag);
+    } else if (node.kind === 'ask_user') {
+      const qArea = textareaEl('askQuestion', valueOf('askQuestion', form.askUser?.question || ''));
+      qArea.rows = 2;
+      qArea.maxLength = 500;
+      qArea.setAttribute('aria-label', t('问题'));
+      qArea.placeholder = t('例如：先做哪一版？');
+      frag.append(renderField(t('问题'), qArea));
+      const optArea = textareaEl(
+        'askOptionsText',
+        valueOf('askOptionsText', form.askUser?.optionsText || ''),
+      );
+      optArea.rows = 3;
+      optArea.setAttribute('aria-label', t('选项（每行一个，可留空只让用户输入）'));
+      optArea.placeholder = t('每行一个选项（可留空只让用户填写）');
+      frag.append(renderField(t('选项（每行一个，可留空只让用户输入）'), optArea));
+      const yesNo = [
+        ['true', t('是')],
+        ['false', t('否')],
+      ];
+      frag.append(
+        renderField(
+          t('允许多选'),
+          selectEl(
+            'askAllowMultiple',
+            yesNo,
+            valueOf('askAllowMultiple', String(form.askUser?.allowMultiple === true)),
+            t('允许多选'),
+          ),
+        ),
+      );
+      frag.append(
+        renderField(
+          t('允许补充文字'),
+          selectEl(
+            'askAllowFreeText',
+            yesNo,
+            valueOf('askAllowFreeText', String(form.askUser?.allowFreeText !== false)),
+            t('允许补充文字'),
+          ),
+        ),
+      );
+      frag.append(
+        el('p', 'de-readonly', t('流程会停下来等用户点选或补充；超时只取消或提醒，不会自动选择。')),
+      );
     } else {
       const desc = textareaEl('description', valueOf('description', form.description));
       frag.append(renderField(t('提示词/指令'), desc));
@@ -916,6 +960,35 @@ export function createDraftEdit(ctx) {
           String(transferred.maxRevisions) !== String(Number(node.params?.maxRevisions ?? 1))
         ) {
           dirty.maxRevisions = String(transferred.maxRevisions);
+        }
+        if (node.kind === 'ask_user') {
+          if (
+            Object.prototype.hasOwnProperty.call(transferred, 'nodeQuestion') &&
+            String(transferred.nodeQuestion || '').trim() !== String(node.question || '')
+          ) {
+            dirty.askQuestion = String(transferred.nodeQuestion || '');
+          }
+          const currentOptionsText = (Array.isArray(node.options) ? node.options : [])
+            .map((item) => item.label)
+            .join('\n');
+          if (
+            Object.prototype.hasOwnProperty.call(transferred, 'nodeOptionsText') &&
+            String(transferred.nodeOptionsText || '') !== currentOptionsText
+          ) {
+            dirty.askOptionsText = String(transferred.nodeOptionsText || '');
+          }
+          if (
+            Object.prototype.hasOwnProperty.call(transferred, 'nodeAllowMultiple') &&
+            (String(transferred.nodeAllowMultiple) === 'true') !== (node.allowMultiple === true)
+          ) {
+            dirty.askAllowMultiple = String(transferred.nodeAllowMultiple);
+          }
+          if (
+            Object.prototype.hasOwnProperty.call(transferred, 'nodeAllowFreeText') &&
+            (String(transferred.nodeAllowFreeText) === 'true') !== (node.allowFreeText !== false)
+          ) {
+            dirty.askAllowFreeText = String(transferred.nodeAllowFreeText);
+          }
         }
       }
       render(true);

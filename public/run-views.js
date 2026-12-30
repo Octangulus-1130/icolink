@@ -35,6 +35,13 @@ function taskRow(task, step) {
     needsHuman: !skipped && task.needsHuman === true,
     // 汇合策略（C04）：任务视图要能说清「它在等几条分支、够几条就开跑」。
     join: firstOf(null, task.join),
+    activity: step?.activity || null,
+    stepState: step?.state || '',
+    stepStartedAt: step?.startedAt || null,
+    stepStateAt: step?.stateAt || null,
+    waitingOn: ['lane', 'slot'].includes(step?.waitingOn) ? step.waitingOn : null,
+    askUserState: typeof task.askUserState === 'string' ? task.askUserState : '',
+    approvalState: typeof task.approvalState === 'string' ? task.approvalState : '',
   };
 }
 
@@ -54,6 +61,13 @@ function stepRow(step) {
     stepId: step.id || '',
     needsHuman: false,
     join: null,
+    activity: step.activity || null,
+    stepState: step.state || '',
+    stepStartedAt: step.startedAt || null,
+    stepStateAt: step.stateAt || null,
+    waitingOn: ['lane', 'slot'].includes(step.waitingOn) ? step.waitingOn : null,
+    askUserState: '',
+    approvalState: '',
   };
 }
 
@@ -278,6 +292,12 @@ export function taskRowsSignature(runId, rows) {
       row.stepId || '',
       row.error || '',
       row.failure || null,
+      row.activity || null,
+      row.stepState || '',
+      row.stepStartedAt || '',
+      row.waitingOn || '',
+      row.askUserState || '',
+      row.approvalState || '',
     ]),
   ]);
 }

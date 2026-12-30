@@ -246,6 +246,7 @@ export {};
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision]
  * @property {object|null} decisionGate 工作流用户决定闸门快照
  * @property {object[]} [approvals] Phase 3 人工确认（approval）状态列表
+ * @property {object[]} [askUsers] H1.2 向你提问（ask_user）等待/回答状态列表
  * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode
@@ -333,6 +334,9 @@ export {};
  * @property {boolean} [skipped] 条件不满足而跳过（与「完成」分开）
  * @property {object|null} [approval] Phase 3 人工确认闸门定义
  * @property {string} [approvalState] Phase 3 人工确认状态（pending/approved/rejected/expired/orphaned）
+ * @property {object|null} [askUser] H1.2 向你提问定义（question/options/allowMultiple/allowFreeText/…）
+ * @property {string} [askUserState] H1.2 提问状态（pending/answered/cancelled/expired/orphaned）
+ * @property {object|null} [askUserAnswer] H1.2 用户回答（selected/freeText/text/at/by）
  * @property {object|null} [fanOut] Phase 3 运行期有界 fan-out 元数据
  * @property {object|null} [transform] Phase 3 确定性 transform 输出定义
  * @property {string} [outputDigest] 输出摘要（落盘、对外用）

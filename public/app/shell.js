@@ -42,6 +42,7 @@ import { createSessionList } from './session-list.js';
 import { createWorkbench } from './controllers/workbench.js';
 import { createApprovalService } from './approval-service.js';
 import { createApprovalCards } from './controllers/approval-cards.js';
+import { createAskUserCards } from './controllers/ask-user-cards.js';
 import { createInboxController } from './controllers/inbox.js';
 import { createBlackboardSummary } from './controllers/blackboard-summary.js';
 
@@ -85,6 +86,7 @@ let runViewController = null,
   threadContextController = null,
   sessionList = null;
 let approvalCards = null,
+  askUserCards = null,
   inboxController = null,
   blackboardSummary = null;
 let currentView = '',
@@ -632,11 +634,13 @@ function createViewControllers() {
     apiBlob,
     onRunUpdated: (run) => {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
+      askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
       refreshInboxOnRunChange(run);
     },
     onRunSettled: (run) => {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
+      askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
       blackboardSummary?.refresh?.({ force: true });
       refreshInboxOnRunChange(run);
@@ -739,6 +743,7 @@ function createViewControllers() {
     onRunShown: (run) => workbenchController?.onRunShown?.(run),
     onRunCleared: () => {
       approvalCards?.clear?.();
+      askUserCards?.clear?.();
       blackboardSummary?.clear?.();
       workbenchController?.onRunCleared?.();
     },
@@ -770,6 +775,26 @@ function createViewControllers() {
     approvalService: approvalServiceRef,
     onRefreshRun: (runId) => {
       if (state.run?.id === runId) void runStreamController?.refreshActiveRun?.(runId);
+    },
+    onLocate: (nodeId) => {
+      if (state.run?.id) workbenchController?.openBlackboard?.(state.run.id, nodeId);
+    },
+    onPendingChange: () => {
+      inboxController?.scheduleCountRefresh?.();
+    },
+  });
+  askUserCards = createAskUserCards({
+    host: document.getElementById('ask-user-cards'),
+    request: api,
+    onRefreshRun: (runId) => {
+      if (state.run?.id === runId) void runStreamController?.refreshActiveRun?.(runId);
+    },
+    onApplyRun: (run) => {
+      if (run?.id && state.run?.id === run.id && runViewController?.applyRun) {
+        runViewController.applyRun(run);
+        return true;
+      }
+      return false;
     },
     onLocate: (nodeId) => {
       if (state.run?.id) workbenchController?.openBlackboard?.(state.run.id, nodeId);

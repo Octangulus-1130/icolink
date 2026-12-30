@@ -33,6 +33,13 @@ const SIGNALS = [
   { name: 'plan_execute', score: 1, re: /规划|计划|先给方案|方案再|\bplan\b|design.*implement/i },
   { name: 'relay', score: 2, re: /接力|依次|逐个|流水线|relay|chain|pipeline|交给下一个/i },
   { name: 'complex_word', score: 1, re: /架构|重构|调研|多阶段|完整实现|migrate|refactor|research/i },
+  // H1.1：开放式目标（设计/调研/学习/写作/开发/文档/代码等）优先由 LLM 做主规划，
+  // 即使字面不长、没有命中模组关键词；真正的简单短指令不会命中这一条。
+  {
+    name: 'open_goal',
+    score: 2,
+    re: /设计|制定|规划|策划|构思|编排|调研|研究|分析|评估|复习|学习|教程|课程|攻略|训练|备考|撰写|编写|起草|开发|搭建|部署|重构|迁移|排查|修复|定位|调试|报错|故障|缺陷|整理|优化改进|文档|文件|报告|论文|代码|程序|脚本|网站|应用|多阶段|路线图|清单|手册/i,
+  },
 ];
 
 export function overlapThresholds(settings) {

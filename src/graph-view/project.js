@@ -92,11 +92,13 @@ function buildFromDesign(run, designTasks, runtimeTasks, nodeMapInput, knowledge
       text(
         task.approval
           ? 'approval'
-          : task.transform
-            ? 'transform'
-            : task.fanOut
-              ? 'fan-out'
-              : task.taskType || 'agent',
+          : task.askUser
+            ? 'ask_user'
+            : task.transform
+              ? 'transform'
+              : task.fanOut
+                ? 'fan-out'
+                : task.taskType || 'agent',
         20,
       ) || 'agent';
     const node = nodeFromParts({

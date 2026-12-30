@@ -9,6 +9,7 @@ import { SessionFiles } from './storage/session-files.js';
 import { OUTCOMES, STATES, canTransition, isActive, isTerminal, normalizeState } from './status.js';
 import { MAX_EVENTS, MAX_STEP_OUTPUT, STEP_RAW_META_KEYS } from './store/constants.js';
 import { publicEvent, publicRun } from './store/public-shape.js';
+import { applyActivityEvent, sanitizeActivitySnapshot } from './activity.js';
 import { sanitizeRawRecord } from './raw-store.js';
 import {
   collectFailures,
@@ -37,6 +38,7 @@ import {
   sanitizeRunKind,
   sanitizeRunLineage,
   sanitizeApprovals,
+  sanitizeAskUsers,
   clearOrphanApprovals,
   sanitizeSteerLog,
 } from './store/sanitizers.js';
@@ -1518,6 +1520,9 @@ export class Store {
     if (patch.approvals !== undefined) {
       run.approvals = sanitizeApprovals(patch.approvals, { terminal: isTerminal(run.state) });
     }
+    if (patch.askUsers !== undefined) {
+      run.askUsers = sanitizeAskUsers(patch.askUsers, { terminal: isTerminal(run.state) });
+    }
     if (patch.reworkRunId !== undefined) {
       run.reworkRunId =
         typeof patch.reworkRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(patch.reworkRunId)
@@ -1605,6 +1610,7 @@ export class Store {
     return step;
   }
 
+  // eslint-disable-next-line complexity -- 步骤补丁字段线性白名单；activity 归一化保持唯一入口。
   updateStep(runId, stepId, patch) {
     const run = this.runs.get(runId);
     if (!run) return null;
@@ -1655,6 +1661,8 @@ export class Store {
       'limits',
       // 步骤级用量三态（tokens/costUsd/tokensSource/costSource）。
       'usage',
+      // H1.3：模型实时活动摘要（有界脱敏：kind/summary/commandCount/thoughtMs/waitReason）。
+      'activity',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
@@ -1663,6 +1671,7 @@ export class Store {
       else if (key === 'sandbox') step[key] = sanitizeSandbox(patch[key]);
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
       else if (key === 'usage') step[key] = normalizeStepUsage(patch[key]);
+      else if (key === 'activity') step[key] = sanitizeActivitySnapshot(patch[key]);
       else if (key === 'retryOf' || key === 'supersededBy') step[key] = String(patch[key] || '').slice(0, 40);
       else step[key] = patch[key];
     }
@@ -1689,6 +1698,26 @@ export class Store {
     if (!step) return;
     const chunk = String(text ?? '');
     if (!chunk) return;
+    // 只在「动作类型真的切换」时更新并推一次快照：逐 chunk 输出不刷屏、不反复重传运行快照。
+    const currentKind = step.activity?.kind || '';
+    const needsActivitySwitch =
+      stream === 'think'
+        ? currentKind !== 'thinking'
+        : currentKind === 'thinking' ||
+          currentKind === 'command' ||
+          currentKind === 'file_read' ||
+          currentKind === 'file_write' ||
+          currentKind === 'waiting';
+    if (needsActivitySwitch) {
+      const nextActivity = applyActivityEvent(
+        step.activity,
+        { type: stream === 'think' ? 'thinking' : 'output' },
+        Date.now(),
+      );
+      step.activity = nextActivity;
+      this.#emit(runId, { t: 'run', run: publicRun(run) });
+      this.#schedulePersist(runId);
+    }
     if (stream === 'think') {
       // 思考过程单独落库、单独发事件：正文 output 保持干净，后续轮次、
       // 汇总、黑板都只读 output，不会把内心独白当成交付物。
@@ -1714,6 +1743,44 @@ export class Store {
    * 找不到 run/step 就安静返回：执行层可能在收尾之后才送来最后一条，
    * 那不是错误，不值得让调用方处理。
    */
+  /** H1.3：记录一次实时活动事件（工具开始/结束、思考/输出转换、等待），有界脱敏并推一次运行快照。 */
+  recordActivity(runId, stepId, event = {}) {
+    const run = this.runs.get(runId);
+    if (!run) return null;
+    const step =
+      (run.steps || []).find((item) => item.id === stepId) ||
+      (run.synthesis && run.synthesis.id === stepId ? run.synthesis : null);
+    if (!step) return null;
+    const activityKey = (value) =>
+      JSON.stringify(
+        value
+          ? [
+              value.kind,
+              value.summary,
+              value.commandCount,
+              value.thoughtMs,
+              value.waitReason,
+              value.startedAt,
+              value.thoughtStartedAt,
+            ]
+          : null,
+      );
+    const before = activityKey(step.activity);
+    const next = applyActivityEvent(
+      step.activity,
+      event?.type === 'tool' || event?.type === 'tool_start'
+        ? { type: 'tool_start', ...event, info: event?.info || event }
+        : event,
+      Date.now(),
+    );
+    // 只有离散动作/摘要变化才广播完整运行快照；纯 updatedAt 变化不刷屏。
+    if (activityKey(next) === before) return next;
+    step.activity = next;
+    this.#emit(runId, { t: 'run', run: publicRun(run) });
+    this.#schedulePersist(runId);
+    return next;
+  }
+
   recordToolCall(runId, stepId, info = {}) {
     const run = this.runs.get(runId);
     if (!run) return;

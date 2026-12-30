@@ -666,6 +666,23 @@ export function draftGraphView(draft) {
       ...(node.kind === 'trigger' && node.trigger && typeof node.trigger === 'object'
         ? { trigger: safeTriggerView(node.trigger) }
         : {}),
+      ...(node.kind === 'ask_user'
+        ? {
+            askUser: {
+              question: String(node.question || '').slice(0, 500),
+              options: (Array.isArray(node.options) ? node.options : []).slice(0, 6).map((o) => ({
+                id: String(o?.id || '').slice(0, 24),
+                label: String(o?.label || '').slice(0, 120),
+                ...(o?.description ? { description: String(o.description).slice(0, 200) } : {}),
+              })),
+              allowMultiple: node.allowMultiple === true,
+              allowFreeText: node.allowFreeText !== false,
+              recommendedId: String(node.recommendedId || '').slice(0, 24),
+              state: '',
+              answer: null,
+            },
+          }
+        : {}),
     });
     for (const dep of node.dependencies || []) {
       if (!ids.has(dep) || dep === node.id) continue;

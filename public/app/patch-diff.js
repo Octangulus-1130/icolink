@@ -255,6 +255,21 @@ function describeChangedNode(change, models, push) {
   if (fields.some((key) => ['files', 'inputArtifacts', 'expectedOutput', 'requires'].includes(key))) {
     pushNode('params', t('修改「{title}」的输入输出', { title }));
   }
+  if (
+    fields.some((key) =>
+      [
+        'question',
+        'options',
+        'allowMultiple',
+        'allowFreeText',
+        'recommendedId',
+        'timeoutMs',
+        'onTimeout',
+      ].includes(key),
+    )
+  ) {
+    pushNode('params', t('修改「{title}」的提问内容或选项', { title }));
+  }
   if (fields.some((key) => ['reviewPolicy', 'retryPolicy'].includes(key))) {
     pushNode('params', t('修改「{title}」的复核/重试策略', { title }));
   }
@@ -285,6 +300,13 @@ function describeChangedNode(change, models, push) {
     'templateId',
     'moduleId',
     'position',
+    'question',
+    'options',
+    'allowMultiple',
+    'allowFreeText',
+    'recommendedId',
+    'timeoutMs',
+    'onTimeout',
   ]);
   const extras = fields.filter((key) => !covered.has(key));
   if (extras.length) {

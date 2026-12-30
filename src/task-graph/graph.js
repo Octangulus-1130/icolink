@@ -310,6 +310,14 @@ export class TaskGraph {
         when: task.when ? { ...task.when } : null,
         approval: task.approval ? { ...task.approval } : null,
         approvalState: task.approvalState || '',
+        askUser: task.askUser
+          ? {
+              ...task.askUser,
+              options: (task.askUser.options || []).map((item) => ({ ...item })),
+            }
+          : null,
+        askUserState: task.askUserState || '',
+        askUserAnswer: task.askUserAnswer ? { ...task.askUserAnswer } : null,
         fanOut: task.fanOut ? { ...task.fanOut } : null,
         transform: task.transform ? { outputs: task.transform.outputs.map((o) => ({ ...o })) } : null,
         // 汇合策略同理：丢了它，续跑出来的图会退回「所有依赖都等齐」，

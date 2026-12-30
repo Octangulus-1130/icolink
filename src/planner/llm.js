@@ -6,6 +6,7 @@ import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { resolveLimitsPolicy } from '../sandbox/limits.js';
 import { buildPlannerPrompt } from './prompt.js';
 import { expandPlanBlocks, parsePlannerJson } from './parse.js';
+import { sanitizeHumanText, validateStructuredPlan } from './structured.js';
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const MAX_TIMEOUT_MS = 120_000;
@@ -221,15 +222,46 @@ export async function callPlannerLlm({ core, request, ctx, harnessId }) {
     };
   }
   try {
-    const expanded = expandPlanBlocks(parse.value, ctx);
-    if (!expanded.ok) {
-      return {
-        ok: false,
-        reason: 'invalid_output',
-        message: expanded.message || '规划块不合法',
-        durationMs,
-        attempts: 1,
-        usage: normalizeUsage(response.usage),
+    let expanded;
+    if (Object.prototype.hasOwnProperty.call(parse.value, 'nodes')) {
+      const structured = validateStructuredPlan(parse.value, ctx);
+      if (!structured.ok) {
+        return {
+          ok: false,
+          reason: 'invalid_output',
+          message: structured.message || '规划输出不合法',
+          durationMs,
+          attempts: 1,
+          usage: normalizeUsage(response.usage),
+        };
+      }
+      expanded = structured;
+    } else {
+      expanded = expandPlanBlocks(parse.value, ctx);
+      if (!expanded.ok) {
+        return {
+          ok: false,
+          reason: 'invalid_output',
+          message: expanded.message || '规划块不合法',
+          durationMs,
+          attempts: 1,
+          usage: normalizeUsage(response.usage),
+        };
+      }
+      // 旧 blocks/tasks 形态也统一清理成面向普通人的理由，不暴露 JSON/内部 id。
+      const legacySummary = sanitizeHumanText(expanded.rationale?.summary, 500);
+      const legacyReasons = (expanded.rationale?.reasons || [])
+        .map((item) => sanitizeHumanText(item?.text, 200))
+        .filter(Boolean)
+        .slice(0, 8)
+        .map((text) => ({ code: 'llm_plan', text }));
+      expanded = {
+        ...expanded,
+        rationale: {
+          summary: legacySummary || expanded.rationale?.summary || '',
+          reasons: legacyReasons,
+        },
+        warnings: (expanded.warnings || []).map((item) => String(item).slice(0, 200)),
       };
     }
     return {

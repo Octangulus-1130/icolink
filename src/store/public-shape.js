@@ -14,6 +14,7 @@ import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeTaskHistory } from './task-history.js';
+import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
 
 import { sanitizeForkMeta } from '../thread.js';
@@ -292,6 +293,7 @@ function publicStep(step) {
     // 这一次 spawn 是否被资源上限包住（A-407）。汇总是另一次真实调用，
     // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
     limits: step.limits ? redactDeep(step.limits) : null,
+    ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
   };
 }
 
@@ -342,6 +344,7 @@ export function publicRun(run) {
     userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
     decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
     approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
+    askUsers: Array.isArray(run.askUsers) ? redactDeep(run.askUsers) : [],
     reworkRunId:
       typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
@@ -525,6 +528,40 @@ function publicGraph(graph) {
       approvalState: ['pending', 'approved', 'rejected', 'expired', 'orphaned'].includes(task?.approvalState)
         ? task.approvalState
         : '',
+      askUser:
+        task?.askUser && typeof task.askUser === 'object'
+          ? {
+              question: cleanText(task.askUser.question, 500),
+              options: (Array.isArray(task.askUser.options) ? task.askUser.options : [])
+                .slice(0, 6)
+                .map((item) => ({
+                  id: cleanText(item?.id, 24),
+                  label: cleanText(item?.label, 120),
+                  ...(item?.description ? { description: cleanText(item.description, 200) } : {}),
+                })),
+              allowMultiple: task.askUser.allowMultiple === true,
+              allowFreeText: task.askUser.allowFreeText !== false,
+              recommendedId: cleanText(task.askUser.recommendedId, 24),
+              timeoutMs:
+                Number.isFinite(Number(task.askUser.timeoutMs)) && Number(task.askUser.timeoutMs) > 0
+                  ? Math.floor(Number(task.askUser.timeoutMs))
+                  : 0,
+              onTimeout: task.askUser.onTimeout === 'remind' ? 'remind' : 'cancel',
+            }
+          : null,
+      askUserState: ['pending', 'answered', 'cancelled', 'expired', 'orphaned'].includes(task?.askUserState)
+        ? task.askUserState
+        : '',
+      askUserAnswer:
+        task?.askUserAnswer && typeof task.askUserAnswer === 'object'
+          ? {
+              selected: cleanList(task.askUserAnswer.selected, 24).slice(0, 6),
+              freeText: cleanText(task.askUserAnswer.freeText, 2000),
+              text: cleanText(task.askUserAnswer.text, 2400),
+              at: cleanText(task.askUserAnswer.at, 40),
+              by: cleanText(task.askUserAnswer.by, 20),
+            }
+          : null,
       fanOut:
         task?.fanOut && typeof task.fanOut === 'object'
           ? {

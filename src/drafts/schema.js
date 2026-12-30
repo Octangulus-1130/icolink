@@ -4,6 +4,7 @@ import { clampInt } from '../util.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { DEFAULT_REVIEW_INDEPENDENCE, normalizeReviewIndependence } from '../task-graph/review.js';
 import { WHEN_OPS, isSafePattern } from '../task-graph/schema.js';
+import { normalizeAskUserSpec } from '../ask-user.js';
 
 export const DRAFT_ID_RE = /^drf_[a-z0-9]{8,16}$/;
 export const THREAD_ID_RE = /^(thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/;
@@ -15,7 +16,7 @@ export const DRAFT_SCHEMA = 1;
 export const GRAPH_VERSION = 1;
 export const BASE_NODE_KINDS = ['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow'];
 export const COMPOSITE_KINDS = ['panel', 'parallel', 'review', 'loop', 'aggregate'];
-export const LOGICAL_EXEC_KINDS = ['switch', 'fan-out', 'approval', 'transform'];
+export const LOGICAL_EXEC_KINDS = ['switch', 'fan-out', 'approval', 'transform', 'ask_user'];
 export const LOGICAL_KINDS = [...BASE_NODE_KINDS, ...COMPOSITE_KINDS, ...LOGICAL_EXEC_KINDS, 'trigger'];
 export const KNOWN_NODE_KINDS = new Set(LOGICAL_KINDS);
 // Phase 3 解除逻辑节点门控；保留导出以兼容旧测试/引用（为空表示无门控 kind）。
@@ -546,6 +547,23 @@ export function normalizeNode(raw, index = 0) {
     else if (kind === 'aggregate') base.params = normalizeAggregateParams(rawParams);
   }
   if (kind === 'trigger') base.trigger = normalizeTrigger(source.trigger);
+  if (kind === 'ask_user') {
+    const spec = normalizeAskUserSpec(isObj(source.askUser) ? source.askUser : source);
+    base.question = spec.question;
+    base.options = spec.options;
+    base.allowMultiple = spec.allowMultiple;
+    base.allowFreeText = spec.allowFreeText;
+    base.recommendedId = spec.recommendedId;
+    base.timeoutMs = spec.timeoutMs;
+    base.onTimeout = spec.onTimeout;
+    // 用户可见节点行统一显示为「向你提问：<问题摘要>」，不暴露内部 id。
+    if (!(typeof source.title === 'string' && source.title.trim())) {
+      base.title = spec.question ? `向你提问：${spec.question}`.slice(0, 60) : `任务 ${index + 1}`;
+    }
+    if (!(typeof source.description === 'string' && source.description.trim())) {
+      base.description = spec.question.slice(0, 4000);
+    }
+  }
   return base;
 }
 

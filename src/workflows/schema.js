@@ -15,6 +15,7 @@ import {
   normalizeReviewIndependence,
 } from '../task-graph/review.js';
 import { normalizeTemplateReviewPolicy, normalizeWorkflowMeta, validateWorkflowMeta } from './meta.js';
+import { normalizeAskUserSpec, validateAskUserSpec } from '../ask-user.js';
 import { clampInt } from '../util.js';
 
 /**
@@ -73,6 +74,7 @@ export const NODE_KINDS = Object.freeze([
   'output',
   'join',
   'subflow',
+  'ask_user',
 ]);
 export const NODE_KIND_LABEL = Object.freeze({
   agent: '任务',
@@ -82,6 +84,7 @@ export const NODE_KIND_LABEL = Object.freeze({
   output: '文件产出',
   join: '汇合',
   subflow: '子工作流',
+  ask_user: '向你提问',
 });
 export const JOIN_MODES = Object.freeze(['all', 'any', 'quorum']);
 export const JOIN_MODE_LABEL = Object.freeze({
@@ -317,6 +320,22 @@ function normalizeDesignTask(raw, index) {
     ...(base.approval ? { approval: { ...base.approval } } : {}),
     ...(base.fanOut ? { fanOut: { ...base.fanOut } } : {}),
     ...(base.transform ? { transform: base.transform } : {}),
+    ...(kind === 'ask_user'
+      ? (() => {
+          const spec = normalizeAskUserSpec(
+            raw?.askUser && typeof raw.askUser === 'object' ? raw.askUser : raw,
+          );
+          return {
+            question: spec.question,
+            options: spec.options,
+            allowMultiple: spec.allowMultiple,
+            allowFreeText: spec.allowFreeText,
+            recommendedId: spec.recommendedId,
+            timeoutMs: spec.timeoutMs,
+            onTimeout: spec.onTimeout,
+          };
+        })()
+      : {}),
   };
 }
 
@@ -484,7 +503,7 @@ function agentDependencies(node, { byId, kindOf, joinBranches }) {
   for (const depId of node.dependencies || []) {
     const dep = byId.get(depId);
     if (!dep) continue;
-    if (dep.kind === 'agent') deps.add(dep.id);
+    if (dep.kind === 'agent' || dep.kind === 'ask_user') deps.add(dep.id);
     else if (dep.kind === 'verify') {
       const upId = (dep.dependencies || [])[0];
       if (kindOf(upId) === 'agent') deps.add(upId);
@@ -568,6 +587,7 @@ function reviewOf(node, reviewers, defaultIndependence = '') {
   };
 }
 
+// eslint-disable-next-line complexity -- 编译按节点类型汇总依赖/复核/ask_user 元数据。
 export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } = {}) {
   const list = Array.isArray(designTasks) ? designTasks.filter((item) => item && item.id) : [];
   const byId = new Map(list.map((node) => [node.id, node]));
@@ -598,19 +618,28 @@ export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } =
 
   const tasks = [];
   for (const node of list) {
-    if (node.kind !== 'agent') continue;
+    if (node.kind !== 'agent' && node.kind !== 'ask_user') continue;
     const { deps, join } = agentDependencies(node, ctx);
     const when = agentWhen(node, ctx, deps);
     const inputs = [...new Set([...(node.inputArtifacts || []), ...(extraInputs.get(node.id) || [])])];
     const outputs = [...new Set([...(node.expectedOutput || []), ...(extraOutputs.get(node.id) || [])])];
     const { reviewer, maxRevisions, independence } = reviewOf(node, reviewers, defaultIndependence);
+    const askSpec =
+      node.kind === 'ask_user'
+        ? normalizeAskUserSpec(node.askUser && typeof node.askUser === 'object' ? node.askUser : node)
+        : node.askUser && typeof node.askUser === 'object'
+          ? normalizeAskUserSpec(node.askUser)
+          : null;
     tasks.push({
       id: node.id,
       title: node.title,
-      description: [node.description, taskNotes(node, { deps, join, inputs, outputs }).join('\n\n')]
-        .filter(Boolean)
-        .join('\n\n'),
-      assignedHarness: node.assignedHarness,
+      description:
+        node.kind === 'ask_user'
+          ? askSpec?.question || node.description || ''
+          : [node.description, taskNotes(node, { deps, join, inputs, outputs }).join('\n\n')]
+              .filter(Boolean)
+              .join('\n\n'),
+      assignedHarness: node.kind === 'ask_user' ? null : node.assignedHarness,
       dependencies: [...deps],
       requires: [...(node.requires || [])],
       expectedOutput: outputs,
@@ -631,6 +660,7 @@ export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } =
             },
           }
         : {}),
+      ...(askSpec && node.kind === 'ask_user' ? { askUser: askSpec } : {}),
     });
     nodeMap[node.id] = [node.id];
   }
@@ -841,6 +871,19 @@ function validateSubflowNode(node, { label, byId, problems, dependentsOf, templa
   }
 }
 
+function validateAskUserNode(node, { label, problems }) {
+  const checked = validateAskUserSpec({
+    question: node.question,
+    options: node.options,
+    allowMultiple: node.allowMultiple,
+    allowFreeText: node.allowFreeText,
+    recommendedId: node.recommendedId,
+    timeoutMs: node.timeoutMs,
+    onTimeout: node.onTimeout,
+  });
+  for (const problem of checked.problems || []) problems.push(`${label}：${problem.message}`);
+}
+
 const NODE_VALIDATORS = {
   agent: validateAgentNode,
   condition: validateConditionNode,
@@ -849,6 +892,7 @@ const NODE_VALIDATORS = {
   output: validateOutputNode,
   join: validateJoinNode,
   subflow: validateSubflowNode,
+  ask_user: validateAskUserNode,
 };
 
 function validateNode(node, ctx) {

@@ -11,6 +11,7 @@ import {
   consensusOp,
   budgetOp,
   budgetSummaryParts,
+  askUserEditPatch,
 } from './plan-card-model.js';
 import { buildTriggerOps, triggerFormFromNode } from './trigger-model.js';
 
@@ -87,6 +88,17 @@ export function buildEditForm(node, draft, models = []) {
       : null,
     triggerEnabled: node?.kind === 'trigger' ? node?.trigger?.enabled === true : null,
     trigger: node?.kind === 'trigger' ? triggerFormFromNode(node) : null,
+    askUser:
+      node?.kind === 'ask_user'
+        ? {
+            question: node.question || '',
+            optionsText: (Array.isArray(node.options) ? node.options : [])
+              .map((item) => item.label)
+              .join('\n'),
+            allowMultiple: node.allowMultiple === true,
+            allowFreeText: node.allowFreeText !== false,
+          }
+        : null,
     budget: {
       maxTokens: limits.maxTokens ?? '',
       maxCostUsd: limits.maxCostUsd ?? '',
@@ -183,6 +195,35 @@ export function buildDirtyOps(node, draft, dirty = {}, _models = [], options = {
       problems.push(t('最多修订必须是 0–3 的整数'));
     } else if (value !== Number(node.params?.maxRevisions ?? 1)) {
       pushUpdate({ params: { maxRevisions: value } });
+    }
+  }
+  if (node.kind === 'ask_user') {
+    const keys = ['askQuestion', 'askOptionsText', 'askAllowMultiple', 'askAllowFreeText'];
+    if (keys.some((key) => has(key))) {
+      const currentOptionsText = (Array.isArray(node.options) ? node.options : [])
+        .map((item) => item.label)
+        .join('\n');
+      const result = askUserEditPatch(node, {
+        question: has('askQuestion') ? dirty.askQuestion : node.question || '',
+        optionsText: has('askOptionsText') ? dirty.askOptionsText : currentOptionsText,
+        allowMultiple: has('askAllowMultiple')
+          ? dirty.askAllowMultiple === true || dirty.askAllowMultiple === 'true'
+          : node.allowMultiple === true,
+        allowFreeText: has('askAllowFreeText')
+          ? dirty.askAllowFreeText === true || dirty.askAllowFreeText === 'true'
+          : node.allowFreeText !== false,
+      });
+      if (!result.ok) {
+        const map = {
+          question_required: '请填写问题',
+          options_range: '选项需要 2–6 个，或留空只让用户输入',
+          duplicate: '选项文字不能重复',
+          no_answer_channel: '至少保留选项或允许补充文字',
+        };
+        problems.push(t(map[result.error] || '请检查提问内容'));
+      } else if (Object.keys(result.patch).length) {
+        pushUpdate(result.patch);
+      }
     }
   }
   if (has('timeout') && (node.kind === 'panel' || node.kind === 'loop' || node.kind === 'parallel')) {

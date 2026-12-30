@@ -14,6 +14,8 @@ import { sanitizeNoteParts } from '../note-parts.js';
 import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
+import { normalizeAskUserSpec } from '../ask-user.js';
+import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from '../thread.js';
@@ -205,6 +207,9 @@ export function sanitizeStoredRun(item) {
     decisionGate: sanitizeDecisionGate(item.decisionGate),
     ...(Array.isArray(item.steerLog) ? { steerLog: sanitizeSteerLog(item.steerLog) } : {}),
     approvals: sanitizeApprovals(item.approvals, {
+      terminal: ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state),
+    }),
+    askUsers: sanitizeAskUsers(item.askUsers, {
       terminal: ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state),
     }),
     // P1-6：需修改后发起的返工运行（父运行指向子运行，便于追踪）。
@@ -867,6 +872,22 @@ export function sanitizeDesignGraph(raw) {
         ...(task.transform && typeof task.transform === 'object'
           ? { transform: safeParam(task.transform, 0) }
           : {}),
+        ...(task.kind === 'ask_user' || (task.askUser && typeof task.askUser === 'object')
+          ? (() => {
+              const spec = normalizeAskUserSpec(
+                task.askUser && typeof task.askUser === 'object' ? task.askUser : task,
+              );
+              return {
+                question: spec.question,
+                options: spec.options,
+                allowMultiple: spec.allowMultiple,
+                allowFreeText: spec.allowFreeText,
+                recommendedId: spec.recommendedId,
+                timeoutMs: spec.timeoutMs,
+                onTimeout: spec.onTimeout,
+              };
+            })()
+          : {}),
         ...(task.kind === 'subflow'
           ? {
               ...(task.moduleId ? { moduleId: text(task.moduleId, 40) } : {}),
@@ -991,6 +1012,79 @@ export function sanitizeApprovals(raw, { terminal = false } = {}) {
   return out;
 }
 
+function sanitizeAskUserAnswerValue(
+  raw,
+  { text = (v, max) => (typeof v === 'string' ? redact(v).slice(0, max) : '') } = {},
+) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const selected = (Array.isArray(raw.selected) ? raw.selected : [])
+    .filter((item) => typeof item === 'string' && item)
+    .slice(0, 6)
+    .map((item) => item.slice(0, 24));
+  const freeText = text(raw.freeText, 2000);
+  return {
+    selected: [...new Set(selected)],
+    freeText,
+    text: text(raw.text || '', 2400),
+    at: text(raw.at, 40),
+    by: ['local-user', 'timeout', 'system', 'orphan'].includes(raw.by) ? raw.by : 'local-user',
+  };
+}
+
+export function sanitizeAskUsers(raw, { terminal = false } = {}) {
+  const list = Array.isArray(raw) ? raw.slice(0, 6) : [];
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
+  const statuses = ['pending', 'answered', 'cancelled', 'expired', 'orphaned'];
+  const decisions = ['answered', 'cancelled', 'timeout_cancel', 'orphan_interrupted'];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || typeof item.nodeId !== 'string' || !item.nodeId) continue;
+    let status = statuses.includes(item.status) ? item.status : 'pending';
+    let decision = decisions.includes(item.decision) ? item.decision : '';
+    let answeredBy = ['local-user', 'timeout', 'system', 'orphan'].includes(item.answeredBy)
+      ? item.answeredBy
+      : '';
+    if (terminal && status === 'pending') {
+      status = 'orphaned';
+      decision = 'orphan_interrupted';
+      answeredBy = 'orphan';
+    }
+    const spec = normalizeAskUserSpec({
+      question: item.question,
+      options: item.options,
+      allowMultiple: item.allowMultiple,
+      allowFreeText: item.allowFreeText,
+      recommendedId: item.recommendedId,
+      timeoutMs: item.timeoutMs,
+      onTimeout: item.onTimeout,
+    });
+    const answer = status === 'answered' ? sanitizeAskUserAnswerValue(item.answer, { text }) : null;
+    out.push({
+      nodeId: text(item.nodeId, 40),
+      question: spec.question,
+      options: spec.options.map((option) => ({
+        id: option.id,
+        label: option.label,
+        ...(option.description ? { description: option.description } : {}),
+      })),
+      allowMultiple: spec.allowMultiple,
+      allowFreeText: spec.allowFreeText,
+      recommendedId: spec.recommendedId,
+      status,
+      requestedAt: text(item.requestedAt, 40),
+      expiresAt: text(item.expiresAt, 40),
+      timeoutMs: spec.timeoutMs,
+      onTimeout: spec.onTimeout,
+      decision,
+      answer,
+      answeredAt: text(item.answeredAt, 40),
+      answeredBy,
+      reminderCount: clampInt(item.reminderCount, 0, 20, 0),
+    });
+  }
+  return out;
+}
+
 /** Phase 4：节点插话日志（steerLog）有界白名单清洗。 */
 export function sanitizeSteerLog(raw) {
   const list = Array.isArray(raw) ? raw.slice(-20) : [];
@@ -1033,6 +1127,21 @@ export function clearOrphanApprovals(run) {
     for (const task of run.graph.tasks) {
       if (task && task.approvalState === 'pending') {
         task.approvalState = 'orphaned';
+        changed = true;
+      }
+      if (task && task.askUserState === 'pending') {
+        task.askUserState = 'orphaned';
+        changed = true;
+      }
+    }
+  }
+  if (Array.isArray(run.askUsers)) {
+    for (const item of run.askUsers) {
+      if (item && item.status === 'pending') {
+        item.status = 'orphaned';
+        item.decision = 'orphan_interrupted';
+        item.answeredBy = 'orphan';
+        item.answeredAt = item.answeredAt || '';
         changed = true;
       }
     }
@@ -1160,6 +1269,11 @@ export function sanitizeTaskGraph(raw) {
         approvalState: ['pending', 'approved', 'rejected', 'expired', 'orphaned'].includes(task.approvalState)
           ? task.approvalState
           : '',
+        askUser: task.askUser && typeof task.askUser === 'object' ? normalizeAskUserSpec(task.askUser) : null,
+        askUserState: ['pending', 'answered', 'cancelled', 'expired', 'orphaned'].includes(task.askUserState)
+          ? task.askUserState
+          : '',
+        askUserAnswer: sanitizeAskUserAnswerValue(task.askUserAnswer, { text }),
         fanOut:
           task.fanOut && typeof task.fanOut === 'object'
             ? {
@@ -1425,5 +1539,6 @@ function sanitizeStoredStep(step) {
     ...(typeof step.supersededBy === 'string' && step.supersededBy
       ? { supersededBy: text(step.supersededBy, 40) }
       : {}),
+    ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
   };
 }

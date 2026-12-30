@@ -175,6 +175,7 @@ test('F3 inbox：六类条目视图、动作映射、过滤与分页参数', () 
   assert.deepEqual(INBOX_KINDS, [
     'decision',
     'approval',
+    'ask_user',
     'budget',
     'review_human',
     'knowledge_conflict',

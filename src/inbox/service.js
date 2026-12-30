@@ -18,6 +18,7 @@ import { atomicWriteJson } from '../util.js';
 export const INBOX_KINDS = Object.freeze([
   'decision',
   'approval',
+  'ask_user',
   'budget',
   'review_human',
   'knowledge_conflict',
@@ -34,6 +35,7 @@ const SAFETY_SKIP_CODES = new Set([
 const KIND_PRIORITY = {
   decision: 0,
   approval: 1,
+  ask_user: 1,
   budget: 2,
   review_human: 3,
   knowledge_conflict: 4,
@@ -43,6 +45,7 @@ const ACTIONS = {
   decision: ['accept', 'modify', 'reject'],
   budget: ['grant', 'deny'],
   approval: ['approve', 'reject'],
+  ask_user: ['answer'],
   review_human: ['acknowledge', 'ignore'],
   knowledge_conflict: ['resolve', 'close', 'supersede'],
   automation_failure: ['ignore'],
@@ -55,6 +58,7 @@ const ITEM_PATTERNS = [
   ['decision', /^decision:(run_[A-Za-z0-9_-]{4,40})$/],
   ['budget', /^budget:(run_[A-Za-z0-9_-]{4,40})$/],
   ['approval', /^approval:(run_[A-Za-z0-9_-]{4,40}):([A-Za-z0-9_-]{1,40})$/],
+  ['ask_user', /^ask_user:(run_[A-Za-z0-9_-]{4,40}):([A-Za-z0-9_-]{1,40})$/],
   ['review_human', /^review_human:(run_[A-Za-z0-9_-]{4,40}):([A-Za-z0-9_-]{1,40})$/],
   ['knowledge_conflict', /^knowledge_conflict:(run_[A-Za-z0-9_-]{4,40}):(knowledge-\d{1,4})$/],
   [
@@ -230,6 +234,29 @@ function deriveItems(core, now = Date.now(), threadId = '') {
         });
       }
     }
+    if (!terminal && Array.isArray(run.askUsers)) {
+      for (const ask of run.askUsers.slice(0, 6)) {
+        if (!ask || ask.status !== 'pending' || !NODE_ID.test(String(ask.nodeId || ''))) continue;
+        const expired = expiredCheck(ask.expiresAt, now);
+        items.push({
+          id: `ask_user:${run.id}:${ask.nodeId}`,
+          kind: 'ask_user',
+          state: expired ? 'expired' : 'pending',
+          ...meta,
+          nodeId: ask.nodeId,
+          summary: clean(ask.question || '等待你的回答', 200),
+          createdAt: ask.requestedAt || run.createdAt || '',
+          expiresAt: ask.expiresAt || '',
+          actions: expired ? [] : ACTIONS.ask_user,
+          askOptions: (Array.isArray(ask.options) ? ask.options : []).slice(0, 6).map((option) => ({
+            id: clean(option?.id, 24),
+            label: clean(option?.label, 120),
+          })),
+          allowMultiple: ask.allowMultiple === true,
+          allowFreeText: ask.allowFreeText !== false,
+        });
+      }
+    }
     const tasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
     for (const task of tasks.slice(0, 32)) {
       if (!task || task.needsHuman !== true || !NODE_ID.test(String(task.id || ''))) continue;
@@ -400,6 +427,10 @@ export function listInbox(core, query = {}) {
     expiresAt: item.expiresAt || '',
     actions: item.actions || [],
     read: item.read === true,
+    ...(Array.isArray(item.askOptions) && item.askOptions.length ? { askOptions: item.askOptions } : {}),
+    ...(item.kind === 'ask_user'
+      ? { allowMultiple: item.allowMultiple === true, allowFreeText: item.allowFreeText !== false }
+      : {}),
     ...(item.resolvedAt ? { resolvedAt: item.resolvedAt, resolution: item.resolution } : {}),
   }));
   return {
@@ -559,6 +590,12 @@ export async function resolveInboxItem(core, itemId, body = {}) {
       }
       const result = core.orchestrator.resolveApproval(parsed.runId, parsed.target, action, note);
       resultPayload = { approval: result.approval, runId: parsed.runId };
+    } else if (parsed.kind === 'ask_user') {
+      if (typeof core.orchestrator?.resolveAskUser !== 'function') {
+        throw new HttpError(409, '当前服务不支持向你提问', 'ask_user_runtime_unavailable');
+      }
+      const result = core.orchestrator.resolveAskUser(parsed.runId, parsed.target, body);
+      resultPayload = { askUser: result.askUser, runId: parsed.runId };
     } else if (parsed.kind === 'knowledge_conflict') {
       if (typeof core.orchestrator?.reviewKnowledge !== 'function') {
         throw new HttpError(409, '当前服务不支持知识裁决', 'knowledge_unavailable');

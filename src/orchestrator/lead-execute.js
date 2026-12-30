@@ -44,6 +44,7 @@ export function createTaskExecutor(deps) {
     skippedTasks,
     collected,
     approval = null,
+    askUser = null,
     getParams = () => ({}),
     writeTransformKnowledge = null,
   } = deps;
@@ -71,6 +72,12 @@ export function createTaskExecutor(deps) {
     if (task.approval) {
       if (typeof approval !== 'function') return { ok: false, error: '人工确认运行时不可用' };
       return approval(task, ctx);
+    }
+
+    // H1.2「向你提问」：普通有界等待节点，进入确定性执行器；不调用 Harness，不伪造答案。
+    if (task.askUser) {
+      if (typeof askUser !== 'function') return { ok: false, error: '向你提问运行时不可用' };
+      return askUser(task, ctx);
     }
 
     // Phase 3 确定性 transform：纯服务端模板求值，不调用 Harness、不执行任意代码。

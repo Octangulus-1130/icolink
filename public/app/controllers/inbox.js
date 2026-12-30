@@ -144,6 +144,17 @@ export function createInboxController({
     }
     if (code === 'approval_orphaned') return approvalErrorInfo(error).message;
     if (code === 'approval_action_inflight') return t('这项确认正在处理中，请等待结果。');
+    if (code === 'ask_user_already_answered') return t('这个问题已经回答过了，已刷新为最新状态。');
+    if (code === 'ask_user_expired') return t('这个问题已超时，不会再接受回答，也不会自动选择。');
+    if (code === 'ask_user_cancelled') return t('这个问题已取消，不会再接受回答。');
+    if (code === 'ask_user_orphaned') return t('等待进程已中断，请重新运行后再回答。');
+    if (code === 'ask_user_not_pending') return t('这个问题当前不在等待回答，可能已结束。');
+    if (code === 'ask_user_answer_invalid') {
+      return String(error?.message || t('回答不合法，请检查选项或补充文字。'));
+    }
+    if (code === 'ask_user_pending_external') {
+      return t('这次运行由另一个窗口持有，请在启动它的窗口里回答。');
+    }
     if (code === 'confirm_required') return t('需要显式确认才能执行这个操作。');
     return errorText(error) || t('操作失败，请重试。');
   }
@@ -210,6 +221,7 @@ export function createInboxController({
     return wrap;
   }
 
+  // eslint-disable-next-line complexity -- 收件箱条目渲染按类型追加动作/快捷选项。
   function renderItem(rawItem) {
     const view = inboxItemView(rawItem);
     const article = elem('article', 'inbox-item');
@@ -255,6 +267,21 @@ export function createInboxController({
     if (view.pending && view.actions.length) {
       const actions = elem('div', 'inbox-actions');
       for (const action of view.actions) actions.append(actionButton(view, action));
+      // 「向你提问」单选快捷选项：点一下即可回答；多选/自由输入通过「去回答」定位到线程提问卡。
+      if (view.kind === 'ask_user' && !view.allowMultiple && view.askOptions.length) {
+        const quick = elem('div', 'inbox-ask-options');
+        quick.setAttribute('aria-label', t('快捷选项'));
+        for (const option of view.askOptions) {
+          const btn = elem('button', 'btn btn-quiet btn-sm inbox-ask-option', option.label);
+          btn.type = 'button';
+          btn.dataset.action = 'inbox-ask-option';
+          btn.dataset.id = view.id;
+          btn.dataset.optionId = option.id;
+          btn.disabled = busyId === view.id;
+          quick.append(btn);
+        }
+        article.append(quick);
+      }
       if (view.isNotification && !view.read) {
         const readBtn = elem('button', 'btn btn-quiet btn-sm inbox-mark-read', t('标为已读'));
         readBtn.type = 'button';
@@ -434,6 +461,11 @@ export function createInboxController({
     if (!id || !action || busyId) return;
     const raw = items.find((item) => item.id === id) || null;
     if (!raw) return;
+    // 「向你提问」的「去回答」定位到线程提问卡（不在此处伪造答案）。
+    if (raw.kind === 'ask_user' && action === 'answer') {
+      await openItem(id);
+      return;
+    }
     busyId = id;
     itemErrors.delete(id);
     noticeText = '';
@@ -532,6 +564,7 @@ export function createInboxController({
     setNote(t('这条事项没有可打开的线程或运行。'));
   }
 
+  // eslint-disable-next-line complexity -- 收件箱点击动作分派（含提问去回答/快捷选项）。
   function handleClick(event) {
     const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
     if (!btn || btn.disabled) return;
@@ -563,7 +596,17 @@ export function createInboxController({
     }
     if (action === 'inbox-resolve') {
       event.stopPropagation();
+      const raw = items.find((item) => item.id === id);
+      if (raw?.kind === 'ask_user' && (btn.dataset.act || '') === 'answer') {
+        void openItem(id);
+        return;
+      }
       openEditor(id, btn.dataset.act || '');
+      return;
+    }
+    if (action === 'inbox-ask-option') {
+      event.stopPropagation();
+      void resolveAskQuick(id, btn.dataset.optionId || '');
       return;
     }
     if (action === 'inbox-cancel') {
@@ -578,6 +621,39 @@ export function createInboxController({
       const field = input?.dataset.inboxField || '';
       const value = input ? String(input.value || '') : '';
       void resolveWithForm(id, act, field, value);
+    }
+  }
+
+  async function resolveAskQuick(id, optionId) {
+    if (!id || !optionId || busyId) return;
+    const raw = items.find((item) => item.id === id) || null;
+    if (!raw || raw.kind !== 'ask_user') return;
+    busyId = id;
+    itemErrors.delete(id);
+    noticeText = '';
+    render();
+    try {
+      const result = await request(`/api/inbox/${encodeURIComponent(id)}/resolve`, {
+        method: 'POST',
+        body: { action: 'answer', selected: [optionId] },
+        timeout: 60_000,
+      });
+      busyId = '';
+      noticeText = inboxResolvedNotice(result);
+      await refreshQuiet();
+      onRunChanged(raw.runId || '', raw.threadId || '');
+    } catch (error) {
+      busyId = '';
+      itemErrors.set(id, inboxErrorText(error));
+      const code = error?.code || '';
+      if (
+        code === 'inbox_already_resolved' ||
+        code === 'inbox_item_expired' ||
+        code === 'inbox_item_not_pending' ||
+        code.startsWith('ask_user_')
+      ) {
+        await refreshQuiet();
+      } else render();
     }
   }
 

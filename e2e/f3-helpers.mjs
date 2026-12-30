@@ -2,6 +2,7 @@
  * Phase F3 E2E 共用夹具：临时目录 + Store/TriggerStore/TriggerManager + 受控 orchestrator 模拟，
  * 不消耗真实额度、不读写 ~/.icolink。
  */
+/* eslint-disable max-lines-per-function -- F3 E2E 夹具集中装配多种假存储/受控 orchestrator。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,7 @@ import { normalizeTemplate } from '../src/workflows/schema.js';
 import { TriggerStore } from '../src/triggers/store.js';
 import { TriggerManager } from '../src/triggers/manager.js';
 import { validateTrigger } from '../src/triggers/schema.js';
+import { normalizeAskUserAnswer } from '../src/ask-user.js';
 
 export const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -73,7 +75,16 @@ export function makeCore(dir, { settings = {} } = {}) {
   const workflows = seedWorkflow(dir);
   const triggers = new TriggerStore(path.join(dir, 'triggers.json'));
   const knowledgeByRun = new Map();
-  const calls = { approve: [], reject: [], grant: [], deny: [], decision: [], knowledge: [], fire: [] };
+  const calls = {
+    approve: [],
+    reject: [],
+    grant: [],
+    deny: [],
+    decision: [],
+    knowledge: [],
+    fire: [],
+    askUser: [],
+  };
   let currentSettings = {
     workspaceRoots: [dir],
     sandbox: { mode: 'off' },
@@ -141,6 +152,51 @@ export function makeCore(dir, { settings = {} } = {}) {
       },
       listApprovals(runId) {
         return store.get(runId)?.approvals || [];
+      },
+      listAskUsers(runId) {
+        return store.get(runId)?.askUsers || [];
+      },
+      resolveAskUser(runId, nodeId, payload = {}) {
+        const run = store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        const existing = (Array.isArray(run.askUsers) ? run.askUsers : []).find((a) => a.nodeId === nodeId);
+        if (!existing) throw new HttpError(409, '找不到等待中的提问', 'ask_user_not_pending');
+        const checked = normalizeAskUserAnswer(existing, payload);
+        if (!checked.ok) {
+          throw new HttpError(400, checked.problems?.[0]?.message || '回答不合法', 'ask_user_answer_invalid');
+        }
+        const same =
+          existing.status === 'answered' &&
+          existing.answer &&
+          [...(existing.answer.selected || [])].sort().join(',') ===
+            [...(checked.answer.selected || [])].sort().join(',') &&
+          String(existing.answer.freeText || '') === String(checked.answer.freeText || '');
+        if (same) return { reused: true, askUser: existing, run };
+        if (existing.status !== 'pending') {
+          const code =
+            existing.status === 'expired'
+              ? 'ask_user_expired'
+              : existing.status === 'cancelled'
+                ? 'ask_user_cancelled'
+                : existing.status === 'answered'
+                  ? 'ask_user_already_answered'
+                  : 'ask_user_not_pending';
+          throw new HttpError(409, '这个问题当前不可回答', code);
+        }
+        calls.askUser.push({ runId, nodeId, ...checked.answer });
+        const at = new Date().toISOString();
+        const answered = {
+          ...existing,
+          status: 'answered',
+          decision: 'answered',
+          answer: { ...checked.answer, at, by: 'local-user' },
+          answeredAt: at,
+          answeredBy: 'local-user',
+        };
+        store.updateRun(runId, {
+          askUsers: run.askUsers.map((a) => (a.nodeId === nodeId ? answered : a)),
+        });
+        return { reused: false, askUser: answered, run: store.get(runId) };
       },
       grantBudget(runId, limits = {}) {
         calls.grant.push({ runId, limits });

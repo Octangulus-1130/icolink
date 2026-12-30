@@ -15,6 +15,8 @@ import {
   consensusOp,
   budgetOp,
   addTaskOp,
+  addAskUserOp,
+  askUserEditPatch,
   addDiscussionOp,
   addParallelOp,
   addReviewOp,
@@ -26,6 +28,16 @@ import { buildDraftAutomationPayload, emptyAutomationForm } from '../automation-
 import { renderPlanCard, isEditablePlan } from './plan-card-view.js';
 import { createChatEdit } from './chat-edit.js';
 import { createDraftStream } from './draft-stream.js';
+
+const ASK_ERROR_TEXT = {
+  question_required: '请填写问题',
+  too_few: '选项需要 2–6 个，或留空只让用户输入',
+  too_many: '选项最多 6 个',
+  options_range: '选项需要 2–6 个，或留空只让用户输入',
+  duplicate: '选项文字不能重复',
+  no_answer_channel: '至少保留选项或允许补充文字',
+  limit_exceeded: '每份计划最多 3 个「向你提问」节点',
+};
 
 export function createPlanCardController(ctx) {
   const { state, ui, request, notify, errorText } = ctx;
@@ -43,6 +55,7 @@ export function createPlanCardController(ctx) {
   let moreOpen = false;
   let addOpen = false;
   let automationForm = null;
+  let askForm = null;
   let automationNote = '';
   let chatEdit = null;
   const draftStream = createDraftStream({
@@ -92,6 +105,7 @@ export function createPlanCardController(ctx) {
       moreOpen,
       addOpen,
       automationForm,
+      askForm,
       automationNote,
       hideUndo: p?.draft ? chatEdit?.planCardHasUndo?.(p.draft) === true : false,
       models: p?.draft ? modelsFor(p.draft) : [],
@@ -122,6 +136,7 @@ export function createPlanCardController(ctx) {
   function closeTransient() {
     panel = null;
     automationForm = null;
+    askForm = null;
     editingNodeId = '';
     nodeEditDraft = {};
     inlineWarn = '';
@@ -167,6 +182,30 @@ export function createPlanCardController(ctx) {
     if (
       Object.prototype.hasOwnProperty.call(draft, 'reviewerHarness') &&
       String(draft.reviewerHarness || '') !== String(node.params?.reviewerHarness || '')
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeQuestion') &&
+      String(draft.nodeQuestion || '').trim() !== String(node.question || '')
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeOptionsText') &&
+      String(draft.nodeOptionsText || '') !== (node.options || []).map((item) => item.label).join('\n')
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeAllowMultiple') &&
+      String(draft.nodeAllowMultiple) !== String(node.allowMultiple === true)
+    ) {
+      return true;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(draft, 'nodeAllowFreeText') &&
+      String(draft.nodeAllowFreeText) !== String(node.allowFreeText !== false)
     ) {
       return true;
     }
@@ -491,6 +530,23 @@ export function createPlanCardController(ctx) {
         ops.push({ op: 'updateNode', id: node.id, patch: { description: descRaw.slice(0, 4000) } });
       }
     }
+    if (node.kind === 'ask_user') {
+      const patchResult = askUserEditPatch(node, {
+        question: readNodeField('nodeQuestion'),
+        optionsText: readNodeField('nodeOptionsText'),
+        allowMultiple: readNodeField('nodeAllowMultiple') === 'true',
+        allowFreeText: readNodeField('nodeAllowFreeText') !== 'false',
+      });
+      if (!patchResult.ok) {
+        p.error = t(ASK_ERROR_TEXT[patchResult.error] || '请检查提问内容');
+        p.errorProblems = [];
+        render();
+        return;
+      }
+      if (Object.keys(patchResult.patch).length) {
+        ops.push({ op: 'updateNode', id: node.id, patch: patchResult.patch });
+      }
+    }
     if (node.kind === 'panel' || node.kind === 'loop') {
       const op = roundsOp(node, readNodeField('rounds'));
       if (op) ops.push(op);
@@ -723,6 +779,10 @@ export function createPlanCardController(ctx) {
             consensus: node.params?.consensus?.strategy || 'all',
             maxRevisions: String(Number(node.params?.maxRevisions ?? 1)),
             reviewerHarness: node.params?.reviewerHarness || '',
+            nodeQuestion: node.question || '',
+            nodeOptionsText: (node.options || []).map((item) => item.label).join('\n'),
+            nodeAllowMultiple: String(node.allowMultiple === true),
+            nodeAllowFreeText: String(node.allowFreeText !== false),
           }
         : {};
       deleteArmed = false;
@@ -872,6 +932,46 @@ export function createPlanCardController(ctx) {
       focusPanel();
       return undefined;
     }
+    if (action === 'add-ask-user') {
+      const askCount = (draft.graph?.tasks || []).filter((node) => node?.kind === 'ask_user').length;
+      if (askCount >= 3) {
+        p.error = t('每份计划最多 3 个「向你提问」节点');
+        addOpen = false;
+        return render();
+      }
+      addOpen = false;
+      panel = { type: 'ask-user' };
+      askForm = { question: '', optionsText: '', allowMultiple: false, allowFreeText: true };
+      render();
+      focusPanel();
+      return undefined;
+    }
+    if (action === 'submit-add-ask-user') {
+      const form = askForm || {};
+      const box = ui.planCard;
+      const questionField = box?.querySelector('.plan-inline-panel [data-ask-field="question"]');
+      const optionsField = box?.querySelector('.plan-inline-panel [data-ask-field="options"]');
+      const multiField = box?.querySelector('.plan-inline-panel [data-ask-field="allowMultiple"]');
+      const freeField = box?.querySelector('.plan-inline-panel [data-ask-field="allowFreeText"]');
+      const payload = {
+        question: questionField ? questionField.value : form.question,
+        optionsText: optionsField ? optionsField.value : form.optionsText,
+        allowMultiple: multiField ? multiField.checked === true : form.allowMultiple === true,
+        allowFreeText: freeField ? freeField.checked !== false : form.allowFreeText !== false,
+      };
+      const result = addAskUserOp(draft, payload);
+      if (!result.ok) {
+        p.error = t(ASK_ERROR_TEXT[result.error] || '请检查提问内容');
+        p.errorProblems = [];
+        return render();
+      }
+      result.op.node.title = t('向你提问：{question}', {
+        question: String(payload.question || '')
+          .trim()
+          .slice(0, 40),
+      }).slice(0, 60);
+      return applyOps([result.op]);
+    }
     if (action === 'add-discussion') {
       const op = addDiscussionOp(draft, models);
       if (!op) {
@@ -938,6 +1038,14 @@ export function createPlanCardController(ctx) {
         const autoField = target.dataset.autoField || '';
         if (['name', 'type', 'everyMin', 'paths'].includes(autoField)) {
           automationForm[autoField] = target.value;
+        }
+      }
+      if (target.closest('.plan-inline-panel') && askForm) {
+        const askField = target.dataset.askField || '';
+        if (askField === 'question' || askField === 'options') {
+          askForm[askField === 'question' ? 'question' : 'optionsText'] = target.value;
+        } else if (askField === 'allowMultiple' || askField === 'allowFreeText') {
+          askForm[askField] = target.checked === true;
         }
       }
       if (target.closest('.plan-node-editor') && target.dataset.field) {

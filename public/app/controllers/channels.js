@@ -11,6 +11,7 @@ import { renderMarkdown, stripKnowledgeBlocks } from '../../markdown.js';
 import { createRawOutputViewer } from '../../raw-output.js';
 import { createOutputViewer } from '../../output-viewer.js';
 import { compactSummary } from '../channel-summary.js';
+import { activityAnnouncement, activityIntervalMs, activityLine } from '../activity-model.js';
 
 let ui;
 let state;
@@ -64,6 +65,84 @@ function refreshEvidence(...args) {
 
 // 多轮话题历史区的渲染指纹：只在内容真的变了时重建 DOM。
 let threadSig = '';
+// H1.3：活动行的单一节流计时器（每 1 秒只更新文本，不重建卡片；无运行中卡片/离开页面即停）。
+let activityTimer = null;
+
+function stopActivityTimer() {
+  if (activityTimer) {
+    window.clearInterval(activityTimer);
+    activityTimer = null;
+  }
+}
+
+function applyChannelActivity(channel, line, step = null) {
+  if (!channel?.activity) return;
+  if (!line.visible) {
+    channel.activity.hidden = true;
+    channel.activity.textContent = '';
+    channel.activity.dataset.kind = 'done';
+    channel.root.dataset.activity = '';
+    if (channel.activityLive && channel.activityLive.textContent) channel.activityLive.textContent = '';
+    return;
+  }
+  channel.activity.hidden = false;
+  channel.activity.dataset.kind = line.kind;
+  channel.root.dataset.activity = line.kind;
+  if (channel.activity.textContent !== line.text) channel.activity.textContent = line.text;
+  // 只有离散动作变化才更新 polite live 区域；每秒耗时只在视觉行变化，避免朗诵风暴。
+  if (channel.activityLive) {
+    const announce = activityAnnouncement(step);
+    if (channel.activityLive.textContent !== announce) channel.activityLive.textContent = announce;
+  }
+}
+
+function syncRowActivity(now) {
+  const nodes = document.querySelectorAll('.rt-activity[data-activity-step-id]');
+  for (const node of nodes) {
+    const stepId = node.dataset.activityStepId || '';
+    const step = (state.run?.steps || []).find((item) => item.id === stepId);
+    const line = activityLine(step, { now });
+    if (line.visible) {
+      node.hidden = false;
+      node.dataset.kind = line.kind;
+      if (node.textContent !== line.text) node.textContent = line.text;
+    } else {
+      node.hidden = true;
+      node.textContent = '';
+    }
+  }
+}
+
+function tickActivity() {
+  const now = Date.now();
+  let anyActive = false;
+  for (const channel of state.channels.values()) {
+    let step = channel.lastStep;
+    try {
+      step = currentStepOf(channel.lastStep || {});
+    } catch {
+      step = channel.lastStep;
+    }
+    const live = step && ['RUNNING', 'RETRYING', 'QUEUED', 'PENDING'].includes(String(step.state || ''));
+    if (live || channel.activity?.hidden === false) {
+      const line = activityLine(step, { now });
+      applyChannelActivity(channel, line, step);
+      if (line.visible) anyActive = true;
+    } else if (channel.activity && !channel.activity.hidden) {
+      applyChannelActivity(channel, { visible: false, kind: 'done', text: '' }, step);
+    }
+  }
+  syncRowActivity(now);
+  const rowActive = (state.run?.steps || []).some((step) =>
+    ['RUNNING', 'RETRYING', 'QUEUED', 'PENDING'].includes(String(step?.state || '')),
+  );
+  if (!anyActive && !rowActive) stopActivityTimer();
+}
+
+function ensureActivityTimer() {
+  if (activityTimer) return;
+  activityTimer = window.setInterval(tickActivity, activityIntervalMs());
+}
 
 export function createChannelsController(ctx) {
   Object.assign(deps, ctx);
@@ -71,6 +150,7 @@ export function createChannelsController(ctx) {
   rawViewer = createRawOutputViewer(ctx.rawViewerDeps || {});
   outputViewer = createOutputViewer(ctx.rawViewerDeps || {});
   bindSynthesisTools();
+  window.addEventListener('beforeunload', stopActivityTimer);
   document.addEventListener('click', (event) => {
     for (const channel of state.channels.values()) {
       if (!event.target?.closest?.('.ch-more')) channel.closeMenu?.();
@@ -220,14 +300,25 @@ function createChannel(step) {
   download.disabled = true;
   copy.disabled = true;
   foot.append(duration, elem('span', 'spacer'), expandFull);
+  // H1.3 活动行：视觉行每秒只改文本（不铺日志/不重建卡片）；aria-live 区域只播报离散动作变化。
+  const activityEl = elem('p', 'ch-activity');
+  activityEl.dataset.activity = '1';
+  activityEl.setAttribute('aria-hidden', 'true');
+  activityEl.hidden = true;
+  const activityLive = elem('span', 'ch-activity-live visually-hidden');
+  activityLive.setAttribute('role', 'status');
+  activityLive.setAttribute('aria-live', 'polite');
+  activityLive.setAttribute('aria-atomic', 'true');
 
-  root.append(head, filterNote, summary, body, foot);
+  root.append(head, activityEl, activityLive, filterNote, summary, body, foot);
 
   const channel = {
     root,
     head,
     status,
     statusText,
+    activity: activityEl,
+    activityLive,
     sub,
     subTag,
     out,
@@ -513,6 +604,9 @@ function syncChannel(step) {
   channel.statusText.textContent = stepText(key, step.reason);
   channel.sub.textContent = channelMetaBits(step, key);
   channel.sub.hidden = !channel.sub.textContent || channel.sub.textContent === t('参与');
+  const liveStep = currentStepOf(step);
+  applyChannelActivity(channel, activityLine(liveStep, { now: Date.now() }), liveStep);
+  if (['RUNNING', 'RETRYING', 'QUEUED', 'PENDING'].includes(key)) ensureActivityTimer();
   channel.duration.textContent = channelDurationText(step, key);
   // 单节点默认展开，长输出仍在 6–8 行内滚动；多参与者默认收成紧凑摘要行，点开看详情。
   const multi = (Array.isArray(state.run?.steps) ? state.run.steps.length : 0) > 1;

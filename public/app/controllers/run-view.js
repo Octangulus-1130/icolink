@@ -24,6 +24,7 @@ import { buildQualityDetailSections } from '../quality-details.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
 import { appendUsageChips, budgetRowLabel, budgetRowNote, budgetRowValue } from './budget.js';
 import { createDecisionController } from './decision.js';
+import { activityLine, taskWaitLine } from '../activity-model.js';
 import {
   qualityModelReviewDetails,
   qualityModelReviewHeadline,
@@ -620,6 +621,27 @@ function buildTaskList(tasks) {
     if (row.artifactCount) bits.push(t('{n} 个产物', { n: row.artifactCount }));
     meta.textContent = bits.join(' · ');
     main.append(title, meta);
+    const waitText = taskWaitLine(row);
+    const hasStep = Boolean(row.stepId) || Boolean(row.activity);
+    const pseudoStep = {
+      state: row.stepState || row.state,
+      activity: row.activity || null,
+      startedAt: row.stepStartedAt || null,
+      stateAt: row.stepStateAt || null,
+      waitingOn: row.waitingOn || null,
+    };
+    const line = hasStep
+      ? activityLine(pseudoStep, { now: Date.now() })
+      : { visible: false, kind: 'waiting', text: '' };
+    const activityText = waitText || (line.visible ? line.text : '');
+    if (activityText) {
+      const activityEl = document.createElement('span');
+      activityEl.className = 'rt-activity';
+      activityEl.dataset.kind = waitText ? 'waiting' : line.kind;
+      if (row.stepId && !waitText) activityEl.dataset.activityStepId = row.stepId;
+      activityEl.textContent = activityText;
+      main.append(activityEl);
+    }
 
     // 状态与耗时固定靠右：逐行扫状态时不用在长度不同的 meta 里找。
     const aside = document.createElement('span');

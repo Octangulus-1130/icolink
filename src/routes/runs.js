@@ -71,6 +71,9 @@ const NODE_APPROVAL_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/nodes\/([A-Za-z0-9_-]{1,40})\/(approve|reject)$/;
 const APPROVALS_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/approvals(?:\/([A-Za-z0-9_-]{1,40})\/(approve|reject))?$/;
+const ASK_USER_ANSWER_PATH =
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-user\/([A-Za-z0-9_-]{1,40})\/answer$/;
+const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const RUN_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
@@ -1447,6 +1450,35 @@ function getApprovals(req, res, { core, runId, checkReadRate }) {
   return true;
 }
 
+async function postAskUserAnswer(req, res, { core, runId, nodeId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const run = core.store?.get?.(runId);
+  if (run) assertProjectScope(core, run.projectId, run.cwd);
+  if (typeof core.orchestrator?.resolveAskUser !== 'function') {
+    throw new HttpError(409, '当前服务不支持向你提问', 'ask_user_runtime_unavailable');
+  }
+  const result = core.orchestrator.resolveAskUser(runId, nodeId, body);
+  sendJson(res, 200, {
+    ok: true,
+    reused: result.reused === true,
+    askUser: result.askUser,
+    run: publicRun(result.run),
+  });
+  return true;
+}
+
+function getAskUsers(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId);
+  if (run) assertProjectScope(core, run.projectId, run.cwd);
+  if (typeof core.orchestrator?.listAskUsers !== 'function') {
+    throw new HttpError(409, '当前服务不支持向你提问', 'ask_user_runtime_unavailable');
+  }
+  sendJson(res, 200, { askUsers: core.orchestrator.listAskUsers(runId) });
+  return true;
+}
+
 // 动作 → 方法 → 处理函数。未列出的组合一律落到「不是本模块的路由」，
 // 由 server 统一 404——不要在这里兜底，否则新增动作会被悄悄接住。
 const RUN_ACTIONS = {
@@ -1512,6 +1544,21 @@ const TABLE = [
       }
       return false;
     },
+  },
+  {
+    method: 'POST',
+    pattern: ASK_USER_ANSWER_PATH,
+    handle: (req, res, ctx) =>
+      postAskUserAnswer(req, res, {
+        ...ctx,
+        runId: ctx.params[0],
+        nodeId: ctx.params[1],
+      }),
+  },
+  {
+    method: 'GET',
+    pattern: ASK_USERS_PATH,
+    handle: (req, res, ctx) => getAskUsers(req, res, { ...ctx, runId: ctx.params[0] }),
   },
   { pattern: RUN_PATH, handle: runResource },
 ];

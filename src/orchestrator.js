@@ -38,6 +38,8 @@ import {
 } from './decision-gate.js';
 import { sanitizeUserDecision } from './store/sanitizers.js';
 import { createApprovalRuntime, normalizeApprovalTimeout } from './approval-runtime.js';
+import { createAskUserRuntime } from './ask-user-runtime.js';
+import { formatAskUserOutput, normalizeAskUserAnswer } from './ask-user.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
@@ -414,6 +416,8 @@ export class Orchestrator {
     this.decisionGates = createDecisionGates();
     // Phase 3：人工确认闸门等待器（approval 节点运行时）。
     this.approvals = createApprovalRuntime();
+    // H1.2：「向你提问」等待器（ask_user 节点运行时；每运行同时最多 1 个等待）。
+    this.askUsers = createAskUserRuntime();
     this.audit = audit || null;
     this.runParams = new Map();
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
@@ -2001,6 +2005,8 @@ export class Orchestrator {
     this.decisionGates.resolve(runId, { cancelled: true });
     // Phase 3：等待中的人工确认也要叫醒并结算为取消/孤儿，绝不自动批准。
     this.approvals.cancelRun(runId, 'run_cancelled');
+    // H1.2：「向你提问」同样叫醒并结算为取消，绝不自动回答。
+    this.askUsers.cancelRun(runId, 'run_cancelled');
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -2463,6 +2469,383 @@ export class Orchestrator {
     return Array.isArray(run.approvals) ? run.approvals : [];
   }
 
+  #auditAskUser(event, detail = {}) {
+    try {
+      this.audit?.append?.({
+        type: 'run',
+        event,
+        scope: { runId: detail.runId || '', ...(detail.projectId ? { projectId: detail.projectId } : {}) },
+        outcome: 'ok',
+        actor: { kind: detail.actor || 'orchestrator' },
+        detail: {
+          nodeId: detail.nodeId || '',
+          optionCount: Number(detail.optionCount) || 0,
+          allowMultiple: detail.allowMultiple === true,
+          hasFreeText: detail.hasFreeText === true,
+          selectedCount: Number(detail.selectedCount) || 0,
+          reminderCount: Number(detail.reminderCount) || 0,
+          reused: detail.reused === true,
+        },
+      });
+    } catch {
+      /* 审计失败不阻断提问 */
+    }
+  }
+
+  #syncTaskAskUserState(runId, nodeId, state, answer = null) {
+    const current = this.store.get(runId);
+    if (!current?.graph || !Array.isArray(current.graph.tasks)) return;
+    const tasks = current.graph.tasks.map((task) =>
+      task && task.id === nodeId ? { ...task, askUserState: state, askUserAnswer: answer } : task,
+    );
+    this.store.updateRun(runId, { graph: { ...current.graph, tasks } });
+  }
+
+  #updateAskUserEntry(runId, nodeId, patch) {
+    const current = this.store.get(runId);
+    if (!current) return null;
+    const list = (Array.isArray(current.askUsers) ? current.askUsers : []).map((item) =>
+      item.nodeId === nodeId ? { ...item, ...patch } : item,
+    );
+    this.store.updateRun(runId, { askUsers: list });
+    return list.find((item) => item.nodeId === nodeId) || null;
+  }
+
+  /**
+   * H1.2 ask_user 运行时：作为普通有界等待节点进入确定性执行器，不调用 Harness。
+   * 同一运行同时最多 1 个等待（通过 askUsers.acquire 排队）；持久化 pending 记录；
+   * 超时只按配置取消/提醒，不自动选择；取消/重启不伪造答案。
+   */
+  // eslint-disable-next-line complexity -- 等待/提醒/回答/取消/超时分支集中处理，保证不伪造答案。
+  async #runAskUserTask(runId, task, ctx = {}) {
+    const spec = task.askUser;
+    if (!spec || !spec.question) return { ok: false, error: '「向你提问」数据不合法' };
+    const gate = await this.askUsers.acquire(runId, ctx.signal || null);
+    if (!gate) return { ok: false, cancelled: true, error: '已取消' };
+    const release = gate.release;
+    try {
+      const run = this.store.get(runId);
+      if (!run || run.cancelled) return { ok: false, cancelled: true, error: '运行已取消' };
+      const optionList = (spec.options || []).map((item) => ({
+        id: item.id,
+        label: item.label,
+        ...(item.description ? { description: item.description } : {}),
+      }));
+      const timeoutMs = Number(spec.timeoutMs) > 0 ? Math.trunc(Number(spec.timeoutMs)) : 0;
+      const onTimeout = spec.onTimeout === 'remind' ? 'remind' : 'cancel';
+      let requestedAt = nowIso();
+      const makeEntry = (extra = {}) => ({
+        nodeId: task.id,
+        question: spec.question,
+        options: optionList,
+        allowMultiple: spec.allowMultiple === true,
+        allowFreeText: spec.allowFreeText !== false,
+        recommendedId: spec.recommendedId || '',
+        status: 'pending',
+        requestedAt,
+        expiresAt: timeoutMs > 0 ? new Date(Date.now() + timeoutMs).toISOString() : '',
+        timeoutMs,
+        onTimeout,
+        decision: '',
+        answer: null,
+        answeredAt: '',
+        answeredBy: '',
+        reminderCount: 0,
+        ...extra,
+      });
+      const upsert = (entry) => {
+        const latest = this.store.get(runId);
+        if (!latest) return;
+        const list = (Array.isArray(latest.askUsers) ? latest.askUsers : []).filter(
+          (item) => item.nodeId !== task.id,
+        );
+        list.push(entry);
+        this.store.updateRun(runId, { askUsers: list });
+      };
+      let entry = makeEntry();
+      upsert(entry);
+      task.askUserState = 'pending';
+      this.#syncTaskAskUserState(runId, task.id, 'pending', null);
+      this.#auditAskUser('ask_user.requested', {
+        runId,
+        projectId: run.projectId || '',
+        nodeId: task.id,
+        optionCount: optionList.length,
+        allowMultiple: entry.allowMultiple,
+        hasFreeText: entry.allowFreeText,
+      });
+      let outcome = null;
+      for (;;) {
+        outcome = await this.askUsers.wait(runId, task.id, {
+          timeoutMs,
+          onTimeout,
+          signal: ctx.signal || null,
+        });
+        if (outcome?.timedOut && onTimeout === 'remind') {
+          const reminderCount = Math.min(10, (Number(entry.reminderCount) || 0) + 1);
+          requestedAt = nowIso();
+          entry = makeEntry({ reminderCount });
+          upsert(entry);
+          this.#auditAskUser('ask_user.reminder', {
+            runId,
+            nodeId: task.id,
+            reminderCount,
+          });
+          if (reminderCount >= 10) {
+            // 提醒有界：到上限按超时取消收尾，绝不自动回答。
+            const decidedAt = nowIso();
+            task.askUserState = 'expired';
+            upsert({
+              ...entry,
+              status: 'expired',
+              decision: 'timeout_cancel',
+              answeredAt: decidedAt,
+              answeredBy: 'timeout',
+            });
+            this.#syncTaskAskUserState(runId, task.id, 'expired', null);
+            this.#auditAskUser('ask_user.timeout', { runId, nodeId: task.id, reminderCount });
+            return { ok: false, cancelled: true, error: '等待回答超时，已取消' };
+          }
+          continue;
+        }
+        break;
+      }
+      const decidedAt = nowIso();
+      if (outcome?.cancelled || outcome?.decision === 'cancelled') {
+        task.askUserState = 'cancelled';
+        entry = {
+          ...entry,
+          status: 'cancelled',
+          decision: 'cancelled',
+          answer: null,
+          answeredAt: decidedAt,
+          answeredBy: 'system',
+        };
+        upsert(entry);
+        this.#syncTaskAskUserState(runId, task.id, 'cancelled', null);
+        this.#auditAskUser('ask_user.cancelled', { runId, nodeId: task.id, actor: 'system' });
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
+      if (outcome?.timedOut) {
+        task.askUserState = 'expired';
+        entry = {
+          ...entry,
+          status: 'expired',
+          decision: 'timeout_cancel',
+          answer: null,
+          answeredAt: decidedAt,
+          answeredBy: 'timeout',
+        };
+        upsert(entry);
+        this.#syncTaskAskUserState(runId, task.id, 'expired', null);
+        this.#auditAskUser('ask_user.timeout', { runId, nodeId: task.id });
+        return { ok: false, cancelled: true, error: '等待回答超时，已取消' };
+      }
+      const answer = outcome?.answer && typeof outcome.answer === 'object' ? outcome.answer : null;
+      if (!answer) {
+        task.askUserState = 'cancelled';
+        entry = {
+          ...entry,
+          status: 'cancelled',
+          decision: 'cancelled',
+          answeredAt: decidedAt,
+          answeredBy: 'system',
+        };
+        upsert(entry);
+        this.#syncTaskAskUserState(runId, task.id, 'cancelled', null);
+        return { ok: false, cancelled: true, error: '已取消' };
+      }
+      task.askUserState = 'answered';
+      task.askUserAnswer = answer;
+      entry = {
+        ...entry,
+        status: 'answered',
+        decision: 'answered',
+        answer: { ...answer, at: answer.at || decidedAt, by: answer.by || 'local-user' },
+        answeredAt: decidedAt,
+        answeredBy: answer.by || 'local-user',
+      };
+      upsert(entry);
+      this.#syncTaskAskUserState(runId, task.id, 'answered', entry.answer);
+      this.#auditAskUser('ask_user.answered', {
+        runId,
+        projectId: run.projectId || '',
+        nodeId: task.id,
+        selectedCount: Array.isArray(answer.selected) ? answer.selected.length : 0,
+        hasFreeText: Boolean(answer.freeText),
+        actor: 'user',
+      });
+      // 答案进入黑板（有界知识条目）；写入失败不影响节点输出与下游上下文。
+      try {
+        const space = this.knowledge.get(runId);
+        if (space && typeof space.add === 'function') {
+          const text = formatAskUserOutput(spec, answer);
+          space.add({
+            kind: 'decision',
+            type: 'decision',
+            content: `[ask_user ${task.id}] ${text}`.slice(0, 1200),
+            sourceHarness: 'user',
+            authorHarnessId: 'user',
+            authorRole: 'user',
+            sourceTask: task.id,
+            taskId: task.id,
+            stepId: task.id,
+            evidence: [{ kind: 'step', ref: task.id }],
+          });
+          this.#persistKnowledge(runId);
+        }
+      } catch {
+        /* 黑板写入失败不影响回答结果 */
+      }
+      return { ok: true, output: formatAskUserOutput(spec, answer), artifacts: [] };
+    } finally {
+      release();
+    }
+  }
+
+  /** 提交 ask_user 回答：校验合法选项/自由文本；幂等/竞态先到先得；绝不伪造答案。 */
+  // eslint-disable-next-line complexity -- 运行状态/幂等/跨进程/竞态分支集中判断，保持先到先得。
+  resolveAskUser(runId, nodeId, payload = {}, { by = 'local-user' } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const nodeKey = typeof nodeId === 'string' ? nodeId.slice(0, 40) : '';
+    const existing = (Array.isArray(run.askUsers) ? run.askUsers : []).find(
+      (item) => item.nodeId === nodeKey,
+    );
+    const task = (run.graph?.tasks || []).find((item) => item.id === nodeKey) || null;
+    const spec =
+      task?.askUser && typeof task.askUser === 'object'
+        ? task.askUser
+        : existing
+          ? {
+              question: existing.question,
+              options: existing.options,
+              allowMultiple: existing.allowMultiple,
+              allowFreeText: existing.allowFreeText,
+              recommendedId: existing.recommendedId,
+            }
+          : null;
+    const checked = spec ? normalizeAskUserAnswer(spec, payload) : { ok: false, problems: [] };
+    if (!spec || !checked.ok) {
+      throw new HttpError(400, checked.problems?.[0]?.message || '回答不合法', 'ask_user_answer_invalid', {
+        problems: checked.problems || [],
+      });
+    }
+    const answer = checked.answer;
+    const sameAnswer = (stored) =>
+      Boolean(stored) &&
+      Array.isArray(stored.selected) &&
+      Array.isArray(answer.selected) &&
+      [...stored.selected].sort().join('\u0000') === [...answer.selected].sort().join('\u0000') &&
+      String(stored.freeText || '') === String(answer.freeText || '');
+    const conflictCode = (entry) => {
+      if (entry?.status === 'expired' || String(entry?.decision || '').startsWith('timeout')) {
+        return 'ask_user_expired';
+      }
+      if (entry?.status === 'orphaned') return 'ask_user_orphaned';
+      if (entry?.status === 'answered') return 'ask_user_already_answered';
+      return 'ask_user_not_pending';
+    };
+    if (isTerminal(run.state)) {
+      if (existing && existing.status === 'answered' && sameAnswer(existing.answer)) {
+        return { reused: true, askUser: existing, run: this.store.get(runId) };
+      }
+      throw new HttpError(409, '这次运行已结束，不能再回答', conflictCode(existing));
+    }
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，请在启动它的窗口里回答',
+        'ask_user_pending_external',
+      );
+    }
+    if (!existing) throw new HttpError(409, '找不到等待中的提问', 'ask_user_not_pending');
+    if (existing.status !== 'pending') {
+      if (existing.status === 'answered' && sameAnswer(existing.answer)) {
+        return { reused: true, askUser: existing, run };
+      }
+      throw new HttpError(
+        409,
+        existing.status === 'answered' ? '这个问题已经回答过' : '这个问题当前不可回答',
+        conflictCode(existing),
+      );
+    }
+    const now = nowIso();
+    const stored = { ...answer, at: now, by };
+    const resolved = this.askUsers.resolve(runId, nodeKey, stored);
+    if (!resolved.ok) {
+      if (resolved.reason === 'already_resolved') {
+        const outcome = resolved.outcome || {};
+        if (outcome.answer && sameAnswer(outcome.answer)) {
+          const fresh = this.store.get(runId);
+          return {
+            reused: true,
+            askUser: (fresh?.askUsers || []).find((item) => item.nodeId === nodeKey) || null,
+            run: fresh,
+          };
+        }
+        if (outcome.timedOut) throw new HttpError(409, '这个问题已超时', 'ask_user_expired');
+        if (outcome.cancelled) throw new HttpError(409, '这个问题已取消', 'ask_user_cancelled');
+        throw new HttpError(409, '这个问题已被其它回答决定', 'ask_user_already_answered');
+      }
+      const deadOwner = run.ownerPid && run.ownerPid !== process.pid && !pidAlive(run.ownerPid);
+      if (deadOwner) {
+        this.#updateAskUserEntry(runId, nodeKey, {
+          status: 'orphaned',
+          decision: 'orphan_interrupted',
+          answeredBy: 'orphan',
+          answeredAt: nowIso(),
+        });
+        throw new HttpError(409, '提问等待进程已退出，已标记为中断，请重新运行', 'ask_user_orphaned');
+      }
+      if (existing.expiresAt && Date.parse(existing.expiresAt) <= Date.now()) {
+        this.#updateAskUserEntry(runId, nodeKey, {
+          status: 'expired',
+          decision: 'timeout_cancel',
+          answer: null,
+          answeredBy: 'timeout',
+          answeredAt: nowIso(),
+        });
+        this.#syncTaskAskUserState(runId, nodeKey, 'expired', null);
+        throw new HttpError(409, '这个问题已超时', 'ask_user_expired');
+      }
+      throw new HttpError(409, '这个问题当前不可回答，请稍后重试', 'ask_user_not_pending');
+    }
+    const next = (Array.isArray(run.askUsers) ? run.askUsers : []).map((item) =>
+      item.nodeId === nodeKey
+        ? {
+            ...item,
+            status: 'answered',
+            decision: 'answered',
+            answer: stored,
+            answeredAt: now,
+            answeredBy: by,
+          }
+        : item,
+    );
+    this.store.updateRun(runId, { askUsers: next });
+    this.#syncTaskAskUserState(runId, nodeKey, 'answered', stored);
+    this.#auditAskUser('ask_user.answered', {
+      runId,
+      projectId: run.projectId || '',
+      nodeId: nodeKey,
+      selectedCount: answer.selected.length,
+      hasFreeText: Boolean(answer.freeText),
+      actor: 'user',
+    });
+    return {
+      reused: false,
+      askUser: next.find((item) => item.nodeId === nodeKey) || null,
+      run: this.store.get(runId),
+    };
+  }
+
+  listAskUsers(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    return Array.isArray(run.askUsers) ? run.askUsers : [];
+  }
+
   /** Phase 4：把未启动节点的执行者改派（仅持有进程；PENDING/QUEUED 才允许）。 */
   // eslint-disable-next-line complexity -- 节点状态/持有进程/范围/执行者逐项校验
   reassignNode(runId, nodeId, harnessId, note = '') {
@@ -2879,6 +3262,7 @@ export class Orchestrator {
     this.budgetGates.settle(runId, false);
     this.decisionGates.finish(runId, this.store.get(runId));
     this.approvals.finishRun(runId);
+    this.askUsers.finishRun(runId);
     this.runParams.delete(runId);
   }
 
@@ -3290,6 +3674,8 @@ export class Orchestrator {
         // 工具调用摘要（A-410 合流）：只对能给出结构化流的 Harness 有值，
         // 其余由子进程粒度的 agent.spawn / agent.stop 兜底。
         onTool: (info) => this.store.recordToolCall(runId, step.id, info),
+        // H1.3 实时活动摘要：只记当前动作（脱敏截断），不铺原始日志。
+        onActivity: (info) => this.store.recordActivity(runId, step.id, info),
         // P1-3 阶段 A1：流式 usage 上报实时判预算，超限时让 runner 立刻终止步骤。
         onUsage: liveUsageGuard,
       });
@@ -4171,6 +4557,7 @@ export class Orchestrator {
           getRun: () => this.store.get(runId),
           runStep: (harness, options) => this.#runStep(runId, harness, options),
           approval: (task, context) => this.#runApprovalTask(runId, task, context),
+          askUser: (task, context) => this.#runAskUserTask(runId, task, context),
           getParams: () => this.runParams.get(runId) || {},
           writeTransformKnowledge: (task, text) => this.addTransformKnowledge(runId, task, text),
           // 子任务的「整体目标与约束」只看本轮用户消息：多轮追问时 prompt

@@ -758,6 +758,7 @@ export function executeHarness({
   onChunk,
   onStderr,
   onTool,
+  onActivity = null,
   secrets,
   extraEnv,
   envPassthrough,
@@ -1532,6 +1533,7 @@ export function executeHarness({
       onTool,
       onUsage: mergeUsage,
       onDegrade: handleParserDegrade,
+      onActivity,
     });
     // 纯文本 Harness 的 usage 旁路扫描；只认各自 CLI 的页脚流（Codex 在 stderr
     // transcript，Aider 在 stdout 页脚），避免把正文里的同名示例当成真实用量。

@@ -35,6 +35,7 @@ import {
 } from './nl-rules-b.js';
 import {
   compileApprovalClause,
+  compileAskUserClause,
   compileTransformClause,
   compileModuleCallClause,
   compileSwitchClause,
@@ -54,6 +55,7 @@ function compileClause(rawClause, draft, ctx) {
   const sequence = [
     () => compileEdgeClause(text, draft, ctx),
     () => compileTriggerClause(text, draft),
+    () => compileAskUserClause(text, draft, ctx),
     () => compileApprovalClause(text, draft, ctx),
     () => compileTransformClause(text, draft, ctx),
     () => compileModuleCallClause(text, draft, ctx),

@@ -1,4 +1,4 @@
-/* eslint-disable complexity, max-lines-per-function -- 计划卡视图按草稿字段逐块生成 DOM，集中一处便于核对层级与禁用态。 */
+/* eslint-disable complexity, max-lines, max-lines-per-function -- 计划卡视图按草稿字段逐块生成 DOM，集中一处便于核对层级与禁用态。 */
 import { t } from '../../i18n.js';
 import {
   KIND_LABEL,
@@ -70,6 +70,7 @@ function statusText(p) {
 
 function readonlyExecutorText(node) {
   if (node?.kind === 'approval') return t('人工确认');
+  if (node?.kind === 'ask_user') return t('等待你的回答');
   if (node?.kind === 'transform') return t('服务端确定性');
   if (node?.kind === 'fan-out') {
     const list =
@@ -172,6 +173,44 @@ function renderInlineEditor(
   addTextField(t('名称'), 'nodeTitle', node.title || node.id || '');
   if (['agent', 'verify', 'review'].includes(node.kind)) {
     addTextField(t('指令'), 'nodeDesc', node.description || '', true);
+  }
+  if (node.kind === 'ask_user') {
+    const label = t('问题');
+    const field = el('label', 'plan-editor-field');
+    field.append(el('span', 'plan-editor-label', label));
+    const area = el('textarea');
+    area.rows = 2;
+    area.maxLength = 500;
+    area.dataset.field = 'nodeQuestion';
+    area.setAttribute('aria-label', label);
+    area.value = String(draftValue('nodeQuestion', node.question || ''));
+    area.disabled = busy;
+    field.append(area);
+    grid.append(field);
+    addTextField(
+      t('选项（每行一个，可留空只让用户输入）'),
+      'nodeOptionsText',
+      (node.options || []).map((item) => item.label).join('\n'),
+      true,
+    );
+    addSelect(
+      t('允许多选'),
+      'nodeAllowMultiple',
+      [
+        ['false', t('否')],
+        ['true', t('是')],
+      ],
+      String(node.allowMultiple === true),
+    );
+    addSelect(
+      t('允许补充文字'),
+      'nodeAllowFreeText',
+      [
+        ['true', t('是')],
+        ['false', t('否')],
+      ],
+      String(node.allowFreeText !== false),
+    );
   }
   if (node.kind === 'panel' || node.kind === 'loop') {
     const current = Number(
@@ -303,7 +342,15 @@ function renderNodeRow(node, draft, models, opts) {
   kind.append(el('span', 'visually-hidden', t(KIND_LABEL[node.kind] || node.kind || '任务')));
   main.append(kind);
 
-  const titleBtn = el('button', 'plan-node-title', node.title || node.id || '');
+  const titleBtn = el(
+    'button',
+    'plan-node-title',
+    node.kind === 'ask_user'
+      ? t('向你提问：{question}', {
+          question: String(node.question || node.title || '').slice(0, 36),
+        })
+      : node.title || node.id || '',
+  );
   titleBtn.type = 'button';
   titleBtn.dataset.action = 'select-node';
   titleBtn.dataset.nodeId = node.id || '';
@@ -370,11 +417,13 @@ function renderAddChoices(draft, models, busy) {
   const tasks = draft.graph?.tasks || [];
   const canPickReview = Boolean(pickReviewTarget(tasks, models));
   const hasTrigger = tasks.some((node) => node?.kind === 'trigger');
+  const askCount = tasks.filter((node) => node?.kind === 'ask_user').length;
   for (const [action, label, disabled, hint] of [
     ['add-task', '任务', false, ''],
     ['add-review', '独立复核', !canPickReview, ''],
     ['add-discussion', '讨论/圆桌', false, ''],
     ['add-parallel', '并行组', false, ''],
+    ['add-ask-user', '向你提问', askCount >= 3, '需要用户拍板时使用'],
     ['add-trigger', '自动运行', hasTrigger, '满足条件时自动运行'],
   ]) {
     const item = el('button', 'plan-add-item');
@@ -392,7 +441,7 @@ function renderAddChoices(draft, models, busy) {
   return box;
 }
 
-function renderInlinePanel(panel, draft, models, busy, automationForm) {
+function renderInlinePanel(panel, draft, models, busy, automationForm, askForm = null) {
   if (!panel || !draft) return null;
   const box = el('div', 'plan-inline-panel');
   const closeBtn = () => {
@@ -402,6 +451,59 @@ function renderInlinePanel(panel, draft, models, busy, automationForm) {
     cancel.disabled = busy;
     return cancel;
   };
+  if (panel.type === 'ask-user') {
+    const form = askForm || { question: '', optionsText: '', allowMultiple: false, allowFreeText: true };
+    box.append(el('strong', 'plan-inline-title', t('添加「向你提问」')));
+    box.append(el('p', 'plan-note', t('流程会停下来等用户点选或补充；超时只取消或提醒，不会自动选择。')));
+    const grid = el('div', 'plan-editor-grid');
+    const addField = (labelText, control) => {
+      const label = el('label', 'plan-editor-field');
+      label.append(el('span', 'plan-editor-label', labelText));
+      label.append(control);
+      grid.append(label);
+      return control;
+    };
+    const question = el('textarea');
+    question.rows = 2;
+    question.maxLength = 500;
+    question.dataset.askField = 'question';
+    question.setAttribute('aria-label', t('问题'));
+    question.placeholder = t('例如：先做哪一版？');
+    question.value = form.question || '';
+    question.disabled = busy;
+    addField(t('问题'), question);
+    const options = el('textarea');
+    options.rows = 3;
+    options.dataset.askField = 'options';
+    options.setAttribute('aria-label', t('选项（每行一个，可留空只让用户输入）'));
+    options.placeholder = t('每行一个选项（可留空只让用户填写）');
+    options.value = form.optionsText || '';
+    options.disabled = busy;
+    addField(t('选项（每行一个，可留空只让用户输入）'), options);
+    const multiLabel = el('label', 'plan-editor-field plan-editor-check');
+    const multi = el('input');
+    multi.type = 'checkbox';
+    multi.dataset.askField = 'allowMultiple';
+    multi.checked = form.allowMultiple === true;
+    multi.disabled = busy;
+    multiLabel.append(multi, el('span', null, t('允许多选')));
+    grid.append(multiLabel);
+    const freeLabel = el('label', 'plan-editor-field plan-editor-check');
+    const free = el('input');
+    free.type = 'checkbox';
+    free.dataset.askField = 'allowFreeText';
+    free.checked = form.allowFreeText !== false;
+    free.disabled = busy;
+    freeLabel.append(free, el('span', null, t('允许补充文字')));
+    grid.append(freeLabel);
+    box.append(grid);
+    const add = el('button', 'btn btn-primary btn-sm', busy ? t('正在添加…') : t('添加'));
+    add.type = 'button';
+    add.dataset.action = 'submit-add-ask-user';
+    add.disabled = busy;
+    box.append(add, closeBtn());
+    return box;
+  }
   if (panel.type === 'review') {
     const target = taskById(draft, panel.targetId);
     box.append(
@@ -522,6 +624,7 @@ export function renderPlanCard({
   moreOpen = false,
   addOpen = false,
   automationForm = null,
+  askForm = null,
   automationNote = '',
   hideUndo = false,
   models,
@@ -664,8 +767,18 @@ export function renderPlanCard({
       Boolean((draft.rationale?.reasons || []).length);
     if (hasSettings && editable) {
       const settings = el('details', 'plan-settings');
-      settings.append(el('summary', 'plan-settings-summary', t('运行设置')));
+      const hasRationale = Boolean(draft.rationale?.summary || (draft.rationale?.reasons || []).length);
+      settings.append(el('summary', 'plan-settings-summary', t(hasRationale ? '理由与说明' : '运行设置')));
       const body = el('div', 'plan-settings-body');
+      if (hasRationale) {
+        const rationale = draft.rationale;
+        const reasonBox = el('div', 'plan-rationale');
+        if (rationale.summary) reasonBox.append(el('p', 'plan-reason', rationale.summary));
+        for (const reason of (rationale.reasons || []).slice(0, 8)) {
+          reasonBox.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
+        }
+        body.append(reasonBox);
+      }
       const meta = el('div', 'plan-meta');
       if (!single && (est.minAgentCalls !== undefined || est.maxAgentCalls !== undefined)) {
         meta.append(
@@ -699,13 +812,7 @@ export function renderPlanCard({
         );
       }
       if (draft.planner?.fallback) {
-        meta.append(
-          el(
-            'span',
-            'plan-meta-item plan-warn',
-            t('规划回退：{reason}', { reason: draft.planner.fallback.reason }),
-          ),
-        );
+        meta.append(el('span', 'plan-meta-item plan-warn', t('已使用简化规划')));
       }
       if (meta.childElementCount) body.append(meta);
 
@@ -745,21 +852,11 @@ export function renderPlanCard({
       applyBudget.disabled = busy;
       budgetBox.append(applyBudget);
       body.append(budgetBox);
-
-      const rationale = draft.rationale;
-      if (rationale?.summary || (rationale?.reasons || []).length) {
-        const reasonBox = el('div', 'plan-rationale');
-        if (rationale.summary) reasonBox.append(el('p', 'plan-reason', rationale.summary));
-        for (const reason of (rationale.reasons || []).slice(0, 8)) {
-          reasonBox.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
-        }
-        body.append(reasonBox);
-      }
       settings.append(body);
       frag.append(settings);
     }
 
-    const inline = renderInlinePanel(panel, draft, models, busy, automationForm);
+    const inline = renderInlinePanel(panel, draft, models, busy, automationForm, askForm);
     if (inline) frag.append(inline);
   }
 
