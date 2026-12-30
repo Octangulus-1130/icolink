@@ -279,6 +279,46 @@
   font: 500 12px/1.4 var(--font-ui);
   color: var(--content-3);
 }
+/* H2：续规划计划卡「已保留 N 步成果」折叠区与接下来步骤提示（冷峻低饱和，不另起卡片）。 */
+.plan-followup {
+  padding: 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: transparent;
+}
+.plan-followup-summary {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  cursor: pointer;
+  font: 500 12px/1.4 var(--font-ui);
+  color: var(--content-2);
+}
+.plan-followup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 10px 18px;
+}
+.plan-followup-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: 400 12px/1.5 var(--font-ui);
+  color: var(--content-2);
+  overflow-wrap: anywhere;
+}
+.plan-followup-result,
+.plan-followup-artifacts {
+  color: var(--content-3);
+  overflow-wrap: anywhere;
+}
+.plan-followup-next {
+  margin: 0;
+  font: 500 12px/1.5 var(--font-ui);
+  color: var(--content-3);
+}
 .plan-settings-body {
   display: flex;
   flex-direction: column;

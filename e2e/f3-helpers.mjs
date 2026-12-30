@@ -84,6 +84,8 @@ export function makeCore(dir, { settings = {} } = {}) {
     knowledge: [],
     fire: [],
     askUser: [],
+    starts: [],
+    interrupts: [],
   };
   let currentSettings = {
     workspaceRoots: [dir],
@@ -249,8 +251,157 @@ export function makeCore(dir, { settings = {} } = {}) {
       knowledgeOf(runId) {
         return knowledgeByRun.get(runId) || null;
       },
-      async start() {
-        throw new Error('F3 E2E fake orchestrator.start should not run real workflows');
+      async interruptForFollowup(runId, meta = {}) {
+        const run = store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        if (['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(run.state)) {
+          return { run, alreadyTerminal: true };
+        }
+        const at = new Date().toISOString();
+        calls.interrupts.push({ runId, meta: { ...meta } });
+        for (const step of run.steps || []) {
+          if (!['PENDING', 'QUEUED', 'RUNNING', 'RETRYING'].includes(step.state)) continue;
+          store.updateStep(runId, step.id, {
+            state: 'CANCELLED',
+            reason: 'followup',
+            error: '已按新要求中断',
+            endedAt: at,
+          });
+        }
+        const approvals = (Array.isArray(run.approvals) ? run.approvals : []).map((item) =>
+          item.status === 'pending'
+            ? {
+                ...item,
+                status: 'cancelled',
+                decision: 'cancelled',
+                decidedAt: at,
+                decidedBy: 'system',
+              }
+            : item,
+        );
+        const askUsers = (Array.isArray(run.askUsers) ? run.askUsers : []).map((item) =>
+          item.status === 'pending'
+            ? {
+                ...item,
+                status: 'cancelled',
+                decision: 'cancelled',
+                answeredAt: at,
+                answeredBy: 'system',
+                answer: null,
+              }
+            : item,
+        );
+        if (Array.isArray(run.graph?.tasks)) {
+          run.graph.tasks = run.graph.tasks.map((task) => ({
+            ...task,
+            status:
+              task.status === 'COMPLETED'
+                ? task.status
+                : ['RUNNING', 'PENDING', 'READY'].includes(task.status)
+                  ? 'CANCELLED'
+                  : task.status,
+            approvalState: task.approvalState === 'pending' ? 'cancelled' : task.approvalState,
+            askUserState: task.askUserState === 'pending' ? 'cancelled' : task.askUserState,
+          }));
+        }
+        store.updateRun(runId, {
+          cancelled: true,
+          approvals,
+          askUsers,
+          graph: run.graph,
+          followup: {
+            state: 'interrupted',
+            mode: 'continue',
+            ...meta,
+          },
+          note: '已中断，正在按你的新要求续规划',
+          noteParts: [{ code: 'followup_interrupting', params: {} }],
+        });
+        store.finishRun(runId, 'CANCELLED', '已中断，正在按你的新要求续规划', null, [
+          { code: 'followup_interrupting', params: {} },
+        ]);
+        return { run: store.get(runId), alreadyTerminal: false };
+      },
+      // eslint-disable-next-line complexity -- F3 E2E fake orchestrator 兼容续规划草稿的受控启动分支。
+      async start(input = {}, options = {}) {
+        if (!input?.graph || !Array.isArray(input.graph.tasks) || !input.graph.tasks.length) {
+          throw new Error('F3 E2E fake orchestrator.start should not run real workflows');
+        }
+        const now = new Date().toISOString();
+        const run = store.createRun(
+          {
+            prompt: input.prompt || '续规划运行',
+            mode: input.mode || 'lead',
+            cwd: input.cwd || dir,
+            workspace: input.workspace || input.cwd || dir,
+            projectId: input.projectId || '',
+            harnessIds: input.harnessIds || HARNESSES,
+            threadId: input.thread?.id,
+            turn: input.thread?.turn,
+            continuedFrom: input.thread?.previousRunId,
+            parentRunId: input.parentRunId,
+            draftId: input.draftId,
+            draftRevision: input.draftRevision,
+            confirmedBy: input.confirmedBy,
+            confirmedAt: input.confirmedAt,
+            confirmedHash: input.confirmedHash,
+            graph: input.graph,
+            design: input.design,
+            origin: input.origin,
+            synthesize: input.synthesize === true,
+            budget: input.budget,
+          },
+          options.runId ? { id: options.runId } : {},
+        );
+        calls.starts.push({
+          runId: run.id,
+          taskIds: input.graph.tasks.map((t) => t.id),
+          prompt: input.prompt || '',
+          continuation: input.continuation || null,
+          parentRunId: input.parentRunId || null,
+        });
+        store.updateRun(run.id, { state: 'RUNNING', startedAt: now });
+        const completedSummary = String(input.continuation?.completed?.[0]?.summary || '').slice(0, 40);
+        for (const task of input.graph.tasks) {
+          const harnessId = task.assignedHarness || HARNESSES[0];
+          const step = store.addStep(run.id, {
+            harnessId,
+            name: harnessId === 'dsh' ? 'DeepSeek Harness' : 'WorkBuddy',
+            monogram: harnessId === 'dsh' ? 'DS' : 'WB',
+            label: task.title || task.id,
+            taskId: task.id,
+          });
+          store.updateStep(run.id, step.id, { state: 'RUNNING', startedAt: now });
+          const output = `已按新要求完成：${task.title || task.id}${
+            completedSummary ? `（沿用已完成成果：${completedSummary}）` : ''
+          }`;
+          store.appendOutput(run.id, step.id, output, 'out');
+          store.updateStep(run.id, step.id, {
+            state: 'COMPLETED',
+            output,
+            endedAt: new Date().toISOString(),
+            durationMs: 24,
+          });
+        }
+        store.updateRun(run.id, {
+          graph: {
+            ...input.graph,
+            tasks: input.graph.tasks.map((task) => ({
+              ...task,
+              status: 'COMPLETED',
+              output: `已按新要求完成：${task.title || task.id}`,
+            })),
+            ok: true,
+          },
+        });
+        setTimeout(() => {
+          try {
+            store.finishRun(run.id, 'COMPLETED', '', 'ok');
+          } catch {
+            /* ignore */
+          }
+        }, 60);
+        return store.get(run.id);
       },
       cancel(runId) {
         const run = store.get(runId);

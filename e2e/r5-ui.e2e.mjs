@@ -784,12 +784,13 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   assert.equal(runningUi.capsuleGone, true, '输入框上方无运行中胶囊/task chip');
   assert.deepEqual(
     runningUi.rightButtons,
-    ['harness-picker-btn', 'stop-btn'],
-    '运行中底栏只显示模型选择与唯一主按钮停止',
+    ['harness-picker-btn', 'stop-btn', 'send-btn'],
+    '运行中底栏为模型选择、停止与同一个输入框的发送（追问）按钮',
   );
   assert.equal(runningUi.stopText, '停止');
   assert.equal(runningUi.stopPrimary, true, '停止是主按钮样式');
-  assert.equal(runningUi.sendHidden && !runningUi.sendVisible, true, '发送被停止替换，不并存两个按钮');
+  assert.equal(runningUi.sendHidden, false, '运行中发送按钮保留用于追问');
+  assert.equal(runningUi.sendVisible, true, '运行中同一输入框可继续追问或调整要求');
   await page.click('#stop-btn');
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
     timeout: 8_000,
@@ -1110,7 +1111,7 @@ test('R5 截图矩阵：自动化总览/知识库/工作目录/运行态（亮�
     }
   }
 
-  // 运行态 composer（唯一主按钮「停止」）：插入一条活跃运行后逐尺寸截图
+  // 运行态 composer（H2：运行中发送与唯一主按钮「停止」并存）：插入一条活跃运行后逐尺寸截图
   const active = core.store.createRun({
     prompt: '正在运行的会话',
     mode: 'lead',
@@ -1138,7 +1139,7 @@ test('R5 截图矩阵：自动化总览/知识库/工作目录/运行态（亮�
       }));
       assert.deepEqual(state, {
         noCapsule: true,
-        sendVisible: false,
+        sendVisible: true,
         stopVisible: true,
         stopPrimary: true,
         stopText: '停止',

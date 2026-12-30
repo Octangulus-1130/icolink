@@ -4,6 +4,7 @@
  */
 
 export { addTriggerOp } from './trigger-model.js';
+import { harnessDisplayName } from './format.js';
 
 export const MODULE_LABEL = {
   mod_single_task: '单任务',
@@ -85,13 +86,14 @@ export function availableModels(draft, harnesses = []) {
   for (const item of Array.isArray(harnesses) ? harnesses : []) {
     if (!item || !item.id) continue;
     if (item.detected === false || item.enabled === false || item.probeOk === false) continue;
-    push(item.id, item.name || item.id);
+    push(item.id, harnessDisplayName(item.id, harnesses) || item.name || item.id);
   }
   if (!out.length) {
     const defaults = Array.isArray(draft?.defaults?.harnesses) ? draft.defaults.harnesses : [];
-    for (const id of defaults) push(id, id);
+    for (const id of defaults) push(id, harnessDisplayName(id, harnesses) || id);
     for (const entry of Array.isArray(draft?.rationale?.assignment) ? draft.rationale.assignment : []) {
-      if (entry?.harnessId) push(entry.harnessId, entry.harnessId);
+      if (entry?.harnessId)
+        push(entry.harnessId, harnessDisplayName(entry.harnessId, harnesses) || entry.harnessId);
     }
   }
   return out;

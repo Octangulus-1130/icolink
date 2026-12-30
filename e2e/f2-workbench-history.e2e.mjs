@@ -176,7 +176,7 @@ test('F2 E2E 右栏草稿编辑：字段保存/删除确认/预算/dirty 冲突/
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
         ?.textContent.includes(hoped),
-    [nodeExec.id, otherHarness],
+    [nodeExec.id, otherName],
   );
   const savedDraft = await draftInfo(ready, draftId);
   const savedExec = savedDraft.graph.tasks.find((node) => node.id === nodeExec.id);

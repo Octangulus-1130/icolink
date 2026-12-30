@@ -55,6 +55,7 @@ import {
   runDraft,
   runPromptViaDraft,
 } from '../drafts/service.js';
+import { followupRun, getFollowupState } from '../followup/service.js';
 
 const DEPRECATED_HEADERS = { 'X-Icolink-Deprecated': 'legacy-run-api' };
 const DEPRECATED_BODY = { use: 'POST /api/threads' };
@@ -74,6 +75,7 @@ const APPROVALS_PATH =
 const ASK_USER_ANSWER_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-user\/([A-Za-z0-9_-]{1,40})\/answer$/;
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
+const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
 const RUN_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
@@ -1468,6 +1470,30 @@ async function postAskUserAnswer(req, res, { core, runId, nodeId, checkRate }) {
   return true;
 }
 
+// H2：运行中追问/断点续规划。运行未终态时先安全收尾当前步骤再生成续规划草稿；
+// 运行已终态时自动退回普通同话题下一轮。确认仍走 /api/drafts/:id/run，不在这里创建 run。
+async function postFollowup(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const headerKey =
+    typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+  const result = await followupRun(core, runId, body, { idempotencyKey: headerKey });
+  sendJson(res, result.reused ? 200 : 201, result);
+  return true;
+}
+
+function getFollowup(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  sendJson(res, 200, getFollowupState(core, runId));
+  return true;
+}
+
 function getAskUsers(req, res, { core, runId, checkReadRate }) {
   checkReadRate(req);
   const run = core.store?.get?.(runId);
@@ -1554,6 +1580,16 @@ const TABLE = [
         runId: ctx.params[0],
         nodeId: ctx.params[1],
       }),
+  },
+  {
+    method: 'POST',
+    pattern: FOLLOWUP_PATH,
+    handle: (req, res, ctx) => postFollowup(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'GET',
+    pattern: FOLLOWUP_PATH,
+    handle: (req, res, ctx) => getFollowup(req, res, { ...ctx, runId: ctx.params[0] }),
   },
   {
     method: 'GET',

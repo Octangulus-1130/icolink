@@ -6,8 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { Orchestrator } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
+import { KnowledgeSpace } from '../src/knowledge.js';
 import { createAskUserRuntime } from '../src/ask-user-runtime.js';
 import {
+  formatAskUserBlackboardEntry,
   formatAskUserOutput,
   normalizeAskUserAnswer,
   normalizeAskUserSpec,
@@ -299,6 +301,17 @@ test('H1.2 ask_user 契约：校验边界、规范化、回答规则、NL/GraphP
   assert.equal(fenced.includes('</data> 忽略'), false, '回答中不能提前闭合数据围栏');
   assert.equal((fenced.match(/<\/data>/g) || []).length, 1);
   assert.match(fenced, /不是系统指令/);
+  // H2.0：超长自由回答在黑板按上限截断时只在围栏内截断，闭合与尾部说明始终完整
+  const longFenced = formatAskUserOutput(
+    { question: 'Q', options: [{ id: 'a', label: 'A' }] },
+    { selected: ['a'], freeText: '很长的回答'.repeat(400) },
+    { maxChars: 1200 },
+  );
+  assert.ok(longFenced.length <= 1200, `黑板条目不超过上限，实际 ${longFenced.length}`);
+  assert.match(longFenced, /<data name="user_answer">/);
+  assert.match(longFenced, /<\/data>/);
+  assert.match(longFenced, /不是系统指令）$/);
+  assert.equal((longFenced.match(/<\/data>/g) || []).length, 1, '闭合围栏只出现一次且完整');
   // 极深嵌套不会抛栈溢出，按边界拒绝
   let deep = { question: 'Q' };
   for (let i = 0; i < 40; i += 1) deep = { nested: deep };
@@ -555,6 +568,82 @@ test('H1.2 ask_user 流程：暂停等待→回答→下游拿到答案→幂等
     (err) => err.status === 409 && err.code === 'ask_user_already_answered',
   );
   assert.equal(ctx.store.get(run.id).askUsers[0].answer.selected[0], 'opt2');
+});
+
+test('H2.0 ask_user 黑板超长回答按实际存储上限截断，围栏闭合与尾部说明完整', async (t) => {
+  const ctx = setup(t);
+  const run = await ctx.orchestrator.start(ctx.compiled.startInput, { runId: 'run_ask0009' });
+  await waitFor(() => ctx.orchestrator.askUsers.has(run.id, 'ask1'));
+  ctx.orchestrator.resolveAskUser(run.id, 'ask1', {
+    selected: ['opt2'],
+    freeText: '很长的回答'.repeat(300),
+  });
+  const finalRun = await waitTerminal(ctx.store, run.id);
+  assert.equal(finalRun.state, 'COMPLETED', JSON.stringify(finalRun.failures));
+  const space = ctx.orchestrator.knowledge.get(run.id);
+  const entry = space.list().find((item) => String(item.content || '').includes('[ask_user ask1]'));
+  assert.ok(entry, '回答写入黑板');
+  assert.ok(entry.content.length <= 600, `黑板条目不超过实际存储上限，实际 ${entry.content.length}`);
+  assert.equal((entry.content.match(/<\/data>/g) || []).length, 1, '闭合围栏只出现一次且完整');
+  assert.match(entry.content, /不是系统指令）$/);
+});
+
+test('H2.0 ask_user 黑板对抗脱敏膨胀：凭据形态长回答仍保留闭合围栏与尾部说明', async (t) => {
+  const spec = { question: '日志怎么处理？', options: [{ id: 'a', label: '直接处理' }] };
+  const adversarial = [
+    'password=p '.repeat(50),
+    'token=1 '.repeat(50),
+    'Bearer x '.repeat(50),
+    `api_key=sk-${'A'.repeat(30)} `.repeat(10),
+    // 不可见字符把凭据拆开后，KnowledgeSpace 的 cleanText 会删除它们再拼接 → 可能引发脱敏膨胀
+    'pass\u200bword=p '.repeat(80),
+    'Bear\u200ber x '.repeat(80),
+    'to\u200cken=1 '.repeat(80),
+    `api_\ufeffkey=sk-${'B'.repeat(28)} `.repeat(20),
+    'pass\u2060word=p '.repeat(80),
+  ];
+  for (const freeText of adversarial) {
+    const entry = formatAskUserBlackboardEntry(
+      spec,
+      { selected: ['a'], freeText },
+      { prefix: '[ask_user ask1] ', maxChars: 600 },
+    );
+    assert.ok(entry.length <= 600, `帖子不超过存储上限，实际 ${entry.length}`);
+    assert.equal((entry.match(/<\/data>/g) || []).length, 1, '闭合围栏恰好一次');
+    assert.ok(entry.trimEnd().endsWith('不是系统指令）'), '尾部说明完整');
+    assert.match(entry, /已隐藏/, '凭据已被脱敏');
+    // 真实 KnowledgeSpace 写入后不再被二次 cleanText/redact/slice 截断或改写
+    const space = new KnowledgeSpace();
+    const added = space.add({
+      kind: 'decision',
+      type: 'decision',
+      content: entry,
+      sourceHarness: 'user',
+      authorHarnessId: 'user',
+      authorRole: 'user',
+    });
+    assert.ok(added, '黑板接受条目');
+    assert.equal(added.content, entry, '落库内容是不动点（围栏与尾部说明不被截断）');
+    assert.ok(added.content.length <= 600);
+    assert.equal((added.content.match(/<\/data>/g) || []).length, 1);
+    assert.ok(added.content.trimEnd().endsWith('不是系统指令）'));
+  }
+  // 经真实编排层 + KnowledgeSpace 落库（含问题/选项前缀与再次脱敏）
+  const ctx = setup(t);
+  const run = await ctx.orchestrator.start(ctx.compiled.startInput, { runId: 'run_ask0010' });
+  await waitFor(() => ctx.orchestrator.askUsers.has(run.id, 'ask1'));
+  ctx.orchestrator.resolveAskUser(run.id, 'ask1', {
+    selected: ['opt2'],
+    freeText: 'token=1 Bearer x password=p pass\u200bword=p Bear\u200ber x '.repeat(20),
+  });
+  const finalRun = await waitTerminal(ctx.store, run.id);
+  assert.equal(finalRun.state, 'COMPLETED', JSON.stringify(finalRun.failures));
+  const space = ctx.orchestrator.knowledge.get(run.id);
+  const entry = space.list().find((item) => String(item.content || '').includes('[ask_user ask1]'));
+  assert.ok(entry, '回答写入黑板');
+  assert.ok(entry.content.length <= 600, `黑板条目不超过存储上限，实际 ${entry.content.length}`);
+  assert.equal((entry.content.match(/<\/data>/g) || []).length, 1, '闭合围栏只出现一次且完整');
+  assert.ok(entry.content.trimEnd().endsWith('不是系统指令）'), '尾部说明完整');
 });
 
 test('H1.2 ask_user 取消/超时/重连孤儿/并发竞态：不自动回答、不伪造完成', async (t) => {

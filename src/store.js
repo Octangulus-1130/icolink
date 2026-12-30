@@ -42,6 +42,7 @@ import {
   clearOrphanApprovals,
   sanitizeSteerLog,
 } from './store/sanitizers.js';
+import { sanitizeRunFollowup } from './store/followup-shape.js';
 import { normalizeStepUsage } from './usage-normalize.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
 import { sanitizeThreadRefs } from './thread-refs.js';
@@ -1515,6 +1516,7 @@ export class Store {
       run.workflowSnapshot = workflow.workflowSnapshot;
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
+    if (patch.followup !== undefined) run.followup = sanitizeRunFollowup(patch.followup);
     if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
     if (patch.steerLog !== undefined) run.steerLog = sanitizeSteerLog(patch.steerLog);
     if (patch.approvals !== undefined) {

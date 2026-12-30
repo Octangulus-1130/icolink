@@ -63,6 +63,8 @@ export function nodeSignature(node) {
     node?.position?.x ?? null,
     node?.position?.y ?? null,
     node?.legacy === true,
+    node?.followupCompleted === true,
+    node?.completedCount || 0,
   ]);
 }
 

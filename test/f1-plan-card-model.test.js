@@ -40,13 +40,34 @@ test('F1 计划卡模型：可用模型列表按状态过滤并去重，缺失�
     { id: 'dsh', name: 'DeepSeek Harness' },
   ]);
   assert.deepEqual(
-    list.map((item) => item.id),
-    ['workbuddy', 'dsh'],
+    list.map((item) => [item.id, item.name]),
+    [
+      ['workbuddy', 'WorkBuddy'],
+      ['dsh', 'DeepSeek Harness'],
+    ],
+  );
+  // H2 自审：roster 名称若是内部小写 id，内建 Harness 仍显示统一显示名；自定义名保留。
+  const names = availableModels(draft([]), [
+    { id: 'workbuddy', name: 'workbuddy', detected: true },
+    { id: 'dsh', name: 'dsh', detected: true },
+    { id: 'custom_x', name: '我的自定义模型', detected: true },
+  ]);
+  assert.deepEqual(
+    names.map((item) => [item.id, item.name]),
+    [
+      ['workbuddy', 'WorkBuddy'],
+      ['dsh', 'DeepSeek Harness'],
+      ['custom_x', '我的自定义模型'],
+    ],
   );
   const fallback = availableModels(draft([]), []);
   assert.deepEqual(
     fallback.map((item) => item.id),
     ['workbuddy', 'dsh'],
+  );
+  assert.deepEqual(
+    fallback.map((item) => item.name),
+    ['WorkBuddy', 'DeepSeek Harness'],
   );
 });
 

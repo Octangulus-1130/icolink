@@ -44,6 +44,7 @@ export function publicDraft(draft, options = {}) {
     promptTemplate: draft.promptTemplate || '',
     rationale: draft.rationale ? JSON.parse(JSON.stringify(draft.rationale)) : null,
     planner: publicPlanner(draft.planner),
+    followup: draft.followup ? JSON.parse(JSON.stringify(draft.followup)) : null,
     confirmedRevision: draft.confirmedRevision ?? null,
     confirmedHash: draft.confirmedHash ?? null,
     confirmedAt: draft.confirmedAt ?? null,

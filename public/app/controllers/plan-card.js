@@ -5,6 +5,7 @@
    POST /api/drafts/:id/run {confirmedRevision, confirm:true}。本模块绝不自动调用 /run。 */
 
 import { t } from '../../i18n.js';
+import { harnessDisplayName } from '../format.js';
 import { localizeApiError } from '../../error-i18n.js';
 import {
   availableModels,
@@ -82,6 +83,18 @@ export function createPlanCardController(ctx) {
     return availableModels(draft, state.harnesses || []);
   }
 
+  function harnessNamesFor() {
+    const names = {};
+    const list = Array.isArray(state.harnesses) ? state.harnesses : [];
+    for (const item of list) {
+      if (item && item.id) names[item.id] = harnessDisplayName(item.id, list);
+    }
+    for (const id of ['workbuddy', 'dsh']) {
+      if (!names[id]) names[id] = harnessDisplayName(id, list);
+    }
+    return names;
+  }
+
   function taskById(draft, id) {
     return (draft?.graph?.tasks || []).find((node) => node.id === id) || null;
   }
@@ -109,6 +122,7 @@ export function createPlanCardController(ctx) {
       automationNote,
       hideUndo: p?.draft ? chatEdit?.planCardHasUndo?.(p.draft) === true : false,
       models: p?.draft ? modelsFor(p.draft) : [],
+      harnessNames: harnessNamesFor(),
     });
     chatEdit?.render?.();
     if (ctx.onInlineEditChange && notifiedInlineNode !== editingNodeId) {
@@ -1130,7 +1144,91 @@ export function createPlanCardController(ctx) {
     render();
   }
 
-  /* ── 发送 / 确认运行 / 放弃 ─────────────────────────────── */
+  /* ── 发送 / 确认运行 / 放弃 / 追问续规划恢复 ─────────────── */
+
+  function beginFollowup(prompt = '') {
+    draftStream.stop();
+    chatEdit?.clearAll?.();
+    selectedNodeId = '';
+    state.draftSelectedNodeId = '';
+    state.draftPlan = {
+      phase: 'closing',
+      prompt,
+      draft: null,
+      graphView: null,
+      plan: null,
+      error: '',
+    };
+    abandonArmed = false;
+    panel = null;
+    pendingRisk = null;
+    editingNodeId = '';
+    automationNote = '';
+    closeTransient();
+    render();
+  }
+
+  function applyFollowupResult(data) {
+    const draft = data?.draft || null;
+    if (!draft) return false;
+    const p = {
+      phase: 'draft_ready',
+      prompt: draft.prompt || '',
+      threadId: data?.thread?.id || draft.threadId || '',
+      turnId: data?.turn?.id || draft.turnId || '',
+      draft,
+      graphView: data?.graphView || null,
+      plan: data?.plan || null,
+      followup: data?.followup || draft.followup || null,
+      error: '',
+    };
+    state.draftPlan = p;
+    abandonArmed = false;
+    panel = null;
+    pendingRisk = null;
+    editingNodeId = '';
+    automationNote = '';
+    closeTransient();
+    render();
+    ctx.onDraftReady?.(p);
+    ctx.onDraftUpdated?.(p);
+    watchDraftStream(p);
+    ctx.refreshComposer?.();
+    return true;
+  }
+
+  function failFollowup(prompt = '', error = '') {
+    const p = {
+      phase: 'error',
+      prompt,
+      draft: null,
+      graphView: null,
+      plan: null,
+      error: String(error || ''),
+    };
+    state.draftPlan = p;
+    render();
+    ctx.onDraftUpdated?.(p);
+    ctx.refreshComposer?.();
+  }
+
+  async function restoreFollowup(run) {
+    if (!run?.id || run.followup?.mode !== 'continue') return false;
+    try {
+      const data = await request(`/api/runs/${encodeURIComponent(run.id)}/followup`);
+      if (state.run?.id !== run.id) return false;
+      if (!data?.draft) return false;
+      return applyFollowupResult({
+        draft: data.draft,
+        graphView: data.graphView,
+        plan: data.plan,
+        followup: data.followup || data.draft.followup || null,
+        thread: state.draftPlan?.threadId ? { id: state.draftPlan.threadId } : null,
+      });
+    } catch {
+      return false;
+    }
+  }
 
   async function sendDraftPrompt(input) {
     if (busy) return false;
@@ -1251,10 +1349,11 @@ export function createPlanCardController(ctx) {
     busy = true;
     render();
     try {
-      await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/abandon`, {
+      const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/abandon`, {
         method: 'POST',
         body: { baseRevision: p.draft.revision },
       });
+      if (data?.sourceRun) ctx.onSourceRunUpdated?.(data.sourceRun);
       p.phase = 'abandoned';
       p.error = '';
       closeTransient();
@@ -1333,6 +1432,10 @@ export function createPlanCardController(ctx) {
 
   return {
     sendDraftPrompt,
+    beginFollowup,
+    applyFollowupResult,
+    failFollowup,
+    restoreFollowup,
     confirmAndRun,
     abandonPlan,
     markRunEnded,

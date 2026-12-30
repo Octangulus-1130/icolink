@@ -37,6 +37,7 @@ import {
 let ui, state, TERMINAL, RUN_TEXT;
 let api, toast, errText, runAction;
 let firstLine, runText, stepText, isRunActive;
+let harnessLabel = (id) => id;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
 let trackActiveRun, syncActiveRuns;
@@ -49,6 +50,7 @@ let tasksSig = '',
   roProgressSig = '';
 export function createRunViewController(ctx) {
   ({ ui, state, TERMINAL, RUN_TEXT, channelsController, composerController, evidenceController } = ctx);
+  harnessLabel = typeof ctx.harnessLabel === 'function' ? ctx.harnessLabel : (id) => id;
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
@@ -202,7 +204,11 @@ function hasQualityIssue(run) {
 
 /** 运行抬头的事实串（F1 极简）：状态 + 参与者数量 + 质量提示，不堆模式/轮次/任务数。 */
 function headerSummaryParts(run) {
-  const parts = [runText(run.state, run.outcome)];
+  const followupLabel =
+    run.followup && run.followup.mode === 'continue' && run.state === 'CANCELLED'
+      ? runNoteText(run) || t('已中断 · 已按你的新要求接续')
+      : '';
+  const parts = [followupLabel || runText(run.state, run.outcome)];
   const participants = participantCount(run);
   if (participants > 1 || Array.isArray(run.harnessIds)) {
     parts.push(t('{n} 个参与者', { n: participants }));
@@ -371,7 +377,7 @@ function openQuality() {
     for (const line of details) list.append(elem('li', null, line));
     frag.append(list);
   }
-  frag.append(...buildQualityDetailSections(run, quality));
+  frag.append(...buildQualityDetailSections(run, quality, { harnessLabel }));
   if (ui.qualityDialog) {
     const jump = elem('button', 'btn btn-quiet btn-sm quality-evidence-link', t('在证据面板查看任务与质量'));
     jump.type = 'button';
@@ -611,7 +617,7 @@ function buildTaskList(tasks) {
     const meta = document.createElement('span');
     meta.className = 'rt-meta';
     const bits = [];
-    if (row.harness) bits.push(row.harness);
+    if (row.harness) bits.push(harnessLabel(row.harness) || row.harness);
     if (row.attempts > 1) bits.push(t('第 {n} 次', { n: row.attempts }));
     if (row.dependencies.length) bits.push(t('依赖 {list}', { list: row.dependencies.join('、') }));
     if (row.join) {

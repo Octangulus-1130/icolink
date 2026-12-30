@@ -39,7 +39,8 @@ import {
 import { sanitizeUserDecision } from './store/sanitizers.js';
 import { createApprovalRuntime, normalizeApprovalTimeout } from './approval-runtime.js';
 import { createAskUserRuntime } from './ask-user-runtime.js';
-import { formatAskUserOutput, normalizeAskUserAnswer } from './ask-user.js';
+import { formatAskUserBlackboardEntry, formatAskUserOutput, normalizeAskUserAnswer } from './ask-user.js';
+import { MAX_CONTENT as MAX_KNOWLEDGE_CONTENT } from './knowledge-handoff.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
@@ -432,6 +433,9 @@ export class Orchestrator {
     // C5-1（R1）：跨进程 per-run 原子占位句柄（runId → claim handle），只保护重跑。
     this.stepRerunClaims = new Map();
     this.rerunRoots = new Map();
+    // H2：本进程内运行收尾 Promise（追问打断要等它真正 settle）；续规划上下文只对该次运行有效。
+    this.runPromises = new Map();
+    this.continuations = new Map();
     // 正在追加下一轮的话题（多轮协作）：同一话题同一时刻只允许一次追问，
     // 否则两次连点会各自算出同一个 turn 号、同时启动两条「下一轮」。
     this.threadStarts = new Set();
@@ -681,7 +685,10 @@ export class Orchestrator {
     if (input.params && typeof input.params === 'object' && !Array.isArray(input.params)) {
       this.runParams.set(run.id, { ...input.params });
     }
-    this.#execute(run.id, {
+    if (input.continuation && typeof input.continuation === 'object' && !Array.isArray(input.continuation)) {
+      this.continuations.set(run.id, input.continuation);
+    }
+    const execution = this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
       prompt: promptSections ? `${taskPrompt}\n\n${promptSections.full}` : taskPrompt,
@@ -709,6 +716,10 @@ export class Orchestrator {
         { code: 'orchestration_failed', params: {} },
       ]);
     });
+    const tracked = execution.finally(() => {
+      if (this.runPromises.get(run.id) === tracked) this.runPromises.delete(run.id);
+    });
+    this.runPromises.set(run.id, tracked);
 
     return this.store.get(run.id);
   }
@@ -1708,14 +1719,16 @@ export class Orchestrator {
         const prepared = await this.#prepareStepRerun(run, plan, note, acknowledgeFullAccess);
         this.#markRunActive(runId);
         handedOff = true;
-        this.#runIncompleteStepRerun(runId, prepared)
-          .finally(() => {
-            this.stepRerunning.delete(runId);
-            this.#releaseStepRerunClaim(runId);
-          })
-          .catch(() => {
-            /* #runIncompleteStepRerun 内部已收敛错误，这里兜底防止未处理拒绝 */
-          });
+        // H2：重跑未完成步骤同样登记到 runPromises，追问打断时 interruptForFollowup 会等它真正 settle。
+        const tracked = this.#runIncompleteStepRerun(runId, prepared).finally(() => {
+          this.stepRerunning.delete(runId);
+          this.#releaseStepRerunClaim(runId);
+          if (this.runPromises.get(runId) === tracked) this.runPromises.delete(runId);
+        });
+        this.runPromises.set(runId, tracked);
+        tracked.catch(() => {
+          /* #runIncompleteStepRerun 内部已收敛错误，这里兜底防止未处理拒绝 */
+        });
         return this.store.get(runId);
       } catch (error) {
         this.stepRerunning.delete(runId);
@@ -1868,6 +1881,7 @@ export class Orchestrator {
     while (this.knowledge.size > 20) this.knowledge.delete(this.knowledge.keys().next().value);
   }
 
+  // eslint-disable-next-line complexity -- 未完成步骤重跑需区分取消/预算/失败与历史步骤，集中一处保持续跑路径唯一。
   async #runIncompleteStepRerun(runId, prepared) {
     try {
       const { plan, basePrompt, harnessById, harnessList } = prepared;
@@ -1890,7 +1904,7 @@ export class Orchestrator {
       const latest = this.store.get(runId);
       if (!latest) return;
       if (latest.cancelled) {
-        this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null);
+        this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null, latest.noteParts || []);
         return;
       }
       const anyNewCompleted = executed.results.some(
@@ -1904,7 +1918,7 @@ export class Orchestrator {
       let after = this.store.get(runId);
       if (!after) return;
       if (after.cancelled) {
-        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null, after.noteParts || []);
         return;
       }
       if (rerunSynthesisNeeded(latest, usable, anyNewCompleted)) {
@@ -1917,7 +1931,7 @@ export class Orchestrator {
       after = this.store.get(runId);
       if (!after) return;
       if (after.cancelled) {
-        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null, after.noteParts || []);
         return;
       }
       if (!after.synthesize) {
@@ -1935,7 +1949,7 @@ export class Orchestrator {
         after = this.store.get(runId);
         if (!after) return;
         if (after.cancelled) {
-          this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+          this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null, after.noteParts || []);
           return;
         }
       }
@@ -1979,7 +1993,8 @@ export class Orchestrator {
     return this.controllers.has(runId);
   }
 
-  cancel(runId) {
+  // eslint-disable-next-line complexity -- H2 取消入口额外处理追问打断的 note/followup/noteParts，集中一处保证收尾唯一。
+  cancel(runId, options = {}) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
     // 终态不再接受停止请求。以前判断的是几个小写字符串，漏掉一个就会让
@@ -1995,7 +2010,24 @@ export class Orchestrator {
         'run_owned_elsewhere',
       );
     }
-    this.store.updateRun(runId, { cancelled: true, note: '已请求停止', reason: 'cancel_requested' });
+    const followup = options && options.reason === 'followup';
+    const note = followup ? '已中断，正在按你的新要求续规划' : '已请求停止';
+    const patch = {
+      cancelled: true,
+      note,
+      reason: followup ? 'followup' : 'cancel_requested',
+      ...(followup
+        ? {
+            noteParts: [{ code: 'followup_interrupting', params: {} }],
+            followup: {
+              state: 'interrupted',
+              mode: 'continue',
+              ...(options.followup && typeof options.followup === 'object' ? options.followup : {}),
+            },
+          }
+        : {}),
+    };
+    this.store.updateRun(runId, patch);
     this.runSignals.get(runId)?.abort();
     for (const controller of this.#controllersFor(runId)) controller.abort();
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
@@ -2004,9 +2036,9 @@ export class Orchestrator {
     // P1-6：停在用户决定闸门上的运行同样在等 Promise，取消必须叫醒它。
     this.decisionGates.resolve(runId, { cancelled: true });
     // Phase 3：等待中的人工确认也要叫醒并结算为取消/孤儿，绝不自动批准。
-    this.approvals.cancelRun(runId, 'run_cancelled');
+    this.approvals.cancelRun(runId, followup ? 'followup' : 'run_cancelled');
     // H1.2：「向你提问」同样叫醒并结算为取消，绝不自动回答。
-    this.askUsers.cancelRun(runId, 'run_cancelled');
+    this.askUsers.cancelRun(runId, followup ? 'followup' : 'run_cancelled');
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -2016,8 +2048,8 @@ export class Orchestrator {
       if (step.state !== STATES.PENDING && step.state !== STATES.QUEUED) continue;
       this.store.updateStep(runId, step.id, {
         state: STATES.CANCELLED,
-        reason: 'cancelled_by_user',
-        error: '已取消',
+        reason: followup ? 'followup' : 'cancelled_by_user',
+        error: followup ? '已按新要求中断' : '已取消',
         endedAt: at,
       });
       this.board?.markStatus(runId, step.id, 'cancelled');
@@ -2025,8 +2057,8 @@ export class Orchestrator {
     if (run.synthesis && (run.synthesis.state === STATES.PENDING || run.synthesis.state === STATES.QUEUED)) {
       this.store.updateSynthesis(runId, {
         state: STATES.CANCELLED,
-        reason: 'cancelled_by_user',
-        error: '已取消',
+        reason: followup ? 'followup' : 'cancelled_by_user',
+        error: followup ? '已按新要求中断' : '已取消',
         endedAt: at,
       });
       this.board?.markStatus(runId, run.synthesis.id, 'cancelled');
@@ -2041,9 +2073,55 @@ export class Orchestrator {
     // 还在收尾」的时间窗。
     const controllers = this.#controllersFor(runId);
     if (!controllers.size && !this.runSignals.has(runId)) {
-      this.store.finishRun(runId, STATES.CANCELLED, '已停止', null);
+      this.store.finishRun(runId, STATES.CANCELLED, followup ? note : '已停止', null, patch.noteParts || []);
     }
     return this.store.get(runId);
+  }
+
+  /**
+   * H2：运行中追问打断——立刻收尾在途步骤/子进程与等待（审批/ask_user 不自动批准/回答），
+   * 等本次运行真正 settle 后再返回，供上层按断点生成续规划草稿。
+   */
+  async interruptForFollowup(runId, meta = {}, { timeoutMs = 20_000 } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) return { run, alreadyTerminal: true };
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，请在启动它的那个窗口里追问',
+        'run_owned_elsewhere',
+      );
+    }
+    this.cancel(runId, { reason: 'followup', followup: meta });
+    const tracked = this.runPromises.get(runId);
+    if (tracked) {
+      let timer = null;
+      try {
+        await Promise.race([
+          tracked.catch(() => {}),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, Math.max(500, Number(timeoutMs) || 20_000));
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    let latest = this.store.get(runId) || run;
+    if (!isTerminal(latest.state)) {
+      // 兜底：子进程已 abort/kill，不能把界面永远留在“运行中”。
+      this.store.finishRun(
+        runId,
+        STATES.CANCELLED,
+        latest.note || '已中断，正在按你的新要求续规划',
+        null,
+        Array.isArray(latest.noteParts) ? latest.noteParts : [],
+      );
+      latest = this.store.get(runId) || latest;
+    }
+    return { run: latest, alreadyTerminal: false };
   }
 
   /**
@@ -2679,11 +2757,17 @@ export class Orchestrator {
       try {
         const space = this.knowledge.get(runId);
         if (space && typeof space.add === 'function') {
-          const text = formatAskUserOutput(spec, answer);
+          // H2.0：黑板条目有 MAX_KNOWLEDGE_CONTENT 上限（含前缀）；先把回答脱敏、再在围栏内部截断，
+          // 校验脱敏后整条长度与闭合/尾部说明，避免脱敏膨胀后被 KnowledgeSpace 二次截断破坏围栏。
+          const prefix = `[ask_user ${task.id}] `;
+          const content = formatAskUserBlackboardEntry(spec, answer, {
+            prefix,
+            maxChars: MAX_KNOWLEDGE_CONTENT,
+          });
           space.add({
             kind: 'decision',
             type: 'decision',
-            content: `[ask_user ${task.id}] ${text}`.slice(0, 1200),
+            content,
             sourceHarness: 'user',
             authorHarnessId: 'user',
             authorRole: 'user',
@@ -3029,7 +3113,7 @@ export class Orchestrator {
     if (!run) return;
     if (isTerminal(run.state)) return;
     if (run.cancelled) {
-      this.store.finishRun(runId, STATES.CANCELLED, run.note || '已停止', null);
+      this.store.finishRun(runId, STATES.CANCELLED, run.note || '已停止', null, run.noteParts || []);
       return;
     }
     const verdict = finalVerdict({
@@ -3054,7 +3138,7 @@ export class Orchestrator {
     const latest = this.store.get(runId);
     if (!latest || isTerminal(latest.state)) return;
     if (latest.cancelled) {
-      this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null);
+      this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null, latest.noteParts || []);
       return;
     }
     // P1-6：可选的工作流决定闸门（默认关闭）。开启后，正式工作流运行在写最终
@@ -3264,6 +3348,7 @@ export class Orchestrator {
     this.approvals.finishRun(runId);
     this.askUsers.finishRun(runId);
     this.runParams.delete(runId);
+    this.continuations.delete(runId);
   }
 
   /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */
@@ -4573,6 +4658,7 @@ export class Orchestrator {
           },
           skippedTasks,
           collected,
+          continuation: this.continuations.get(runId) || null,
         }),
         onProgress: this.#leadProgress(runId, nodeMap),
         onEvent: this.#leadEvent(runId),

@@ -451,6 +451,7 @@ function createSessionControllers() {
     runText,
     decorateEvidence: (container, run) => evidenceController?.decorate(container, run),
     refreshEvidence: (container, run) => evidenceController?.refreshChips(container, run),
+    harnessLabel,
   });
   materialsController = createMaterialsController({
     request: api,
@@ -594,6 +595,7 @@ function createViewControllers() {
     ui,
     showSheet,
     hideSheet,
+    harnessLabel,
     openArtifact: (id) => artifactsController.openPreview(id),
   });
   evidenceController.bind();
@@ -638,6 +640,7 @@ function createViewControllers() {
       blackboardSummary?.show(run?.id || '', run);
       refreshInboxOnRunChange(run);
     },
+    harnessLabel,
     onRunSettled: (run) => {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
       askUserCards?.setRun(run);
@@ -681,6 +684,7 @@ function createViewControllers() {
     errorText: errText,
     state,
     ui,
+    harnessLabel,
     refreshComposer: () => composerController?.refresh?.(),
     onDraftSelection: (nodeId) => workbenchController?.syncDraftSelection?.(nodeId),
     onInlineEditChange: () => workbenchController?.onInlineEditChange?.(),
@@ -701,6 +705,10 @@ function createViewControllers() {
     onDraftCleared: () => {
       composerController.refresh();
       workbenchController?.onDraftCleared?.();
+    },
+    onSourceRunUpdated: (run) => {
+      if (run?.id && state.run?.id === run.id) runViewController?.applyRun?.(run);
+      composerController.refresh();
     },
     onRunStarted: (data) => {
       const run = data.run;
@@ -759,6 +767,7 @@ function createViewControllers() {
     apiBlob,
     toast,
     errText,
+    harnessLabel,
     getRunStream: () => runStreamController,
     getWorkflowEditor: () => workflowEditor,
     loadRun: (id) => runStreamController.loadRun(id),
@@ -1333,7 +1342,21 @@ async function restoreActiveRun() {
       run.state === 'RETRYING' ||
       run.state === 'PENDING',
   );
-  if (!actives.length) return;
+  if (!actives.length) {
+    // H2：刷新时若上次停在“已中断 + 待确认续规划”的旧运行，恢复旧结果与续规划计划卡。
+    const pendingFollowup = state.runs.find(
+      (run) =>
+        run?.followup?.mode === 'continue' && run.followup?.state === 'pending' && run.followup?.draftId,
+    );
+    if (pendingFollowup) {
+      try {
+        await runStreamController.loadRun(pendingFollowup.id);
+      } catch {
+        /* 恢复失败不阻断启动 */
+      }
+    }
+    return;
+  }
   sessionList.syncActiveRunsFromList(state.runs);
   const active = actives[0];
   try {

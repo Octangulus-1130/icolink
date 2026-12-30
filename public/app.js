@@ -3,6 +3,7 @@
 
 import { t } from './i18n.js';
 import { createShell } from './app/shell.js';
+import { harnessDisplayName } from './app/format.js';
 // Batch 4a：主入口只做装配，产物 / 工作空间 / 统计审计各自有控制器。
 import { elem, openSheet as showSheet, saveBlob } from './app/dom.js';
 
@@ -680,7 +681,7 @@ function harnessById(id) {
 
 /** 执行者显示名：认不出这个 id 时退回 id 本身，不留空。 */
 function harnessLabel(id) {
-  return harnessById(id)?.name || id;
+  return harnessDisplayName(id, state.harnesses || []);
 }
 
 /* ── 输入区 ─────────────────────────────────────────────── */

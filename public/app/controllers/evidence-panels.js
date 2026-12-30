@@ -186,15 +186,17 @@ function taskRows(local, data, actions) {
           truncated: task.provenance.artifactsTruncated ? t('（列表已截断）') : '',
         })
       : t('没有 provenance 记录。');
+    const executor = task.executor ? local.harnessLabel?.(task.executor) || task.executor : t('未记录');
+    const reviewer = task.review.reviewer
+      ? local.harnessLabel?.(task.review.reviewer) || task.review.reviewer
+      : t('未记录');
     row.append(
       elem(
         'span',
         'ev-meta',
-        [
-          t('执行者：{name}', { name: task.executor || t('未记录') }),
-          t('尝试 {n} 次', { n: task.attempts }),
-          provenance,
-        ].join(' · '),
+        [t('执行者：{name}', { name: executor }), t('尝试 {n} 次', { n: task.attempts }), provenance].join(
+          ' · ',
+        ),
       ),
     );
     row.append(
@@ -203,7 +205,7 @@ function taskRows(local, data, actions) {
         'ev-meta',
         t('复核：{status} · 复核者 {reviewer} · 策略 {policy} · 独立性 {independence}', {
           status: reviewStatusLabel(task),
-          reviewer: task.review.reviewer || t('未记录'),
+          reviewer,
           policy: task.review.policy,
           independence: task.review.independenceOk ? t('已确认') : t('未确认'),
         }),
@@ -444,8 +446,9 @@ function citationDetail(box, data, select) {
   return true;
 }
 
-function taskDetailParts(task) {
+function taskDetailParts(task, local = null) {
   const provenance = task.provenance;
+  const who = (id) => (id ? local?.harnessLabel?.(id) || id : '');
   const artifacts = Array.isArray(provenance?.artifacts)
     ? provenance.artifacts.map((item) => item?.path || '').filter(Boolean)
     : task.artifacts;
@@ -453,25 +456,25 @@ function taskDetailParts(task) {
   return [
     [t('任务'), `${task.id} · ${task.title}`],
     [t('状态'), task.status],
-    [t('执行者'), task.executor || t('未记录')],
+    [t('执行者'), task.executor ? who(task.executor) || t('未记录') : t('未记录')],
     [t('尝试次数'), task.attempts],
-    [t('provenance 归属'), provenance?.harnessId || ''],
+    [t('provenance 归属'), who(provenance?.harnessId) || ''],
     [t('provenance 所属运行'), provenance?.runId || ''],
     [t('追踪状态'), tracked],
     [t('开始 / 结束'), [provenance?.startedAt, provenance?.endedAt].filter(Boolean).join(' → ')],
     [t('产物'), artifacts.join('、')],
     [t('共享产物'), provenance?.sharedCount ? String(provenance.sharedCount) : ''],
-    [t('复核者'), task.review.reviewer || t('未记录')],
+    [t('复核者'), task.review.reviewer ? who(task.review.reviewer) || t('未记录') : t('未记录')],
     [t('复核策略'), task.review.policy],
     [t('独立性'), task.review.independenceOk ? t('已确认') : t('未确认')],
     [t('修订记录'), task.review.revisions.join(', ')],
   ];
 }
 
-function taskDetail(box, data, select) {
+function taskDetail(box, data, select, local = null) {
   const task = data.tasks.find((item) => item.id === select);
   if (!task) return false;
-  const facts = taskDetailParts(task);
+  const facts = taskDetailParts(task, local);
   if (task.review.summary) facts.push([t('复核摘要'), task.review.summary]);
   box.append(factList(facts));
   if (task.provenance?.artifactsTruncated || task.provenance?.truncated) {
@@ -545,16 +548,17 @@ function materialDetail(box, local, data, select, actions) {
   return true;
 }
 
-function artifactDetail(box, data, select, actions) {
+function artifactDetail(box, data, select, actions, local = null) {
   const item = data.artifacts.find(
     (entry) => entry.path === select || (entry.artifactId && entry.artifactId === select),
   );
   if (!item) return false;
+  const who = item.harnessId ? local?.harnessLabel?.(item.harnessId) || item.harnessId : '';
   box.append(
     factList([
       [t('产物'), artifactLabel(item)],
       [t('任务'), item.taskId || ''],
-      [t('执行者'), item.harnessId || ''],
+      [t('执行者'), who],
       [t('大小'), item.size != null ? formatBytes(item.size) : ''],
       [t('类型'), item.mediaType || ''],
       ['sha256', item.sha256 || t('未记录 sha256')],
@@ -582,11 +586,11 @@ export function renderDetailForTab(local, data, actions) {
   }
   let rendered = citationBanner(box, local, tab);
   if (tab === 'citations') rendered = citationDetail(box, data, select) || rendered;
-  else if (tab === 'tasks') rendered = taskDetail(box, data, select) || rendered;
+  else if (tab === 'tasks') rendered = taskDetail(box, data, select, local) || rendered;
   else if (tab === 'materials') {
     rendered = materialDetail(box, local, data, select, actions) || rendered;
   } else if (tab === 'artifacts') {
-    rendered = artifactDetail(box, data, select, actions) || rendered;
+    rendered = artifactDetail(box, data, select, actions, local) || rendered;
   }
   local.ui.evidenceDetail.hidden = !rendered;
 }

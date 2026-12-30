@@ -253,6 +253,7 @@ export function createWorkbench(ctx) {
     errorText: errText,
     rawViewer,
     outputViewer,
+    harnessName: (id) => ctx.harnessLabel?.(id) || id,
     onTabChange: (tab) => {
       store.dispatch({ type: 'ui/inspectorTab', tab });
     },
@@ -318,6 +319,7 @@ export function createWorkbench(ctx) {
     },
     onLocateFailed: (nodeId) => selectNode(nodeId, { source: 'canvas', center: true, openInspector: true }),
     onLocateActive: (nodeId) => selectNode(nodeId, { source: 'canvas', center: true, openInspector: true }),
+    harnessName: (id) => ctx.harnessLabel?.(id) || id,
   });
 
   const palette = createCommandPalette({

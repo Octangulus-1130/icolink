@@ -101,7 +101,7 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
     (id) =>
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
-        ?.textContent.includes('dsh'),
+        ?.textContent.includes('DeepSeek Harness'),
     nodeId,
   );
   const applied = await page.evaluate((id) => {
@@ -128,7 +128,7 @@ test('F2 E2E 对话改图：预览不落盘→应用→右图同步→撤销→�
     (id) =>
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
-        ?.textContent.includes('workbuddy'),
+        ?.textContent.includes('WorkBuddy'),
     nodeId,
   );
   const undone = await page.evaluate((id) => {

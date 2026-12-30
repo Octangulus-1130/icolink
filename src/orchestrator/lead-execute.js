@@ -19,6 +19,7 @@ import {
 import { STATES } from '../status.js';
 import { globalBrief, writeGuardHint } from './prompts.js';
 import { dependencyContext } from './context.js';
+import { continuationPromptSection } from '../followup/continuation.js';
 
 /**
  * @param {object} deps
@@ -47,7 +48,9 @@ export function createTaskExecutor(deps) {
     askUser = null,
     getParams = () => ({}),
     writeTransformKnowledge = null,
+    continuation = null,
   } = deps;
+  const continuationText = continuationPromptSection(continuation);
 
   // eslint-disable-next-line complexity -- 任务执行按 approval/transform/fan-out/普通执行分支处理。
   return async (task, ctx) => {
@@ -142,7 +145,7 @@ export function createTaskExecutor(deps) {
           ? task.description.replace(re, () => itemText)
           : `${task.description}\n\n当前项（${variable}）：${itemText}`;
         const step = await runStep(harness, {
-          prompt: `${promptText}\n\n（整体目标与约束，仅供对齐：\n${globalBrief(prompt)}）`,
+          prompt: `${promptText}${continuationText ? `\n\n${continuationText}` : ''}\n\n（整体目标与约束，仅供对齐：\n${globalBrief(prompt)}）`,
           role: 'maker',
           label: `${task.title} · ${i + 1}/${items.length}`,
           taskId: task.id,
@@ -183,6 +186,7 @@ export function createTaskExecutor(deps) {
     const stepPrompt =
       `${task.description}${contextInfo.text}${guard}${fixHint}` +
       `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）` +
+      (continuationText ? `\n\n${continuationText}` : '') +
       (materialManifest ? `\n\n${materialManifest}` : '');
 
     const startedAtDate = new Date();

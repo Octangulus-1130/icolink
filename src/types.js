@@ -247,6 +247,7 @@ export {};
  * @property {object|null} decisionGate 工作流用户决定闸门快照
  * @property {object[]} [approvals] Phase 3 人工确认（approval）状态列表
  * @property {object[]} [askUsers] H1.2 向你提问（ask_user）等待/回答状态列表
+ * @property {object|null} followup H2 运行中追问/断点续规划状态（仅摘要，不含正文；无则为 null）
  * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode

@@ -4,6 +4,20 @@
 
 import { getLocale, t } from '../i18n.js';
 
+/** 内建 Harness 的显示名兜底：样式夹具或旧状态里 roster 名称可能还没带全。 */
+const HARNESS_NAME_FALLBACK = { workbuddy: 'WorkBuddy', dsh: 'DeepSeek Harness' };
+
+/** 统一用 roster 显示名；未知/自定义回退 id，内建 id 在名称缺失时用固定显示名。 */
+export function harnessDisplayName(id, harnesses = []) {
+  const key = typeof id === 'string' ? id : '';
+  if (!key) return '';
+  const list = Array.isArray(harnesses) ? harnesses : [];
+  const hit = list.find((item) => item && item.id === key);
+  const name = hit && typeof hit.name === 'string' ? hit.name.trim() : '';
+  if (name && name !== key) return name;
+  return HARNESS_NAME_FALLBACK[key] || name || key;
+}
+
 /**
  * 未找到安装位置的说明（C-10）。
  *
@@ -119,6 +133,10 @@ export const RUN_NOTE_TEMPLATE = Object.freeze({
   run_branched: '分支自 {parentId}{changes}{workspace}{carry}',
   decision_gate_timeout_cancel: '等待用户决定超时（{minutes} 分钟），已自动取消运行',
   decision_gate_timeout_complete: '等待用户决定超时（{minutes} 分钟），未记录用户确认，按原判定收尾',
+  followup_interrupting: '已中断，正在按你的新要求续规划',
+  followup_planned: '已中断 · 已按你的新要求接续',
+  followup_continued: '已中断 · 已按你的新要求接续',
+  followup_abandoned: '已中断 · 已放弃续规划',
 });
 
 /** 恢复计划原因（recovery.reasonCode）→ 模板键。 */
@@ -282,6 +300,10 @@ const RUN_NOTE_PARAMS = {
     missing: p.missing ?? 0,
     action: Number(p.demoted) > 0 ? t('，{n} 个任务将重新执行', { n: p.demoted }) : t('，已从材料清单移除'),
   }),
+  followup_interrupting: () => ({}),
+  followup_planned: () => ({}),
+  followup_continued: () => ({}),
+  followup_abandoned: () => ({}),
 };
 
 function notePartText(part) {

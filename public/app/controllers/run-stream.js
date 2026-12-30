@@ -1,4 +1,4 @@
-/* eslint-disable complexity -- 运行流事件分发/加载按状态与事件类型分支，集中便于核对清理逻辑。 */
+/* eslint-disable complexity, max-lines -- 运行流事件分发/加载按状态与事件类型分支，集中便于核对清理逻辑；含 H2 运行中追问收尾态。 */
 /* icolink · 运行流：发起、跟随、停止
    POST /api/run 之后的整条生命周期都在这里：建立 SSE、增量落进频道卡片、
    断线改轮询、取消、从历史加载一次运行、共享黑板的轮询。
@@ -227,13 +227,76 @@ function consumeDraftCommand(prompt) {
   return true;
 }
 
+async function sendFollowup(prompt) {
+  const activeId = state.run?.id || '';
+  if (!activeId || !planCard?.beginFollowup) return false;
+  state.busy = true;
+  composerController.refresh();
+  planCard.beginFollowup(prompt);
+  const harnessIds = selectedHarnesses().map((harness) => harness.id);
+  const materials = state.attachments.map((file) => ({
+    path: file.path,
+    name: file.name,
+    sha256: file.sha256 || '',
+    textPath: file.textPath || '',
+    textStatus: file.textStatus || '',
+    kind: file.kind || '',
+    mediaCategory: file.mediaCategory || '',
+    mediaType: file.mediaType || '',
+  }));
+  const requestId = `fu_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(activeId)}/followup`, {
+      method: 'POST',
+      body: {
+        instruction: prompt,
+        requestId,
+        ...(harnessIds.length ? { harnessIds } : {}),
+        ...(materials.length ? { materials } : {}),
+      },
+      timeout: 120_000,
+    });
+    // 请求在途时用户可能已切换历史会话/新建会话：旧响应不得覆盖当前舞台。
+    if (state.run?.id !== activeId) return false;
+    ui.prompt.value = '';
+    autosizePrompt();
+    state.attachments = [];
+    composerController.renderAttachments();
+    const oldRun = data?.sourceRun || (data?.mode === 'continue' ? data?.run : null);
+    if (oldRun?.id && state.run?.id === oldRun.id) {
+      stopStream();
+      runViewController.applyRun(oldRun);
+      runViewController.settleRunUI(oldRun, { silent: true });
+    }
+    planCard.applyFollowupResult(data);
+    return true;
+  } catch (error) {
+    if (state.run?.id !== activeId) return false;
+    if (error?.code !== 'unauthorized') {
+      const message = errText(error);
+      planCard.failFollowup(prompt, message);
+      toast(message, 'error');
+    }
+    return false;
+  } finally {
+    state.busy = false;
+    composerController.refresh();
+  }
+}
+
 async function send() {
   if (!canSend()) {
-    if (!state.selected.size) toast(t('先勾选至少一个 Harness。'), 'error');
+    const activeNow = Boolean(state.run) && !TERMINAL.has(String(state.run.state || ''));
+    if (!state.selected.size && !activeNow) toast(t('先勾选至少一个 Harness。'), 'error');
     else if (!ui.prompt.value.trim()) ui.prompt.focus();
     return;
   }
   const prompt = ui.prompt.value.trim();
+  // H2：运行未终态时，底部同一个输入框发送 = 追问/调整要求（立刻收尾当前步骤并续规划）。
+  if (state.run && !TERMINAL.has(String(state.run.state || ''))) {
+    await sendFollowup(prompt);
+    return;
+  }
   // 对话自然语言改图（最小 GraphPatch）：右侧正在编辑草稿时，先尝试把它当改图指令。
   if (consumeDraftCommand(prompt)) return;
   // Phase F2：活跃草稿时输入先走改图/重规划预览；not_edit_instruction 回退为新 Turn。
@@ -758,7 +821,11 @@ async function loadRun(runId, options = {}) {
     // 否则界面显示运行中、发送按钮却是亮的，再点发送还会掐断这条流（R2-01）。
     adoptLiveRun?.(runId);
     followRun(runId);
-  } else runViewController.settleRunUI(data.run, { silent: true });
+  } else {
+    runViewController.settleRunUI(data.run, { silent: true });
+    // H2：刷新/重连后恢复被追问中断的旧运行及待确认续规划计划卡。
+    void planCard?.restoreFollowup?.(data.run);
+  }
 }
 
 /* ── 共享黑板 ───────────────────────────────────────────── */

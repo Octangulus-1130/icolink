@@ -23,6 +23,7 @@ import { sanitizeThreadRefs } from '../thread-refs.js';
 import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 import { sanitizeTaskHistory } from './task-history.js';
+import { sanitizeRunFollowup } from './followup-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeRunLineage } from './lineage.js';
 export { sanitizeRunLineage };
@@ -212,6 +213,7 @@ export function sanitizeStoredRun(item) {
     askUsers: sanitizeAskUsers(item.askUsers, {
       terminal: ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state),
     }),
+    followup: sanitizeRunFollowup(item.followup),
     // P1-6：需修改后发起的返工运行（父运行指向子运行，便于追踪）。
     reworkRunId:
       typeof item.reworkRunId === 'string' &&

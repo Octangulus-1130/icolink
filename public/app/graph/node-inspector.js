@@ -45,6 +45,7 @@ export function createNodeInspector({
   onBudget = () => {},
   onRerunNode = null,
   onResolveHuman = null,
+  harnessName = (id) => id,
 } = {}) {
   const root = elem('aside', 'node-inspector');
   root.id = 'node-inspector';
@@ -769,7 +770,7 @@ export function createNodeInspector({
     renderKey = key;
     title.textContent = current.node.title || current.node.id;
     subtitle.textContent = [
-      current.node.harnessId,
+      current.node.harnessId ? harnessName(current.node.harnessId) || current.node.harnessId : '',
       roleLabel(current.node.role),
       statusLabel(current.node.status),
     ]

@@ -116,6 +116,7 @@ export function createGraphCanvas({
   onRetry = () => {},
   onLocateFailed = () => {},
   onLocateActive = () => {},
+  harnessName = (id) => id,
 } = {}) {
   const root = elem('div', 'graph-canvas');
   root.id = 'graph-canvas';
@@ -351,13 +352,21 @@ export function createGraphCanvas({
     return { el, refs: { kindIcon, kind, title, status, statusLabel, meta } };
   }
 
+  function graphNodeTitle(node) {
+    if (node?.followupCompleted) {
+      return t('已完成成果（{n} 步）', { n: Number(node.completedCount) || 0 });
+    }
+    return node?.title || node?.id || '';
+  }
+
   function metaTextOf(node) {
     const trigger = triggerNodeView(node);
     if (trigger) return trigger.summary;
     const failed = node.status === 'FAILED' || node.status === 'TIMED_OUT';
     if (failed && node.error) return shortReason(node.error);
     const bits = [];
-    if (node.harnessId) bits.push(node.harnessId);
+    if (node.followupCompleted) return t('已保留');
+    if (node.harnessId) bits.push(harnessName(node.harnessId) || node.harnessId);
     const role = roleLabel(node.role);
     if (role) bits.push(role);
     if (Number(node.reviews?.issueCount) > 0 && node.reviews?.status) {
@@ -407,7 +416,7 @@ export function createGraphCanvas({
       delete entry.el.dataset.triggerType;
       delete entry.el.dataset.triggerEnabled;
     }
-    entry.refs.title.textContent = node.title || node.id;
+    entry.refs.title.textContent = graphNodeTitle(node);
     let statusLabel = statusText(node.status);
     if (triggerView) statusLabel = triggerView.statusLabel;
     else if (node.askUser?.state === 'pending' || node.askUser?.pending) statusLabel = t('等待你的回答');
@@ -421,8 +430,8 @@ export function createGraphCanvas({
     entry.refs.meta.title = meta;
     entry.refs.meta.hidden = !meta;
     entry.refs.meta.classList.toggle('is-error', node.status === 'FAILED' || node.status === 'TIMED_OUT');
-    const labelBits = [node.title || node.id, statusLabel];
-    if (node.harnessId) labelBits.push(node.harnessId);
+    const labelBits = [graphNodeTitle(node), statusLabel];
+    if (node.harnessId) labelBits.push(harnessName(node.harnessId) || node.harnessId);
     if (node.needsHuman) labelBits.push(t('待人工'));
     entry.el.setAttribute('aria-label', labelBits.join(' · '));
     entry.el.title = labelBits.join(' · ');

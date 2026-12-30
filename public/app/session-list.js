@@ -1565,17 +1565,18 @@ function adoptLiveRun(runId, run = null) {
 }
 
 function canSend() {
+  const runActive = Boolean(state.run) && !TERMINAL.has(String(state.run.state || ''));
   return (
     Boolean(state.token) &&
     !state.busy &&
-    state.selected.size > 0 &&
-    selectedHarnesses().some((harness) => harness.authStatus !== 'missing') &&
+    (runActive ||
+      (state.selected.size > 0 && selectedHarnesses().some((harness) => harness.authStatus !== 'missing'))) &&
     ui.prompt.value.trim().length > 0
   );
 }
 
 function syncRunControls() {
-  // 运行中只显示一个主按钮「停止」，替换发送；空闲时只显示「发送」。
+  // H2：运行中执行卡可用停止，同时底部同一个输入框仍可追问/调整要求（发送与停止并存，不新增按钮）。
   const viewedActive = Boolean(state.run) && isRunActive();
   ui.stopBtn.hidden = !viewedActive;
   ui.stopBtn.disabled = state.cancelPending;
@@ -1586,8 +1587,9 @@ function syncRunControls() {
     ui.stopBtn.removeAttribute('title');
   }
   if (ui.sendBtn) {
-    ui.sendBtn.hidden = viewedActive;
-    ui.sendBtn.disabled = viewedActive || !canSend();
+    ui.sendBtn.hidden = false;
+    ui.sendBtn.disabled = !canSend();
+    ui.sendBtn.title = viewedActive ? t('可继续追问或调整要求') : '';
   }
   // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
   if (ui.newBtn) ui.newBtn.disabled = false;

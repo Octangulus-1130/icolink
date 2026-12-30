@@ -6,6 +6,7 @@
  */
 import { t } from '../../i18n.js';
 import { localizeApiError } from '../../error-i18n.js';
+import { harnessDisplayName } from '../format.js';
 import {
   buildEditForm,
   buildDirtyOps,
@@ -154,7 +155,7 @@ export function createDraftEdit(ctx) {
       if (exclude && model.id === exclude && model.id !== current) continue;
       if (seen.has(model.id)) continue;
       seen.add(model.id);
-      options.push([model.id, model.name]);
+      options.push([model.id, model.name || harnessDisplayName(model.id, state.harnesses || [])]);
     }
     return options;
   }
@@ -468,7 +469,10 @@ export function createDraftEdit(ctx) {
         },
       );
       if (target.harnessId && !options.some(([val]) => val === target.harnessId)) {
-        options.unshift([target.harnessId, target.harnessId]);
+        options.unshift([
+          target.harnessId,
+          harnessDisplayName(target.harnessId, state.harnesses || []) || target.harnessId,
+        ]);
       }
       if (!canAuto && !options.length && target.harnessId === '') {
         options.unshift(['', t('自动选择')]);

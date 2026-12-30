@@ -4311,6 +4311,26 @@ const EN = {
   来源运行: 'Source run',
   关联运行: 'Linked run',
   关联自动化: 'Linked automation',
+  '产物：{names}': 'Artifacts: {names}',
+  可继续追问或调整要求: 'Follow up or adjust requirements while running',
+  '可继续追问或调整要求…': 'Follow up or adjust requirements…',
+  '已中断 · 已按你的新要求接续': 'Interrupted · continued with your new request',
+  '已中断 · 已放弃续规划': 'Interrupted · follow-up replanning abandoned',
+  '已中断，正在按你的新要求续规划': 'Interrupted; replanning the rest from your new request…',
+  已保留: 'Kept',
+  '已保留 {n} 步成果': '{n} completed step(s) kept',
+  '已完成成果（{n} 步）': 'Completed results ({n} steps)',
+  已完成步骤: 'Completed step',
+  '已完成的成果会保留，并按你的新要求规划接下来的步骤。':
+    'Completed results are kept, and the next steps will be planned from your new request.',
+  '接下来按你的新要求做：': 'Next steps for your new request:',
+  未生成: 'Not planned',
+  '正在收尾当前步骤…': 'Finishing the current step…',
+  确认并继续: 'Confirm and continue',
+  '还有 {n} 步成果': '{n} more completed step(s)',
+  '已使用简化续规划，可确认或手动修改': 'Used simplified continuation planning; you can confirm or edit it',
+  '运行中仍可在底部同一个输入框继续追问或调整要求：当前步骤会立刻安全收尾（停止在途进程、取消等待中的审批与提问），已完成成果保留，随后生成只含剩余或新增步骤的续规划计划卡；点「确认并继续」后只跑新步骤，下游会带上已完成成果；也可以直接编辑或放弃续规划。已结束的运行再发消息按普通下一轮处理。结果卡片默认收成紧凑摘要行，点开查看详情，或从卡片「更多」里查看全文、原始输出、下载与复制。':
+    'While running, you can keep following up or adjust requirements in the same bottom input: the current step wraps up safely right away (in-flight processes are stopped and pending approvals/questions are cancelled), completed results are kept, and a continuation plan card is generated containing only the remaining or new steps. Click “Confirm and continue” to run only the new steps, with completed results passed downstream; you can also edit or abandon the continuation. Messages sent after a run has ended start a normal next turn. Result cards collapse into compact summary rows by default; expand for details or use “More” for full text, raw output, download and copy.',
 };
 
 let locale = 'zh';

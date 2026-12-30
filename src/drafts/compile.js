@@ -444,6 +444,19 @@ export function compileDraft(core, inputDraft, options = {}) {
         ? { dependsOnRuns: target.dependsOnRuns }
         : {}),
     ...(options.parentRunId ? { parentRunId: options.parentRunId } : {}),
+    ...(draft.followup && draft.followup.mode === 'continue'
+      ? {
+          continuation: {
+            sourceRunId: draft.followup.sourceRunId || '',
+            originalPrompt: draft.followup.originalPrompt || '',
+            latestRequirement: renderText(draft.prompt, values) || draft.prompt || '',
+            instructionSummary: draft.followup.instructionSummary || '',
+            completed: Array.isArray(draft.followup.completed)
+              ? draft.followup.completed.map((item) => ({ ...item }))
+              : [],
+          },
+        }
+      : {}),
   };
 
   return {
@@ -580,6 +593,12 @@ export function draftGraphView(draft) {
   const edges = [];
   const ids = new Set(tasks.map((t) => t.id));
   const byId = new Map(tasks.filter((t) => t && t.id).map((t) => [t.id, t]));
+  const followup = draft?.followup && draft.followup.mode === 'continue' ? draft.followup : null;
+  const completedCount =
+    Number(followup?.completedCount) ||
+    (Array.isArray(draft?.followup?.completed) ? draft.followup.completed.length : 0);
+  const hasCompleted = Boolean(followup && completedCount > 0);
+  const layerOffset = hasCompleted ? 1 : 0;
   const depthMemo = new Map();
   const depthOf = (task, seen = new Set()) => {
     if (!task?.id) return 0;
@@ -611,11 +630,29 @@ export function draftGraphView(draft) {
   const PAD_Y = 12;
   // 右栏通常只有约 400px 宽：自上而下分层，同层并行左右并排，宽度控制在可读 fit 范围。
   const contentW = maxCols * NODE_W + (maxCols - 1) * GAP_X;
+  if (hasCompleted) {
+    nodes.push({
+      id: '__followup_completed',
+      title: '已完成成果',
+      kind: 'input',
+      role: 'input',
+      harnessId: '',
+      status: 'COMPLETED',
+      stepIds: [],
+      position: { x: Math.round(PAD_X + (contentW - NODE_W) / 2), y: PAD_Y },
+      layer: 0,
+      order: 0,
+      legacy: false,
+      rawStatus: 'COMPLETED',
+      followupCompleted: true,
+      completedCount,
+    });
+  }
   for (let i = 0; i < tasks.length && nodes.length < 32; i += 1) {
     const node = tasks[i];
     if (!node?.id) continue;
-    const layer = depthOf(node);
-    const siblings = layers.get(layer) || [node.id];
+    const depth = depthOf(node);
+    const siblings = layers.get(depth) || [node.id];
     const order = Math.max(0, siblings.indexOf(node.id));
     const rowW = siblings.length * NODE_W + (siblings.length - 1) * GAP_X;
     const startX = PAD_X + (contentW - rowW) / 2;
@@ -655,9 +692,9 @@ export function draftGraphView(draft) {
           ? node.position
           : {
               x: Math.round(startX + order * (NODE_W + GAP_X)),
-              y: PAD_Y + layer * (NODE_H + GAP_Y),
+              y: PAD_Y + (depth + layerOffset) * (NODE_H + GAP_Y),
             },
-      layer,
+      layer: depth + layerOffset,
       order,
       legacy: false,
       rawStatus: 'PENDING',
@@ -694,6 +731,18 @@ export function draftGraphView(draft) {
         type: 'dependency',
       });
     }
+    if (hasCompleted) {
+      const depsInGraph = (node.dependencies || []).filter((dep) => ids.has(dep) && dep !== node.id);
+      if (!depsInGraph.length) {
+        edges.push({
+          id: `__followup_completed->${node.id}`,
+          from: '__followup_completed',
+          to: node.id,
+          kind: 'dependency',
+          type: 'dependency',
+        });
+      }
+    }
   }
   const layerCount = layers.size;
   return {
@@ -715,7 +764,7 @@ export function draftGraphView(draft) {
     nodes,
     edges,
     stepMap: {},
-    layers: Math.max(1, layerCount),
+    layers: Math.max(1, layerCount + layerOffset),
     budget: draft?.defaults?.budget || null,
     decision: null,
     labels: { legacyNotice: '' },

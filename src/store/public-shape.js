@@ -16,6 +16,7 @@ import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
+import { sanitizeRunFollowup } from './followup-shape.js';
 
 import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
@@ -345,6 +346,7 @@ export function publicRun(run) {
     decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
     approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
     askUsers: Array.isArray(run.askUsers) ? redactDeep(run.askUsers) : [],
+    followup: sanitizeRunFollowup(run.followup),
     reworkRunId:
       typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：

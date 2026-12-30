@@ -4,6 +4,7 @@
  * 不读 DOM、不发请求，供差异卡、版本抽屉与单元测试复用；所有可见文案经 t() 输出。
  */
 import { t } from '../i18n.js';
+import { harnessDisplayName } from './format.js';
 import { KIND_LABEL, executorTargets } from './plan-card-model.js';
 
 const CONSENSUS_LABEL = {
@@ -59,7 +60,10 @@ function money(value) {
 
 function modelName(id, models) {
   if (!id) return '';
-  const found = (Array.isArray(models) ? models : []).find((item) => item && item.id === id);
+  const list = Array.isArray(models) ? models : [];
+  const found = list.find((item) => item && item.id === id);
+  const display = harnessDisplayName(id, list);
+  if (display && display !== String(id)) return display;
   return found?.name || String(id);
 }
 
@@ -131,8 +135,10 @@ function describeParamChanges(nodeTitleText, before = {}, after = {}, models = [
           .filter(([one, two]) => !sameJson(one, two));
         if (changed.length) {
           const [one, two] = changed[0];
-          const left = one?.harnessId || one?.name || one?.role || t('参与者');
-          const right = two?.harnessId || two?.name || two?.role || t('参与者');
+          const who = (item) =>
+            item?.harnessId ? modelName(item.harnessId, models) : item?.name || item?.role || t('参与者');
+          const left = who(one);
+          const right = who(two);
           push(
             'params',
             t('「{title}」参与者：{from} → {to}', { title: nodeTitleText, from: left, to: right }),
@@ -495,8 +501,9 @@ export function buildCandidateChips(error, { draft = null, models = [] } = {}) {
       const key = `harness:${id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const name = item.name || modelName(id, models) || id;
-      out.push({ kind: 'harness', harnessId: id, name, label: name, meta: id });
+      const display = modelName(id, models);
+      const name = display && display !== id ? display : item.name || id;
+      out.push({ kind: 'harness', harnessId: id, name, label: name, meta: t('模型') });
       continue;
     }
     if (item.nodeId) {

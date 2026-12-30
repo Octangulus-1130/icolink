@@ -521,9 +521,16 @@ function renderContinueNote(ctx) {
   const { state, ui, isRunActive } = ctx;
   if (!ui.continueNote) return;
   const activeDraft = draftEditingActive(state);
-  const continuing = Boolean(state.run) && !isRunActive() && !state.busy;
+  const running = isRunActive();
+  const continuing = Boolean(state.run) && !running && !state.busy;
   ui.continueNote.hidden = !continuing;
   const defaultPlaceholder = t('描述任务…');
+  if (running) {
+    ui.continueNote.textContent = '';
+    ui.continueNote.title = '';
+    if (ui.prompt) ui.prompt.placeholder = t('可继续追问或调整要求…');
+    return;
+  }
   if (activeDraft && !state.run) {
     ui.continueNote.textContent = t('可描述如何修改草稿，或直接说下一步任务');
     ui.continueNote.title = '';

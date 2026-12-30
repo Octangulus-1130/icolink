@@ -1,6 +1,6 @@
-/* eslint-disable complexity -- 草稿节点/参数规范化按字段逐项收窄，集中一处便于与契约表对照。 */
+/* eslint-disable complexity, max-lines -- 草稿节点/参数规范化按字段逐项收窄，集中一处便于与契约表对照；含 H2 续规划字段。 */
 import { randomBytes } from 'node:crypto';
-import { clampInt } from '../util.js';
+import { clampInt, redact } from '../util.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { DEFAULT_REVIEW_INDEPENDENCE, normalizeReviewIndependence } from '../task-graph/review.js';
 import { WHEN_OPS, isSafePattern } from '../task-graph/schema.js';
@@ -764,6 +764,43 @@ function normalizeHistory(raw) {
     }));
 }
 
+function normalizeFollowupDraft(raw) {
+  if (!isObj(raw)) return null;
+  const mode = raw.mode === 'continue' ? 'continue' : raw.mode === 'next_turn' ? 'next_turn' : '';
+  if (!mode) return null;
+  const completed = (Array.isArray(raw.completed) ? raw.completed : [])
+    .filter((item) => isObj(item))
+    .slice(0, 24)
+    .map((item) => {
+      const title = cleanTitle(redact(cleanTitle(item.title, 60)), 60);
+      const summary = cleanTitle(redact(cleanTitle(item.summary, 800)), 800);
+      if (!title && !summary) return null;
+      return {
+        id: str(item.id, 40),
+        title: title || str(item.id, 40),
+        harnessId: str(item.harnessId, 40),
+        summary,
+        artifacts: stringList(item.artifacts, 6, 80).map((one) => cleanTitle(redact(one), 80)),
+      };
+    })
+    .filter(Boolean);
+  const requestId = /^[A-Za-z0-9_.:-]{8,128}$/.test(String(raw.requestId || '')) ? String(raw.requestId) : '';
+  return {
+    mode,
+    sourceRunId: /^run_[A-Za-z0-9_-]{4,40}$/.test(String(raw.sourceRunId || ''))
+      ? String(raw.sourceRunId)
+      : '',
+    sourceDraftId: DRAFT_ID_RE.test(String(raw.sourceDraftId || '')) ? String(raw.sourceDraftId) : '',
+    requestId,
+    completedCount: intOr(raw.completedCount, 0, 32, completed.length),
+    completed,
+    originalPrompt: cleanTitle(redact(cleanTitle(raw.originalPrompt, 1200)), 1200),
+    instructionSummary: cleanTitle(redact(cleanTitle(raw.instructionSummary, 200)), 200),
+    fallback: str(raw.fallback, 60),
+    at: str(raw.at, 40),
+  };
+}
+
 /** 把任意输入收成 DraftGraph 规范形状（不含派生字段 status/graphView/validation）。 */
 export function normalizeDraft(raw, { id = '', now = new Date().toISOString() } = {}) {
   const source = isObj(raw) ? raw : {};
@@ -809,6 +846,7 @@ export function normalizeDraft(raw, { id = '', now = new Date().toISOString() } 
     promptTemplate: typeof source.promptTemplate === 'string' ? source.promptTemplate.slice(0, 8000) : '',
     rationale: normalizeRationale(source.rationale),
     planner: normalizePlanner(source.planner),
+    followup: normalizeFollowupDraft(source.followup),
     confirmedRevision:
       Number.isInteger(Number(source.confirmedRevision)) && Number(source.confirmedRevision) > 0
         ? intOr(source.confirmedRevision, 1, 9999, 1)

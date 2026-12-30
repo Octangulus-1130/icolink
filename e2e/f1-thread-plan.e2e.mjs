@@ -71,7 +71,7 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
     (id) =>
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
-        ?.textContent.includes('dsh'),
+        ?.textContent.includes('DeepSeek Harness'),
     nodeId,
     { timeout: 5_000 },
   );
@@ -96,7 +96,7 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
     (id) =>
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
-        ?.textContent.includes('workbuddy'),
+        ?.textContent.includes('WorkBuddy'),
     nodeId,
     { timeout: 5_000 },
   );
@@ -111,7 +111,7 @@ test('F1 E2E 简单任务：极简计划卡→改执行者/撤销/409→确认�
   }, nodeId);
   assert.equal(undone.exec, 'WorkBuddy');
   assert.equal(undone.notice, '');
-  assert.ok(undone.meta.includes('workbuddy'));
+  assert.ok(undone.meta.includes('WorkBuddy'));
 
   // 409 冲突：另一窗口先改了草稿，本地旧 baseRevision 提交 → 内联静态提示已刷新。
   const draftId = simple.draftId;
@@ -303,7 +303,7 @@ test('F1 E2E 多节点计划卡：改执行者/轮数/复核/添加节点/删节
     (id) =>
       document
         .querySelector(`#graph-canvas .graph-node[data-node-id="${id}"] .gn-meta`)
-        ?.textContent.includes('dsh'),
+        ?.textContent.includes('DeepSeek Harness'),
     firstNode,
     { timeout: 5_000 },
   );

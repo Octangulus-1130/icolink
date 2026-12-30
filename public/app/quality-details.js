@@ -28,7 +28,7 @@ function qualityChecksSection(quality) {
   return wrap;
 }
 
-function qualityTaskReviewItem(task) {
+function qualityTaskReviewItem(task, harnessLabel = (id) => id) {
   const review = task.review;
   const item = elem('div', 'quality-task-review');
   item.append(elem('strong', null, `${task.id} · ${task.title || task.id}`));
@@ -38,7 +38,7 @@ function qualityTaskReviewItem(task) {
       'field-note',
       t('复核：{status} · 复核者 {reviewer} · 策略 {policy} · 独立性 {independence}', {
         status: review.status,
-        reviewer: review.reviewer || t('未记录'),
+        reviewer: review.reviewer ? harnessLabel(review.reviewer) || review.reviewer : t('未记录'),
         policy: review.policy,
         independence: review.independenceOk ? t('已确认') : t('未确认'),
       }),
@@ -74,7 +74,7 @@ function qualityTaskReviewItem(task) {
   return item;
 }
 
-function qualityReviewSection(run) {
+function qualityReviewSection(run, harnessLabel = (id) => id) {
   const tasks = collectEvidence(run).tasks;
   const reviewed = tasks.filter((task) => task.review.hasReview);
   const wrap = elem('details', 'quality-details');
@@ -93,16 +93,16 @@ function qualityReviewSection(run) {
   if (!reviewed.length) {
     body.append(elem('p', 'field-note', t('这次运行没有任务复核记录。')));
   }
-  for (const task of reviewed) body.append(qualityTaskReviewItem(task));
+  for (const task of reviewed) body.append(qualityTaskReviewItem(task, harnessLabel));
   wrap.append(body);
   return wrap;
 }
 
 /** 质量弹窗的两块明细：规则检查 + 逐任务复核。 */
-export function buildQualityDetailSections(run, quality) {
+export function buildQualityDetailSections(run, quality, { harnessLabel = (id) => id } = {}) {
   const sections = [];
   const checks = qualityChecksSection(quality);
   if (checks) sections.push(checks);
-  sections.push(qualityReviewSection(run));
+  sections.push(qualityReviewSection(run, harnessLabel));
   return sections;
 }

@@ -568,8 +568,8 @@ test('R4 运行态头部/模型与停止/工作目录弹窗/活跃运行胶囊/�
   assert.equal(live.stopText, '停止');
   assert.equal(live.stopVisible, true, '运行中显示唯一主按钮停止');
   assert.equal(live.stopPrimary, true, '停止使用主按钮样式');
-  assert.equal(live.sendHidden, true, '运行中发送按钮被替换');
-  assert.equal(live.sendVisible, false, '运行中不再同时显示发送按钮');
+  assert.equal(live.sendHidden, false, '运行中发送按钮保留用于追问');
+  assert.equal(live.sendVisible, true, '运行中同一个输入框可继续追问或调整要求');
   assert.equal(live.stopInBar, true, '停止按钮位于输入区底栏');
   await page.click('#stop-btn');
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {

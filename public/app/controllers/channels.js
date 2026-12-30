@@ -62,6 +62,9 @@ function decorateEvidence(...args) {
 function refreshEvidence(...args) {
   return deps.refreshEvidence?.(...args);
 }
+function harnessLabel(...args) {
+  return deps.harnessLabel?.(...args) || '';
+}
 
 // 多轮话题历史区的渲染指纹：只在内容真的变了时重建 DOM。
 let threadSig = '';
@@ -89,6 +92,8 @@ function applyChannelActivity(channel, line, step = null) {
   channel.activity.dataset.kind = line.kind;
   channel.root.dataset.activity = line.kind;
   if (channel.activity.textContent !== line.text) channel.activity.textContent = line.text;
+  // H2.0：运行中只保留一条活动行，旧的占位状态预览（“正在思考…/等待启动…”）不再重复显示。
+  if (!channel.chars && channel.out?.dataset.placeholder === '1') channel.out.hidden = true;
   // 只有离散动作变化才更新 polite live 区域；每秒耗时只在视觉行变化，避免朗诵风暴。
   if (channel.activityLive) {
     const announce = activityAnnouncement(step);
@@ -198,7 +203,8 @@ function createChannel(step) {
   const head = elem('header', 'ch-head');
   const tile = elem('span', 'tile', step.monogram || '··');
   const box = elem('div', 'ch-id');
-  const title = elem('h3', null, step.name || step.harnessId || 'Harness');
+  const displayName = harnessLabel(step.harnessId) || step.name || step.harnessId || 'Harness';
+  const title = elem('h3', null, displayName);
   const sub = elem('p', null, '');
   box.append(title, sub);
 
@@ -315,6 +321,7 @@ function createChannel(step) {
   const channel = {
     root,
     head,
+    title,
     status,
     statusText,
     activity: activityEl,
@@ -341,7 +348,7 @@ function createChannel(step) {
     moreBtn,
     moreMenu,
     expandFull,
-    name: step.name || step.harnessId || 'Harness',
+    name: displayName,
     expanded: true,
     userToggled: false,
     full: false,
@@ -362,7 +369,7 @@ function createChannel(step) {
     root.classList.toggle('is-collapsed', !channel.expanded);
     channel.body.hidden = !channel.expanded;
     channel.foot.hidden = !channel.expanded;
-    channel.summary.hidden = channel.expanded;
+    channel.summary.hidden = channel.expanded || channel.summarySuppressed === true;
     channel.toggle.setAttribute('aria-expanded', channel.expanded ? 'true' : 'false');
     const label = channel.expanded ? t('收起详情') : t('展开详情');
     channel.toggle.setAttribute('aria-label', label);
@@ -455,13 +462,24 @@ function refreshChannelSummary(channel) {
   const prefix = text.slice(0, 2000);
   const key = channel.lastKey || 'PENDING';
   const placeholder = channelPlaceholderText(channel.lastStep || {}, key);
-  const cacheKey = `${key}|${channel.lastStep?.reason || ''}|${placeholder}`;
+  const live = key === 'PENDING' || key === 'QUEUED' || key === 'RUNNING' || key === 'RETRYING';
+  const cacheKey = `${key}|${channel.lastStep?.reason || ''}|${placeholder}|${live ? 'live' : 'end'}`;
   if (channel.summaryPrefix === prefix && channel.summaryKey === cacheKey) return;
   channel.summaryPrefix = prefix;
   channel.summaryKey = cacheKey;
   const excerpt = compactSummary(prefix, 120);
+  // H2.0：运行/排队中还没有真实正文摘要时，活动行已经说明当前状态，
+  // 折叠摘要不再重复旧占位（“正在思考…/等待启动…”），保证每张运行中卡片只有一条活动行。
+  if (!excerpt && live) {
+    channel.summarySuppressed = true;
+    channel.summaryText.textContent = '';
+    channel.summary.hidden = true;
+    return;
+  }
+  channel.summarySuppressed = false;
   const terminalFallback = TERMINAL.has(key) ? t('已完成，无文本摘要') : '';
   channel.summaryText.textContent = excerpt || placeholder || terminalFallback || t('等待启动…');
+  channel.summary.hidden = channel.expanded;
 }
 
 function channelMetaBits(step, key) {
@@ -550,17 +568,17 @@ function syncFilterNote(channel, step) {
   channel.filterNote.classList.toggle('is-dropped', step.droppedAnswer === true);
 }
 
-/** 折叠标题跟着阶段走：跑着显示「正在思考」，收尾后显示「已思考」。 */
+/** 折叠标题跟着阶段走：跑着显示中性的「思考过程」，收尾后显示「已思考」。 */
 function thinkLabelText(channel) {
   const tone = channel.root.dataset.state;
-  return tone === 'running' || tone === 'queued' ? t('正在思考') : t('已思考');
+  return tone === 'running' || tone === 'queued' ? t('思考过程') : t('已思考');
 }
 
 function syncThinking(channel, step, key) {
   const hasThinking = channel.thinkChars > 0 || Number(step.thinkingLength) > 0;
   channel.think.hidden = !hasThinking;
   if (!hasThinking) return;
-  channel.thinkLabel.textContent = TERMINAL.has(key) ? t('已思考') : t('正在思考');
+  channel.thinkLabel.textContent = TERMINAL.has(key) ? t('已思考') : t('思考过程');
   channel.think.dataset.state = TERMINAL.has(key) ? 'done' : 'running';
 }
 
@@ -598,14 +616,16 @@ function syncChannel(step) {
   const tone = stateTone(key, step.reason);
   channel.lastStep = step;
   channel.lastKey = key;
-  channel.name = step.name || step.harnessId || 'Harness';
+  channel.name = harnessLabel(step.harnessId) || step.name || step.harnessId || 'Harness';
+  if (channel.title) channel.title.textContent = channel.name;
   channel.root.dataset.state = tone;
   channel.status.dataset.state = tone;
   channel.statusText.textContent = stepText(key, step.reason);
   channel.sub.textContent = channelMetaBits(step, key);
   channel.sub.hidden = !channel.sub.textContent || channel.sub.textContent === t('参与');
   const liveStep = currentStepOf(step);
-  applyChannelActivity(channel, activityLine(liveStep, { now: Date.now() }), liveStep);
+  const liveLine = activityLine(liveStep, { now: Date.now() });
+  applyChannelActivity(channel, liveLine, liveStep);
   if (['RUNNING', 'RETRYING', 'QUEUED', 'PENDING'].includes(key)) ensureActivityTimer();
   channel.duration.textContent = channelDurationText(step, key);
   // 单节点默认展开，长输出仍在 6–8 行内滚动；多参与者默认收成紧凑摘要行，点开看详情。
@@ -615,7 +635,7 @@ function syncChannel(step) {
   channel.root.classList.toggle('is-collapsed', !channel.expanded);
   channel.body.hidden = !channel.expanded;
   channel.foot.hidden = !channel.expanded;
-  channel.summary.hidden = channel.expanded;
+  channel.summary.hidden = channel.expanded || channel.summarySuppressed === true;
   channel.toggle.setAttribute('aria-expanded', channel.expanded ? 'true' : 'false');
   const toggleLabel = channel.expanded ? t('收起详情') : t('展开详情');
   channel.toggle.setAttribute('aria-label', toggleLabel);
@@ -627,11 +647,12 @@ function syncChannel(step) {
     const placeholder = channelPlaceholderText(step, key);
     if (placeholder) {
       setPlaceholder(channel.out, placeholder);
-      // 运行中已经有思考内容时，正文区先不挂「正在思考…」的占位：
-      // 折叠块标题已经说明在看什么，等真开始写正文再显示。
-      channel.out.hidden = channel.thinkChars > 0 && (key === 'RUNNING' || key === 'RETRYING');
+      // H2.0：运行中活动行已经说明当前动作，旧的占位状态预览隐藏，避免同一张卡重复两行。
+      channel.out.hidden =
+        liveLine.visible || (channel.thinkChars > 0 && (key === 'RUNNING' || key === 'RETRYING'));
     } else {
-      channel.out.hidden = false;
+      channel.out.textContent = '';
+      channel.out.hidden = true;
     }
   } else {
     channel.out.hidden = false;
@@ -688,7 +709,7 @@ function appendThinking(channel, text) {
   if (!text) return;
   channel.think.hidden = false;
   channel.thinkLabel.textContent = thinkLabelText(channel);
-  channel.think.dataset.state = channel.thinkLabel.textContent === t('正在思考') ? 'running' : 'done';
+  channel.think.dataset.state = channel.thinkLabel.textContent === t('思考过程') ? 'running' : 'done';
   // 思考内容来了：运行中的正文区先收起来（如果还挂着占位），避免两块都写
   // 「正在思考」。终态（超时/失败/已停止）的占位是解释文案，不能被藏掉。
   const tone = channel.root.dataset.state;
@@ -816,7 +837,7 @@ function syncSynthThinking(item, done) {
   const hasThinking = (state.synth?.thinkChars || 0) > 0 || Number(item.thinkingLength) > 0;
   ui.synthThink.hidden = !hasThinking;
   if (!hasThinking) return;
-  ui.synthThinkLabel.textContent = done ? t('已思考') : t('正在思考');
+  ui.synthThinkLabel.textContent = done ? t('已思考') : t('思考过程');
   ui.synthThink.dataset.state = done ? 'done' : 'running';
 }
 
@@ -964,7 +985,7 @@ function appendSynth(text, stream) {
     if (!state.synth.thinkChars) state.synth.thinkChars = 0;
     ui.synthThink.hidden = false;
     const done = TERMINAL.has(state.run?.synthesis?.state);
-    ui.synthThinkLabel.textContent = done ? t('已思考') : t('正在思考');
+    ui.synthThinkLabel.textContent = done ? t('已思考') : t('思考过程');
     ui.synthThink.dataset.state = done ? 'done' : 'running';
     if (state.synth.thinkChars >= MAX_RENDER) return;
     const room = MAX_RENDER - state.synth.thinkChars;

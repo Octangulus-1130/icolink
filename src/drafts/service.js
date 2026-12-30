@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { HttpError } from '../security.js';
-import { newId, nowIso } from '../util.js';
+import { newId, nowIso, redact } from '../util.js';
+import { cleanTitle, planContinuation, rosterFor } from '../followup/plan.js';
 import { DraftStore, ThreadStore } from './store.js';
 import { isTerminal } from '../status.js';
 import { publicRun } from '../store.js';
@@ -1821,37 +1822,134 @@ export async function replanDraft(core, id, body = {}) {
     ? `${basePrompt}\n\n修改要求：${instruction}`.trim().slice(0, 8000)
     : basePrompt || raw.title || '重新规划';
   if (!prompt) throw new HttpError(400, '草稿没有可重新规划的需求文本', 'draft_invalid');
-  const planned = await buildDraftPlan(
-    core,
-    {
-      prompt,
-      harnessIds: raw.defaults?.harnesses || [],
-      planMode: body.planMode || 'auto',
-      ...(body.moduleId ? { moduleId: body.moduleId } : {}),
-      ...(raw.defaults?.budget ? { budget: raw.defaults.budget } : {}),
-      ...(raw.materials?.length ? { materials: raw.materials } : {}),
-    },
-    raw.target || {},
-  );
-  const candidate = normalizeDraft(
-    {
-      ...planned.draft,
-      id: raw.id,
-      threadId: raw.threadId,
-      turnId: raw.turnId,
-      turn: raw.turn,
-      revision: raw.revision,
-      source: raw.source,
-      target: raw.target,
-      materials: raw.materials,
-      templateId: raw.templateId,
-      templateVersion: raw.templateVersion,
-      rationale: planned.draft.rationale || raw.rationale,
-      planner: planned.draft.planner || raw.planner,
-      updatedAt: raw.updatedAt,
-    },
-    { id: raw.id },
-  );
+  // H2：续规划草稿的「重新规划」必须保持续规划语义：只排剩余/新增步骤、保留已完成成果与上下文，
+  // 绝不能退化成全量重规划把已完成步骤重新执行。
+  const followupMeta = raw.followup && raw.followup.mode === 'continue' ? raw.followup : null;
+  let planned = null;
+  let candidate = null;
+  if (followupMeta) {
+    const roster = await rosterFor(core);
+    const available = new Set(roster.filter((item) => item.detected !== false).map((item) => item.id));
+    const allowed = (Array.isArray(raw.defaults?.harnesses) ? raw.defaults.harnesses : [])
+      .filter((id) => typeof id === 'string' && available.has(id))
+      .slice(0, 8);
+    const completed = Array.isArray(followupMeta.completed) ? followupMeta.completed : [];
+    const runLike = {
+      id: followupMeta.sourceRunId || '',
+      prompt: followupMeta.originalPrompt || basePrompt || '',
+      projectId: raw.target?.projectId || '',
+      cwd: raw.target?.cwd || '',
+      workspace: typeof raw.target?.workspace === 'string' ? raw.target.workspace : raw.target?.cwd || '',
+      threadId: raw.threadId || '',
+      harnessIds: allowed,
+      // 重新规划是「按新修改要求重排剩余/新增步骤」：确定性回退直接按新指令给出新步骤，
+      // 不搬旧续规划草稿里可能过时的节点；LLM 主规划仍拿原需求/最新要求/已完成成果。
+      graph: { tasks: [] },
+    };
+    const nextInstruction = prompt.slice(0, 8000) || '按新要求继续';
+    const plan = await planContinuation(core, {
+      run: runLike,
+      instruction: nextInstruction,
+      completed,
+      allowed,
+      roster,
+    });
+    const nodeCount = plan.nodes.filter((node) => ['agent', 'verify'].includes(node.kind || 'agent')).length;
+    const estimates = {
+      agentCalls: nodeCount,
+      minAgentCalls: nodeCount,
+      maxAgentCalls: nodeCount,
+      planningCalls: plan.llm ? 1 : 0,
+      note: '续规划只估算接下来步骤，不含已完成步骤',
+    };
+    const rationale = { ...(plan.rationale || {}), estimates, assignment: [] };
+    const planner = { ...plan.planner, plannedAt: plan.planner?.plannedAt || nowIso() };
+    candidate = normalizeDraft(
+      {
+        schema: 1,
+        graphVersion: 1,
+        source: raw.source,
+        title: cleanTitle(plan.title || raw.title || nextInstruction, 60) || raw.title || '续规划',
+        prompt: nextInstruction,
+        graph: { tasks: plan.nodes },
+        defaults: {
+          ...(raw.defaults || {}),
+          harnesses: allowed.length ? allowed : raw.defaults?.harnesses || [],
+        },
+        params: raw.params,
+        promptTemplate: raw.promptTemplate,
+        rationale,
+        planner,
+        followup: {
+          ...followupMeta,
+          mode: 'continue',
+          sourceRunId: followupMeta.sourceRunId || '',
+          completedCount: Number(followupMeta.completedCount) || completed.length,
+          completed,
+          originalPrompt: followupMeta.originalPrompt || '',
+          instructionSummary: cleanTitle(redact(nextInstruction), 200),
+          fallback: plan.planner?.fallback?.reason || '',
+          at: nowIso(),
+        },
+        derivedFromDraftId: raw.derivedFromDraftId || null,
+        target: raw.target,
+        materials: raw.materials,
+        templateId: raw.templateId,
+        templateVersion: raw.templateVersion,
+        id: raw.id,
+        threadId: raw.threadId,
+        turnId: raw.turnId,
+        turn: raw.turn,
+        revision: raw.revision,
+        updatedAt: raw.updatedAt,
+      },
+      { id: raw.id },
+    );
+    planned = {
+      draft: candidate,
+      plan: {
+        estimates,
+        complexity: null,
+        warnings: (rationale.warnings || [])
+          .map((item) => (typeof item === 'string' ? item : item?.text || ''))
+          .filter(Boolean),
+        problems: [],
+        fallback: plan.planner?.fallback || null,
+      },
+    };
+  } else {
+    planned = await buildDraftPlan(
+      core,
+      {
+        prompt,
+        harnessIds: raw.defaults?.harnesses || [],
+        planMode: body.planMode || 'auto',
+        ...(body.moduleId ? { moduleId: body.moduleId } : {}),
+        ...(raw.defaults?.budget ? { budget: raw.defaults.budget } : {}),
+        ...(raw.materials?.length ? { materials: raw.materials } : {}),
+      },
+      raw.target || {},
+    );
+    candidate = normalizeDraft(
+      {
+        ...planned.draft,
+        id: raw.id,
+        threadId: raw.threadId,
+        turnId: raw.turnId,
+        turn: raw.turn,
+        revision: raw.revision,
+        source: raw.source,
+        target: raw.target,
+        materials: raw.materials,
+        templateId: raw.templateId,
+        templateVersion: raw.templateVersion,
+        rationale: planned.draft.rationale || raw.rationale,
+        planner: planned.draft.planner || raw.planner,
+        updatedAt: raw.updatedAt,
+      },
+      { id: raw.id },
+    );
+  }
   const harnessIds = currentHarnessIds(core);
   const shape = validateDraftShape(candidate);
   const graphCheck = validateDraftGraph(candidate.graph.tasks, {
@@ -2394,7 +2492,11 @@ export async function runDraft(
         confirmedAt: now,
         confirmedHash: currentHash,
         origin,
-        parentRunId: isRerun ? draft.consumedByRunId : undefined,
+        parentRunId: isRerun
+          ? draft.consumedByRunId
+          : draft.followup?.mode === 'continue' && draft.followup?.sourceRunId
+            ? draft.followup.sourceRunId
+            : undefined,
         materials:
           Array.isArray(body.materials) && body.materials.length
             ? body.materials
@@ -2568,6 +2670,38 @@ export async function runDraft(
 
   let updatedThread = null;
   let activeTurn = null;
+  // H2：续规划草稿确认启动后，把旧运行的追问链标记为已接续（新运行挂在同一 Thread 下）。
+  if (final?.followup?.mode === 'continue' && final.followup.sourceRunId) {
+    try {
+      const source = lookupRun(core, final.followup.sourceRunId);
+      if (source) {
+        const prev = source.followup && typeof source.followup === 'object' ? source.followup : {};
+        const completedCount = Number(final.followup.completedCount) || 0;
+        core.store.updateRun(source.id, {
+          followup: {
+            ...prev,
+            state: 'continued',
+            mode: 'continue',
+            draftId: final.id,
+            newRunId: run.id,
+            threadId: final.threadId || prev.threadId || '',
+            requestId: final.followup.requestId || prev.requestId || '',
+            completedCount,
+            instructionSummary: final.followup.instructionSummary || prev.instructionSummary || '',
+            at: prev.at || now,
+          },
+          note: `已中断 · 已按你的新要求接续`,
+          noteParts: [{ code: 'followup_continued', params: { count: completedCount } }],
+        });
+        audit(core, 'run', 'run.followup_continued', {
+          draft: final,
+          detail: { sourceRunId: source.id, newRunId: run.id, completedCount },
+        });
+      }
+    } catch {
+      /* 旧运行链标记失败不影响新运行 */
+    }
+  }
   if (pre.thread) {
     try {
       updatedThread = await core.threads.withLock(() => {
@@ -2693,8 +2827,32 @@ export async function abandonDraft(core, id, body = {}) {
     core.drafts.save();
     return { draft: core.drafts.get(draft.id), already: false };
   });
+  let sourceUpdated = null;
   if (!result.already) {
     audit(core, 'draft', 'draft.abandoned', { draft: result.draft });
+    if (
+      result.draft.followup?.mode === 'continue' &&
+      result.draft.followup?.sourceRunId &&
+      !result.draft.consumedByRunId
+    ) {
+      try {
+        const source = lookupRun(core, result.draft.followup.sourceRunId);
+        if (source) {
+          const prev = source.followup && typeof source.followup === 'object' ? source.followup : {};
+          sourceUpdated = core.store.updateRun(source.id, {
+            followup: { ...prev, state: 'abandoned', mode: 'continue', draftId: result.draft.id },
+            note: '已中断 · 已放弃续规划',
+            noteParts: [{ code: 'followup_abandoned', params: {} }],
+          });
+          audit(core, 'run', 'run.followup_abandoned', {
+            draft: result.draft,
+            detail: { sourceRunId: source.id, draftId: result.draft.id },
+          });
+        }
+      } catch {
+        /* 旧运行标记失败不影响放弃草稿 */
+      }
+    }
     publish(
       core,
       result.draft.threadId,
@@ -2706,6 +2864,7 @@ export async function abandonDraft(core, id, body = {}) {
   return {
     draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
     status: 'abandoned',
+    ...(sourceUpdated ? { sourceRun: publicRun(sourceUpdated) } : {}),
   };
 }
 

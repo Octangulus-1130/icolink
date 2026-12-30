@@ -34,7 +34,7 @@
     "deps:check": "depcruise --config .dependency-cruiser.cjs src public bin desktop scripts",
     "format": "prettier --write .",
     "check:secrets": "node scripts/check-no-secrets.mjs",
-    "test:e2e": "node --test --test-concurrency=1 e2e/ui.e2e.mjs e2e/workbench.e2e.mjs e2e/redesign.e2e.mjs e2e/r3-workbench.e2e.mjs e2e/r4-shell.e2e.mjs e2e/r5-ui.e2e.mjs e2e/plan-card.e2e.mjs e2e/f1-thread-plan.e2e.mjs e2e/f2-chat-edit.e2e.mjs e2e/f2-workbench-history.e2e.mjs e2e/f3-approval-inbox.e2e.mjs e2e/f3-blackboard.e2e.mjs e2e/f3-automations.e2e.mjs e2e/postacceptance-fixes.e2e.mjs e2e/g1-ux.e2e.mjs e2e/h1-ux.e2e.mjs",
+    "test:e2e": "node --test --test-concurrency=1 e2e/ui.e2e.mjs e2e/workbench.e2e.mjs e2e/redesign.e2e.mjs e2e/r3-workbench.e2e.mjs e2e/r4-shell.e2e.mjs e2e/r5-ui.e2e.mjs e2e/plan-card.e2e.mjs e2e/f1-thread-plan.e2e.mjs e2e/f2-chat-edit.e2e.mjs e2e/f2-workbench-history.e2e.mjs e2e/f3-approval-inbox.e2e.mjs e2e/f3-blackboard.e2e.mjs e2e/f3-automations.e2e.mjs e2e/postacceptance-fixes.e2e.mjs e2e/g1-ux.e2e.mjs e2e/h1-ux.e2e.mjs e2e/h2-ux.e2e.mjs",
     "visual": "node e2e/visual.mjs",
     "visual:check": "node e2e/visual.mjs --check",
     "visual:live": "node e2e/visual-run.mjs",

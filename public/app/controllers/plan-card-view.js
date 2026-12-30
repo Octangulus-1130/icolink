@@ -1,5 +1,6 @@
 /* eslint-disable complexity, max-lines, max-lines-per-function -- 计划卡视图按草稿字段逐块生成 DOM，集中一处便于核对层级与禁用态。 */
 import { t } from '../../i18n.js';
+import { harnessDisplayName } from '../format.js';
 import {
   KIND_LABEL,
   KIND_ICON,
@@ -43,9 +44,11 @@ function svgIcon(id) {
   return svg;
 }
 
-function modelName(id, models) {
+function modelName(id, models, names = {}) {
   if (!id) return t('自动选择');
-  return models.find((item) => item.id === id)?.name || id;
+  const display = harnessDisplayName(id, Array.isArray(models) ? models : []);
+  if (display && display !== String(id)) return display;
+  return names[id] || display || String(id);
 }
 
 function taskById(draft, id) {
@@ -54,6 +57,8 @@ function taskById(draft, id) {
 
 function statusText(p) {
   if (p.phase === 'submitting') return t('正在生成计划…');
+  if (p.phase === 'closing') return t('正在收尾当前步骤…');
+  if (p.phase === 'error') return t('未生成');
   if (p.phase === 'confirming') return t('正在启动…');
   if (p.phase === 'abandoned') return t('已放弃');
   if (p.phase === 'running') return t('运行中');
@@ -102,7 +107,7 @@ export function isEditablePlan(p) {
   );
 }
 
-function renderExecutorControl(node, target, index, models, busy) {
+function renderExecutorControl(node, target, index, models, busy, names = {}) {
   const select = el('select', 'plan-exec-select');
   select.dataset.execIndex = String(index);
   select.dataset.nodeId = node.id || '';
@@ -115,12 +120,14 @@ function renderExecutorControl(node, target, index, models, busy) {
   for (const model of models) {
     if (seen.has(model.id)) continue;
     seen.add(model.id);
-    select.append(new Option(model.name, model.id));
+    select.append(new Option(modelName(model.id, models, names), model.id));
   }
-  if (current && !seen.has(current)) select.append(new Option(current, current));
+  if (current && !seen.has(current)) {
+    select.append(new Option(modelName(current, models, names), current));
+  }
   select.value = current;
   select.disabled = busy;
-  select.setAttribute('aria-label', t('执行者：{name}', { name: modelName(current, models) }));
+  select.setAttribute('aria-label', t('执行者：{name}', { name: modelName(current, models, names) }));
   select.title = t('选择由谁来执行这一步');
   return select;
 }
@@ -134,6 +141,7 @@ function renderInlineEditor(
   nodeEditDraft = null,
   inlineWarn = '',
   inlineDiscardArmed = false,
+  harnessNames = {},
 ) {
   const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
   const editor = el('div', 'plan-node-editor');
@@ -241,7 +249,7 @@ function renderInlineEditor(
     addSelect(
       t('复核者'),
       'reviewerHarness',
-      [['', t('自动选择')], ...models.map((m) => [m.id, m.name])],
+      [['', t('自动选择')], ...models.map((m) => [m.id, modelName(m.id, models, harnessNames)])],
       node.params?.reviewerHarness || '',
     );
   }
@@ -318,6 +326,7 @@ function renderNodeRow(node, draft, models, opts) {
     nodeEditDraft,
     inlineWarn,
     inlineDiscardArmed,
+    harnessNames = {},
   } = opts;
   const row = el('li', 'plan-node');
   row.dataset.nodeId = node.id || '';
@@ -365,14 +374,14 @@ function renderNodeRow(node, draft, models, opts) {
   }
   targets.forEach((target, index) => {
     if (target.kind === 'participant' && index > 0) execWrap.append(el('span', 'plan-exec-sep', '·'));
-    execWrap.append(renderExecutorControl(node, target, index, models, busy));
+    execWrap.append(renderExecutorControl(node, target, index, models, busy, harnessNames));
   });
   main.append(execWrap);
 
   const metas = [];
   if (!single && node.kind === 'panel') metas.push(t('{n} 轮', { n: node.params?.maxRounds || 2 }));
   if (!single && node.kind === 'loop') metas.push(t('最多 {n} 轮', { n: node.params?.maxIterations || 1 }));
-  if (node.reviewer) metas.push(t('复核 {name}', { name: modelName(node.reviewer, models) }));
+  if (node.reviewer) metas.push(t('复核 {name}', { name: modelName(node.reviewer, models, harnessNames) }));
   if (node.kind === 'trigger') {
     const triggerView = triggerNodeView(node);
     if (triggerView && (!single || triggerView.enabled)) metas.push(triggerView.summary);
@@ -404,6 +413,7 @@ function renderNodeRow(node, draft, models, opts) {
         nodeEditDraft,
         inlineWarn,
         inlineDiscardArmed,
+        harnessNames,
       ),
     );
   }
@@ -441,7 +451,7 @@ function renderAddChoices(draft, models, busy) {
   return box;
 }
 
-function renderInlinePanel(panel, draft, models, busy, automationForm, askForm = null) {
+function renderInlinePanel(panel, draft, models, busy, automationForm, askForm = null, harnessNames = {}) {
   if (!panel || !draft) return null;
   const box = el('div', 'plan-inline-panel');
   const closeBtn = () => {
@@ -516,7 +526,7 @@ function renderInlinePanel(panel, draft, models, busy, automationForm, askForm =
     const list = el('div', 'plan-pop-list');
     const candidates = models.filter((model) => model.id !== target?.assignedHarness);
     for (const model of candidates) {
-      const item = el('button', 'plan-pop-item', model.name);
+      const item = el('button', 'plan-pop-item', modelName(model.id, models, harnessNames));
       item.type = 'button';
       item.dataset.action = 'choose-reviewer';
       item.dataset.harnessId = model.id;
@@ -628,6 +638,7 @@ export function renderPlanCard({
   automationNote = '',
   hideUndo = false,
   models,
+  harnessNames = {},
 }) {
   if (!box) return;
   if (!p) {
@@ -647,25 +658,37 @@ export function renderPlanCard({
   box.dataset.phase = p.phase || '';
   box.setAttribute(
     'aria-busy',
-    p.phase === 'submitting' || p.phase === 'confirming' || busy === true ? 'true' : 'false',
+    p.phase === 'submitting' || p.phase === 'closing' || p.phase === 'confirming' || busy === true
+      ? 'true'
+      : 'false',
   );
   const frag = document.createDocumentFragment();
   const draft = p.draft || null;
   const tasks = Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : [];
   const single = tasks.length === 1;
   box.classList.toggle('is-single-plan', single);
-  const head = el('div', 'plan-card-head');
-  const badge = el('span', 'plan-badge', statusText(p));
-  badge.dataset.status = p.phase === 'running' ? 'running' : draft?.status || p.phase || 'draft';
-  head.append(badge);
-  if (draft) {
-    head.append(el('strong', 'plan-title', draft.title || (p.prompt || '').slice(0, 60) || t('计划')));
-    if (!single) head.append(el('span', 'plan-module', t(moduleText(draft))));
+  // H2 自审：收尾中/生成中只保留一条清晰标题 + 一句说明，不再同时显示重复的小 pill（plan-badge）与说明行。
+  const transientPhase = p.phase === 'submitting' || p.phase === 'closing';
+  if (!transientPhase) {
+    const head = el('div', 'plan-card-head');
+    const badge = el('span', 'plan-badge', statusText(p));
+    badge.dataset.status = p.phase === 'running' ? 'running' : draft?.status || p.phase || 'draft';
+    head.append(badge);
+    if (draft) {
+      head.append(el('strong', 'plan-title', draft.title || (p.prompt || '').slice(0, 60) || t('计划')));
+      if (!single) head.append(el('span', 'plan-module', t(moduleText(draft))));
+    }
+    frag.append(head);
   }
-  frag.append(head);
 
   if (p.phase === 'submitting') {
-    frag.append(el('p', 'plan-note', t('正在生成计划…')));
+    frag.append(el('strong', 'plan-title', t('正在生成计划…')));
+    box.replaceChildren(frag);
+    return;
+  }
+  if (p.phase === 'closing') {
+    frag.append(el('strong', 'plan-title', t('正在收尾当前步骤…')));
+    frag.append(el('p', 'plan-note', t('已完成的成果会保留，并按你的新要求规划接下来的步骤。')));
     box.replaceChildren(frag);
     return;
   }
@@ -720,6 +743,33 @@ export function renderPlanCard({
   }
 
   if (draft) {
+    const followup = draft.followup && draft.followup.mode === 'continue' ? draft.followup : null;
+    const completed = Array.isArray(followup?.completed) ? followup.completed : [];
+    const completedCount = Number(followup?.completedCount) || completed.length;
+    if (followup && completedCount > 0) {
+      const saved = el('details', 'plan-followup');
+      saved.append(el('summary', 'plan-followup-summary', t('已保留 {n} 步成果', { n: completedCount })));
+      if (completed.length) {
+        const list = el('ul', 'plan-followup-list');
+        for (const item of completed.slice(0, 8)) {
+          const li = el('li');
+          li.append(el('strong', null, item.title || t('已完成步骤')));
+          if (item.summary) li.append(el('span', 'plan-followup-result', item.summary.slice(0, 800)));
+          if (Array.isArray(item.artifacts) && item.artifacts.length) {
+            li.append(
+              el('span', 'plan-followup-artifacts', t('产物：{names}', { names: item.artifacts.join('、') })),
+            );
+          }
+          list.append(li);
+        }
+        saved.append(list);
+        if (completed.length > 8) {
+          saved.append(el('p', 'plan-note', t('还有 {n} 步成果', { n: completed.length - 8 })));
+        }
+      }
+      frag.append(saved);
+      frag.append(el('p', 'plan-followup-next', t('接下来按你的新要求做：')));
+    }
     if (tasks.length) {
       const list = el('ol', `plan-nodes${single ? ' is-single' : ''}`);
       for (const node of tasks.slice(0, 8)) {
@@ -733,6 +783,7 @@ export function renderPlanCard({
             inlineWarn,
             inlineDiscardArmed,
             deleteArmed,
+            harnessNames,
           }),
         );
       }
@@ -856,7 +907,7 @@ export function renderPlanCard({
       frag.append(settings);
     }
 
-    const inline = renderInlinePanel(panel, draft, models, busy, automationForm, askForm);
+    const inline = renderInlinePanel(panel, draft, models, busy, automationForm, askForm, harnessNames);
     if (inline) frag.append(inline);
   }
 
@@ -874,14 +925,13 @@ export function renderPlanCard({
     moreBtn.setAttribute('aria-expanded', String(moreOpen));
     moreBtn.setAttribute('aria-haspopup', 'true');
     moreBtn.disabled = busy;
-    const primary = el(
-      'button',
-      'btn btn-primary plan-confirm',
-      p.phase === 'confirming' ? t('正在启动…') : t('确认并运行'),
-    );
+    const continuing = draft?.followup?.mode === 'continue';
+    const primaryLabel =
+      p.phase === 'confirming' ? t('正在启动…') : continuing ? t('确认并继续') : t('确认并运行');
+    const primary = el('button', 'btn btn-primary plan-confirm', primaryLabel);
     primary.type = 'button';
     primary.dataset.action = 'confirm-run';
-    primary.setAttribute('aria-label', t('确认并运行'));
+    primary.setAttribute('aria-label', primaryLabel);
     primary.disabled = busy || p.phase === 'confirming';
     actions.append(addBtn, moreBtn, primary);
     frag.append(actions);

@@ -69,7 +69,7 @@ test('计划卡：勾选子集自动规划不越界、内联警告可见、手�
   });
   assert.equal(initial.nodes, 1, '子集只有 1 个时并行对比降级为单任务');
   assert.equal(initial.exec, 'WorkBuddy');
-  assert.ok(initial.graphMeta.includes('workbuddy'));
+  assert.ok(initial.graphMeta.includes('WorkBuddy'));
   assert.match(initial.warningText, /已选模型集合不足以组成并行\/讨论/);
   assert.equal(initial.warningVisible, true, '警告内联可见，不藏在折叠详情里');
   assert.equal(initial.warningInDetails, false);
@@ -83,7 +83,10 @@ test('计划卡：勾选子集自动规划不越界、内联警告可见、手�
     timeout: 10_000,
   });
   await page.waitForFunction(
-    () => (document.querySelector('#graph-canvas .graph-node .gn-meta')?.textContent || '').includes('dsh'),
+    () =>
+      (document.querySelector('#graph-canvas .graph-node .gn-meta')?.textContent || '').includes(
+        'DeepSeek Harness',
+      ),
     null,
     { timeout: 5000 },
   );

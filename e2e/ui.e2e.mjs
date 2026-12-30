@@ -1936,7 +1936,11 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   assert.equal(await page.locator('#channels .channel').count(), 1);
   // 运行中：只显示一个主按钮「停止」替换发送；旧运行中胶囊不存在。
   assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
-  assert.equal(await page.locator('#send-btn').isHidden(), true, '运行中发送按钮被停止替换');
+  assert.equal(
+    await page.locator('#send-btn').isVisible(),
+    true,
+    '运行中发送按钮保留，可在同一输入框追问/调整要求',
+  );
   assert.equal(await page.locator('#active-runs').count(), 0, '输入框上方无运行中胶囊');
   // 思考过程单独折叠：默认收起，运行中折叠标题显示「正在思考」。
   await page.waitForSelector('#channels .channel .ch-think:not([hidden])', { timeout: 10_000 });
@@ -1948,7 +1952,7 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
     };
   });
   assert.equal(thinkingNow.open, false, '思考过程默认应收起');
-  assert.equal(thinkingNow.label, '正在思考', '折叠时标题应显示正在思考');
+  assert.equal(thinkingNow.label, '思考过程', '折叠时标题显示中性的思考过程，不与活动行重复状态');
   await page.waitForFunction(
     () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('第一段输出'),
     null,
@@ -4169,7 +4173,7 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === false, null, {
     timeout: 10_000,
   });
-  assert.equal(await page.locator('#send-btn').isHidden(), true, '运行中隐藏发送，由停止按钮替换');
+  assert.equal(await page.locator('#send-btn').isVisible(), true, '运行中发送保留用于追问/调整要求');
   assert.equal(await page.locator('#stop-btn').innerText(), '停止');
   assert.equal(
     await page
@@ -6723,7 +6727,7 @@ test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样�
   assert.match(await page.locator('#mode-hint').innerText(), /另有 1 个会话正在运行/);
   await page.locator('#history-list .history').filter({ hasText: '工作流运行' }).first().click();
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#send-btn').isHidden(), true, '切到运行中会话后发送被停止替换');
+  assert.equal(await page.locator('#send-btn').isVisible(), true, '切到运行中会话后仍可追问/调整要求');
   await page.click('#stop-btn');
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
     timeout: 8_000,
@@ -8251,7 +8255,7 @@ test('UI 冒烟：运行动作——续跑先取方案，确认后在途禁用�
   assert.equal(resumeBody && Object.keys(resumeBody).length, 0);
   assert.equal(await page.evaluate(() => document.querySelector('#resume-dialog')?.open), false);
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#send-btn').isHidden(), true, '新运行应被认领，发送被停止替换');
+  assert.equal(await page.locator('#send-btn').isVisible(), true, '新运行应被认领，仍可在同输入框追问');
   assert.equal(await page.locator('#resume-go').isDisabled(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -8338,7 +8342,7 @@ test('UI 冒烟：运行动作——分支可改指令与模式，创建在途�
   assert.equal(branchBody.mode, 'relay');
   assert.equal(await page.evaluate(() => document.querySelector('#branch-dialog')?.open), false);
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
-  assert.equal(await page.locator('#send-btn').isHidden(), true, '新分支应被认领，发送被停止替换');
+  assert.equal(await page.locator('#send-btn').isVisible(), true, '新分支应被认领，仍可在同输入框追问');
   assert.equal(await page.locator('#branch-go').isDisabled(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

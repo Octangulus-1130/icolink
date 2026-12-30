@@ -133,6 +133,11 @@ async function shoot(page, name, { requireAsk = false, requireActivity = false }
     const acts = [...document.querySelectorAll('.channel .ch-activity')]
       .filter((el) => !el.hidden)
       .map((el) => ({ text: el.textContent, right: el.getBoundingClientRect().right, vw }));
+    const livePlaceholders = [
+      ...document.querySelectorAll('.channel .ch-output.is-placeholder, .channel .ch-summary'),
+    ].filter(
+      (el) => !el.hidden && el.getClientRects().length && /正在思考…|等待启动…/.test(el.textContent || ''),
+    ).length;
     const inboxItem = document.querySelector('.inbox-item[data-kind="ask_user"]');
     const inboxBox = inboxItem
       ? (() => {
@@ -140,7 +145,7 @@ async function shoot(page, name, { requireAsk = false, requireActivity = false }
           return { left: r.left, right: r.right, vw };
         })()
       : null;
-    return { overflow, dialogOpen, askBoxes, acts, inboxBox };
+    return { overflow, dialogOpen, askBoxes, acts, livePlaceholders, inboxBox };
   });
   if (audit.overflow > 1) problems.push(`${name}: 横向溢出 ${audit.overflow}px`);
   if (audit.dialogOpen > 0) problems.push(`${name}: 出现模态 dialog ${audit.dialogOpen}`);
@@ -153,6 +158,7 @@ async function shoot(page, name, { requireAsk = false, requireActivity = false }
   }
   if (requireActivity) {
     if (!audit.acts.length) problems.push(`${name}: 没有可见活动行`);
+    if (audit.livePlaceholders > 0) problems.push(`${name}: 运行中仍显示旧的占位状态预览行`);
     for (const act of audit.acts) {
       if (act.right > act.vw + 1) problems.push(`${name}: 活动行横向越界`);
     }
