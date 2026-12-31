@@ -272,22 +272,53 @@ test('G3.2 首次引导（非模态）：跳过/本机模型/接入 API（测试
   const cardMeta = await page.evaluate(() => ({
     modal: document.querySelectorAll('dialog[open]').length,
     text: document.getElementById('planner-onboarding')?.innerText || '',
-    choices: [...document.querySelectorAll('#planner-onboarding .po-choice')].map((b) => b.dataset.choice),
+    choices: [...document.querySelectorAll('#planner-onboarding .po-actions .btn')].map((b) =>
+      (b.textContent || '').trim(),
+    ),
   }));
   assert.equal(cardMeta.modal, 0, '首次引导不是模态');
-  for (const label of ['DeepSeek', 'OpenAI', '自定义', '本机', '跳过']) {
-    assert.ok(cardMeta.text.includes(label), `引导应包含选项：${label}`);
-  }
-  assert.deepEqual(cardMeta.choices, ['deepseek', 'openai', 'custom', 'local', 'skip']);
-  await page.click('#planner-onboarding .po-choice[data-choice="skip"]');
+  assert.deepEqual(cardMeta.choices, ['接入', '再想想'], '初始只给两个选项');
+  assert.match(cardMeta.text, /拆解复杂任务/);
+  assert.equal(cardMeta.text.includes('DeepSeek'), false, '一上来不列多家 API');
+  assert.equal(cardMeta.text.includes('先用本机模型'), false, '一上来不列本机模型选项');
+  assert.equal(cardMeta.text.includes('自定义'), false, '一上来不列自定义选项');
+  await page.click('#po-skip');
   await page.waitForFunction(() => !document.getElementById('planner-onboarding'), null, {
     timeout: 8000,
   });
   assert.equal(skipped.core.config.settings.onboarding.plannerDone, true);
+  await page.waitForSelector('#planner-skip-hint:not([hidden])');
+  const hint = await page.evaluate(() => ({
+    text: document.getElementById('planner-skip-hint')?.innerText || '',
+    rect: document.getElementById('planner-skip-hint')?.getBoundingClientRect().toJSON() || null,
+  }));
+  assert.match(hint.text, /规划模型/);
+  assert.ok(hint.rect && hint.rect.height > 0, '再想想后留下轻提示');
+  await page.click('#planner-skip-go-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  await page.waitForFunction(
+    () => {
+      const grp = document.getElementById('settings-planner-group');
+      const scroll = document.getElementById('settings-scroll');
+      if (!grp || !scroll) return false;
+      const r = grp.getBoundingClientRect();
+      const s = scroll.getBoundingClientRect();
+      return r.top < s.bottom && r.bottom > s.top;
+    },
+    null,
+    { timeout: 8000 },
+  );
+  const jump = await page.evaluate(() => ({
+    current: document.querySelector('#settings-nav .settings-nav-btn.is-current')?.dataset.settingsJump || '',
+    highlighted: document.getElementById('settings-planner-group')?.classList.contains('is-highlight'),
+  }));
+  assert.equal(jump.current, 'settings-cat-run', '去设置定位到运行与执行分类');
+  await page.locator('#settings-dialog .icon-btn[data-close]').click();
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'));
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
   await page.waitForTimeout(200);
-  assert.equal(await page.locator('#planner-onboarding').count(), 0, '跳过后不再重复出现');
+  assert.equal(await page.locator('#planner-onboarding').count(), 0, '再想想后不再重复出现');
   await opened.browser.close();
 
   // 先用本机模型 + 设置里可见/可改
@@ -298,16 +329,19 @@ test('G3.2 首次引导（非模态）：跳过/本机模型/接入 API（测试
   if (!opened) return;
   page = opened.page;
   await page.waitForSelector('#planner-onboarding');
-  await page.click('#planner-onboarding .po-choice[data-choice="local"]');
-  await page.waitForSelector('#po-local-harness');
-  await page.selectOption('#po-local-harness', 'dsh');
-  await page.click('#po-local-save');
+  await page.click('#po-skip');
   await page.waitForFunction(() => !document.getElementById('planner-onboarding'), null, {
+    timeout: 8000,
+  });
+  await page.click('#planner-skip-go-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  await page.selectOption('#set-planner-harness', 'dsh');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'), null, {
     timeout: 8000,
   });
   assert.equal(localReady.core.config.settings.planner.llm.harnessId, 'dsh');
   assert.equal(localReady.core.config.settings.planner.llm.source, 'local');
-  assert.equal(localReady.core.config.settings.onboarding.plannerDone, true);
   // 设置里模型可见可改
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
@@ -359,8 +393,26 @@ test('G3.2 首次引导（非模态）：跳过/本机模型/接入 API（测试
   if (!opened) return;
   page = opened.page;
   await page.waitForSelector('#planner-onboarding');
-  await page.click('#planner-onboarding .po-choice[data-choice="deepseek"]');
+  await page.click('#po-connect');
   await page.waitForSelector('#po-api-key');
+  const formState = await page.evaluate(() => ({
+    providers: [...document.querySelectorAll('#planner-onboarding .po-provider')].map((b) => ({
+      key: b.dataset.provider,
+      active: b.classList.contains('is-active'),
+    })),
+    baseHidden: document.getElementById('po-api-base-field')?.hidden ?? null,
+    modelHidden: document.getElementById('po-api-model-field')?.hidden ?? null,
+    baseValue: document.getElementById('po-api-base')?.value || '',
+    modelValue: document.getElementById('po-api-model')?.value || '',
+    hint: document.getElementById('po-api-hint')?.textContent || '',
+  }));
+  assert.equal(formState.providers.find((item) => item.active)?.key, 'deepseek', '默认选中 DeepSeek');
+  assert.equal(formState.baseHidden, true, 'DeepSeek 预设默认收起 Base URL');
+  assert.equal(formState.modelHidden, true, 'DeepSeek 预设默认收起模型名');
+  assert.equal(formState.modelValue, 'deepseek-chat', '默认模型已自动填好');
+  assert.match(formState.hint, /DeepSeek 控制台/);
+  await page.click('#po-advanced-toggle');
+  assert.equal(await page.locator('#po-api-base-field').isVisible(), true, '可点高级展开');
   await page.fill('#po-api-base', mock.url);
   await page.fill('#po-api-model', 'mock-model');
   await page.fill('#po-api-key', 'sk-e2e-wrong-g3');

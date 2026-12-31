@@ -554,7 +554,7 @@ test('G4.5 首次引导卡无背景色带断层/API 两列表单/主次按钮，
       emptyBg: cs(empty).backgroundColor,
       cardBg: cs(card).backgroundColor,
       cardWidth: Math.round(card.getBoundingClientRect().width),
-      choices: [...card.querySelectorAll('.po-choice')].map((b) => b.textContent || ''),
+      choices: [...card.querySelectorAll('.po-actions .btn')].map((b) => (b.textContent || '').trim()),
     };
   });
   assert.match(
@@ -566,23 +566,21 @@ test('G4.5 首次引导卡无背景色带断层/API 两列表单/主次按钮，
     cardDefault.emptyBg === 'rgba(0, 0, 0, 0)' || cardDefault.emptyBg === cardDefault.mainBg,
     true,
   );
-  assert.ok(cardDefault.cardWidth >= 560, `引导卡宽度从容（${cardDefault.cardWidth}px）`);
-  assert.equal(cardDefault.choices.length, 5);
-  await page.click('#planner-onboarding .po-choice[data-choice="deepseek"]');
+  assert.ok(cardDefault.cardWidth >= 480, `引导卡宽度从容（${cardDefault.cardWidth}px）`);
+  assert.deepEqual(cardDefault.choices, ['接入', '再想想']);
+  await page.click('#po-connect');
   await page.waitForSelector('#po-api-key');
   const apiForm = await page.evaluate(() => {
-    const grid = document.querySelector('#po-form .po-grid');
     const base = document.getElementById('po-api-base');
     const model = document.getElementById('po-api-model');
     const key = document.getElementById('po-api-key');
-    const br = base.getBoundingClientRect();
-    const mr = model.getBoundingClientRect();
-    const kr = key.getBoundingClientRect();
+    const baseField = document.getElementById('po-api-base-field');
+    const modelField = document.getElementById('po-api-model-field');
     return {
-      cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
-      sameRow: Math.abs(br.top - mr.top) < 4,
-      keyBelow: kr.top >= Math.max(br.bottom, mr.bottom) - 2,
-      keyFullWidth: Math.round(kr.width) >= Math.round(br.width + mr.width - 8),
+      baseHidden: baseField.hidden,
+      modelHidden: modelField.hidden,
+      baseValue: base.value,
+      modelValue: model.value,
       keyPlaceholder: key.placeholder,
       text: document.getElementById('planner-onboarding').innerText || '',
       buttons: [...document.querySelectorAll('#planner-onboarding .po-actions button')].map((b) => ({
@@ -591,17 +589,22 @@ test('G4.5 首次引导卡无背景色带断层/API 两列表单/主次按钮，
       })),
     };
   });
-  assert.equal(apiForm.cols, 2, 'API 表单两列');
-  assert.equal(apiForm.sameRow, true, 'Base URL 与模型名同一行');
-  assert.equal(apiForm.keyBelow, true, 'API Key 独占整行');
-  assert.equal(apiForm.keyFullWidth, true);
+  assert.equal(apiForm.baseHidden, true, 'DeepSeek 预设默认收起 Base URL');
+  assert.equal(apiForm.modelHidden, true, 'DeepSeek 预设默认收起模型名');
+  assert.equal(apiForm.baseValue, 'https://api.deepseek.com/v1');
+  assert.equal(apiForm.modelValue, 'deepseek-chat');
   assert.equal(apiForm.keyPlaceholder, '输入 API Key（保存后不再显示）');
-  assert.match(apiForm.text, /在对应平台控制台创建 API Key 后粘贴到这里/);
+  assert.match(apiForm.text, /在 DeepSeek 控制台创建 API Key 后粘贴到这里/);
   assert.deepEqual(
     apiForm.buttons.map((b) => b.text),
     ['仅测试连接', '测试并保存'],
   );
   assert.equal(apiForm.buttons[1].primary, true);
+  await page.click('#po-advanced-toggle');
+  assert.equal(await page.locator('#po-api-base-field').isVisible(), true, '高级可展开');
+  await page.click('#planner-onboarding .po-provider[data-provider="custom"]');
+  assert.equal(await page.locator('#po-api-base-field').isVisible(), true, '自定义直接显示地址/模型');
+  assert.equal(await page.locator('#po-advanced-toggle').isVisible(), false);
   await opened.browser.close();
 
   // 计划卡：长描述不硬截断、默认 3 行 + 展开描述；390 长回退操作区可见

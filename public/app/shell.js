@@ -695,10 +695,8 @@ function createViewControllers() {
     warnUnsavedRightEdit: () => workbenchController?.warnUnsavedRightEdit?.(),
     shouldAdoptDraftEvents: () => workbenchController?.shouldAdoptDraftEvents?.() === true,
     openPlannerSettings: () => {
-      settingsController?.open?.();
-      window.setTimeout(() => {
-        document.getElementById('settings-planner-group')?.scrollIntoView?.({ block: 'center' });
-      }, 60);
+      if (settingsController?.openPlanner) settingsController.openPlanner();
+      else settingsController?.open?.();
     },
     onDraftReady: () => {
       composerController.refresh();
@@ -949,6 +947,7 @@ function createHarnessAndProjectControllers() {
     state,
     ui,
     refreshComposer: () => composerController?.refresh?.(),
+    openPlannerSettings: () => settingsController?.openPlanner?.(),
   });
   doctorController = createDoctorController({
     request: api,

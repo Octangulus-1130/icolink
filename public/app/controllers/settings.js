@@ -27,6 +27,7 @@ import {
   applySettingsFilter,
   bindSettingsNav,
   resetSettingsCategory,
+  setActiveSettingsCategory,
 } from '../settings-nav.js';
 
 export function createSettingsController(ctx) {
@@ -35,6 +36,7 @@ export function createSettingsController(ctx) {
   local.removeSavedWorkingDir = (root, button) => removeSavedWorkingDir(local, root, button);
   return {
     open: () => openSettings(local),
+    openPlanner: () => openPlannerSettings(local),
     openWorkspace: () => openWorkspaceDialog(local),
     closeWorkspace: () => closeWorkspaceDialog(local),
     saveWorkspace: () => saveWorkspace(local),
@@ -933,25 +935,44 @@ async function clearPlannerKey(ctx) {
   }
 }
 
+const PLANNER_API_PRESETS = {
+  deepseek: { basePlaceholder: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+  openai: { basePlaceholder: 'https://api.openai.com/v1', defaultModel: 'gpt-4o-mini' },
+  custom: { basePlaceholder: '例如 https://api.example.com/v1', defaultModel: '' },
+};
+
 function syncPlannerFields(ctx) {
   const { ui } = ctx;
   if (!ui.setPlannerSource) return;
   const source = ui.setPlannerSource.value === 'api' ? 'api' : 'local';
+  const provider = ['deepseek', 'openai', 'custom'].includes(ui.setPlannerApiProvider?.value)
+    ? ui.setPlannerApiProvider.value
+    : 'deepseek';
+  const preset = PLANNER_API_PRESETS[provider];
+  const advanced = ui.setPlannerAdvancedToggle?.getAttribute('aria-expanded') === 'true';
+  const showAdvanced = provider === 'custom' || advanced;
   if (ui.setPlannerHarnessField) ui.setPlannerHarnessField.hidden = source !== 'local';
   if (ui.setPlannerApiFields) ui.setPlannerApiFields.hidden = source !== 'api';
   if (ui.setPlannerApiActions) ui.setPlannerApiActions.hidden = source !== 'api';
+  if (ui.setPlannerApiModelField) ui.setPlannerApiModelField.hidden = !showAdvanced;
+  if (ui.setPlannerApiBaseField) ui.setPlannerApiBaseField.hidden = !showAdvanced;
+  if (ui.setPlannerAdvancedRow) ui.setPlannerAdvancedRow.hidden = provider === 'custom';
+  if (
+    source === 'api' &&
+    provider !== 'custom' &&
+    ui.setPlannerApiModel &&
+    !String(ui.setPlannerApiModel.value || '').trim()
+  ) {
+    ui.setPlannerApiModel.value = preset.defaultModel;
+  }
   if (ui.setPlannerApiBase) {
-    const provider = ui.setPlannerApiProvider?.value || 'deepseek';
     ui.setPlannerApiBase.placeholder =
-      provider === 'openai'
-        ? 'https://api.openai.com/v1'
-        : provider === 'custom'
-          ? t('例如 https://api.example.com/v1')
-          : 'https://api.deepseek.com/v1';
+      provider === 'custom' ? t(preset.basePlaceholder) : preset.basePlaceholder;
   }
   if (source === 'api') syncPlannerKeyUi(ctx);
 }
 
+// eslint-disable-next-line complexity -- 打开设置时按已保存配置回填预设/自定义并决定是否展开高级
 function fillPlannerSettings(ctx, settings, clampInt) {
   const { ui } = ctx;
   if (!ui.setPlannerSource) return;
@@ -973,6 +994,19 @@ function fillPlannerSettings(ctx, settings, clampInt) {
   if (ui.setPlannerApiBase) ui.setPlannerApiBase.value = api.baseUrl || '';
   if (ui.setPlannerApiModel) ui.setPlannerApiModel.value = api.model || '';
   if (ui.setPlannerApiKey) ui.setPlannerApiKey.value = '';
+  const savedProvider = ['deepseek', 'openai', 'custom'].includes(api.provider) ? api.provider : 'deepseek';
+  const presetDefault = (PLANNER_API_PRESETS[savedProvider]?.basePlaceholder || '').replace(/\/+$/, '');
+  const savedBase = String(api.baseUrl || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const savedModel = String(api.model || '').trim();
+  const customized =
+    savedProvider !== 'custom' &&
+    ((savedBase && savedBase !== presetDefault) ||
+      (savedModel && savedModel !== PLANNER_API_PRESETS[savedProvider].defaultModel));
+  if (ui.setPlannerAdvancedToggle) {
+    ui.setPlannerAdvancedToggle.setAttribute('aria-expanded', customized ? 'true' : 'false');
+  }
   syncPlannerKeyUi(ctx);
   resetPlannerClearArm(ctx);
   if (ui.setSimpleAutoRun) ui.setSimpleAutoRun.checked = settings.simpleAutoRun !== false;
@@ -1166,6 +1200,23 @@ function openSettings(ctx) {
   applySettingsFilter(ctx, '');
   resetSettingsCategory(ctx);
   ui.setLocale.focus();
+}
+
+function openPlannerSettings(ctx) {
+  openSettings(ctx);
+  setActiveSettingsCategory(ctx, 'settings-cat-run');
+  const group = document.getElementById('settings-planner-group');
+  if (!group) return;
+  window.requestAnimationFrame(() => {
+    const scrollBody = document.getElementById('settings-scroll');
+    const groupHeight = group.getBoundingClientRect().height;
+    const bodyHeight = scrollBody?.getBoundingClientRect().height || 0;
+    const tallerThanView = bodyHeight > 0 && groupHeight > bodyHeight - 16;
+    group.scrollIntoView?.({ block: tallerThanView ? 'start' : 'center' });
+    group.classList.add('is-highlight');
+    ctx.ui.setPlannerSource?.focus?.({ preventScroll: true });
+    window.setTimeout(() => group.classList.remove('is-highlight'), 1600);
+  });
 }
 
 /** 空输入 → null（这一项不限制）；有值 → 乘上单位换算并取整。 */
@@ -1490,13 +1541,21 @@ function bind(ctx) {
     syncPlannerFields(ctx);
   });
   ui.setPlannerApiProvider?.addEventListener('change', () => {
+    const provider = ui.setPlannerApiProvider.value;
     if (ui.setPlannerApiBase) {
-      const provider = ui.setPlannerApiProvider.value;
-      if (provider === 'deepseek') ui.setPlannerApiBase.value = '';
-      else if (provider === 'openai') ui.setPlannerApiBase.value = '';
+      if (provider === 'deepseek' || provider === 'openai') ui.setPlannerApiBase.value = '';
       else if (/api\.(?:deepseek|openai)\.com/i.test(ui.setPlannerApiBase.value))
         ui.setPlannerApiBase.value = '';
     }
+    if (ui.setPlannerApiModel && PLANNER_API_PRESETS[provider]?.defaultModel) {
+      ui.setPlannerApiModel.value = PLANNER_API_PRESETS[provider].defaultModel;
+    }
+    setPlannerNote(ctx, '');
+    syncPlannerFields(ctx);
+  });
+  ui.setPlannerAdvancedToggle?.addEventListener('click', () => {
+    const expanded = ui.setPlannerAdvancedToggle.getAttribute('aria-expanded') === 'true';
+    ui.setPlannerAdvancedToggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
     syncPlannerFields(ctx);
   });
   ui.plannerTestBtn?.addEventListener('click', () => {

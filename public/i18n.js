@@ -4445,6 +4445,19 @@ const EN = {
   '请填写 API Key。': 'Enter an API key.',
   '正在测试连接并保存…': 'Testing connection and saving…',
   '已接入 API 并保存': 'API connected and saved',
+  接入: 'Connect',
+  再想想: 'Not now',
+  高级: 'Advanced',
+  去设置: 'Open settings',
+  关闭提示: 'Dismiss tip',
+  已接入规划模型: 'Planning model connected',
+  '在 DeepSeek 控制台创建 API Key 后粘贴到这里。':
+    'Create an API key in the DeepSeek console and paste it here.',
+  '在 OpenAI 控制台创建 API Key 后粘贴到这里。': 'Create an API key in the OpenAI console and paste it here.',
+  '填写兼容 OpenAI 的服务地址和模型名；API Key 只写入本机。':
+    'Enter an OpenAI-compatible base URL and model name; the API key stays on this device.',
+  '已暂不接入 API，可在 设置 → 运行与执行 → 规划模型 中随时接入 API 或改用本机模型':
+    'API is not connected for now. You can connect an API or switch to a local model anytime in Settings → Run and execution → Planner model.',
   '例如 https://api.example.com/v1': 'e.g. https://api.example.com/v1',
   '自动选择（推荐）': 'Auto (recommended)',
   '已配置，留空不修改': 'Configured — leave blank to keep',

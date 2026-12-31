@@ -206,10 +206,10 @@ async function shoot(page, name, { allowSettingsDialog = false, ...checks } = {}
           ? {
               text: onboarding.innerText || '',
               centered: onBox.left >= -1 && onBox.right <= vw + 1,
-              skipClickable: opener(onboarding.querySelector('.po-choice[data-choice="skip"]')),
+              skipClickable: opener(document.getElementById('po-skip')),
               stageBg: getComputedStyle(stage).backgroundColor,
               mainBg: getComputedStyle(document.querySelector('.main')).backgroundColor,
-              apiCols: countCols(onboarding.querySelector('.po-grid')),
+              apiCols: 1,
               keyPlaceholder: document.getElementById('po-api-key')?.placeholder || '',
               buttons: [...document.querySelectorAll('#planner-onboarding .po-actions button')].map(
                 (b) => b.textContent || '',
@@ -316,13 +316,9 @@ async function shoot(page, name, { allowSettingsDialog = false, ...checks } = {}
     }
   }
   if (checks.onboardingApi) {
-    if (!audit.onboarding?.text.includes('Base URL')) push('引导 API 表单缺失');
+    if (!audit.onboarding?.text.includes('DeepSeek')) push('引导 API 表单缺失');
     else if (!audit.onboarding.keyPlaceholder.includes('保存后不再显示')) push('引导 Key 占位提示缺失');
     else {
-      const expectedCols = audit.vw <= 560 ? 1 : 2;
-      if (audit.onboarding.apiCols !== expectedCols) {
-        push(`引导 API 表单列数 ${audit.onboarding.apiCols}（期望 ${expectedCols}）`);
-      }
       const expectedBtns = ['仅测试连接', '测试并保存'];
       if (JSON.stringify(audit.onboarding.buttons) !== JSON.stringify(expectedBtns)) {
         push(`引导主次按钮不对：${JSON.stringify(audit.onboarding.buttons)}`);
@@ -494,12 +490,13 @@ async function onboardingShots(browser, rootDir, scheme, width, mockUrl) {
   try {
     await page.waitForSelector('#planner-onboarding', { timeout: 10_000 });
     await shoot(page, `${prefix}-onboarding-${width}`, { onboarding: true });
-    await page.click('#planner-onboarding .po-choice[data-choice="deepseek"]');
+    await page.click('#po-connect');
     await page.waitForSelector('#po-api-key');
     await shoot(page, `${prefix}-onboarding-api-${width}`, {
       onboarding: true,
       onboardingApi: true,
     });
+    await page.click('#po-advanced-toggle');
     await page.fill('#po-api-base', mockUrl);
     await page.fill('#po-api-model', 'mock-model');
     await page.fill('#po-api-key', SECRET);
@@ -514,13 +511,9 @@ async function onboardingShots(browser, rootDir, scheme, width, mockUrl) {
       onboardingApi: true,
       onboardingError: true,
     });
-    await page.click('#planner-onboarding .po-choice[data-choice="local"]');
-    await page.waitForSelector('#po-local-harness');
-    await shoot(page, `${prefix}-onboarding-local-${width}`, {
-      onboarding: true,
-      onboardingLocal: true,
-    });
-    await page.click('#planner-onboarding .po-choice[data-choice="skip"]');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#planner-onboarding', { timeout: 10_000 });
+    await page.click('#po-skip');
     await page.waitForFunction(() => !document.getElementById('planner-onboarding'), null, {
       timeout: 8000,
     });

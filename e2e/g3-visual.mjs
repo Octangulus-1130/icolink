@@ -94,7 +94,7 @@ async function shoot(page, name, { allowSettingsDialog = false, ...checks } = {}
       const wsBox = rectOf(wsPop);
       const pill = document.getElementById('cwd-label');
       const pillBox = rectOf(pill);
-      const skipBtn = onboarding?.querySelector('.po-choice[data-choice="skip"]');
+      const skipBtn = document.getElementById('po-skip');
       return {
         overflow: document.documentElement.scrollWidth - vw,
         dialogs: dialogs.map((d) => d.id),
@@ -168,10 +168,7 @@ async function shoot(page, name, { allowSettingsDialog = false, ...checks } = {}
     else if (!audit.onboarding.clickable) problems.push(`${name}: 引导卡按钮被遮挡`);
   }
   if (checks.requireOnboardingApi) {
-    if (!audit.onboarding?.text.includes('Base URL')) problems.push(`${name}: 引导 API 表单缺失`);
-  }
-  if (checks.requireOnboardingLocal) {
-    if (!audit.onboarding?.text.includes('本机')) problems.push(`${name}: 引导本机模型表单缺失`);
+    if (!audit.onboarding?.text.includes('DeepSeek')) problems.push(`${name}: 引导 API 表单缺失`);
   }
   if (checks.requirePlan) {
     if (!audit.plan) problems.push(`${name}: 没有可见计划卡`);
@@ -297,13 +294,14 @@ async function onboardingShots(browser, rootDir, scheme, width, mockUrl) {
   try {
     await page.waitForSelector('#planner-onboarding', { timeout: 10_000 });
     await shoot(page, `${prefix}-onboarding-${width}`, { requireOnboarding: true });
-    await page.click('#planner-onboarding .po-choice[data-choice="deepseek"]');
+    await page.click('#po-connect');
     await page.waitForSelector('#po-api-key');
     await shoot(page, `${prefix}-onboarding-api-${width}`, {
       requireOnboarding: true,
       requireOnboardingApi: true,
     });
     // 错误 key 内联（mock 401）
+    await page.click('#po-advanced-toggle');
     await page.fill('#po-api-base', mockUrl);
     await page.fill('#po-api-model', 'mock-model');
     await page.fill('#po-api-key', SECRET);
@@ -316,12 +314,6 @@ async function onboardingShots(browser, rootDir, scheme, width, mockUrl) {
     await shoot(page, `${prefix}-onboarding-api-error-${width}`, {
       requireOnboarding: true,
       apiError: true,
-    });
-    await page.click('#planner-onboarding .po-choice[data-choice="local"]');
-    await page.waitForSelector('#po-local-harness');
-    await shoot(page, `${prefix}-onboarding-local-${width}`, {
-      requireOnboarding: true,
-      requireOnboardingLocal: true,
     });
   } catch (error) {
     console.error('G3_VISUAL_ERROR onboarding', scheme, width, String(error?.stack || error));

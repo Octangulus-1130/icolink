@@ -195,6 +195,7 @@ export const STATIC_FILES = new Map([
   ['/styles/f3.css', ['styles/f3.css', 'text/css; charset=utf-8']],
   ['/styles/g1.css', ['styles/g1.css', 'text/css; charset=utf-8']],
   ['/styles/g4.css', ['styles/g4.css', 'text/css; charset=utf-8']],
+  ['/styles/g5.css', ['styles/g5.css', 'text/css; charset=utf-8']],
   ['/app/approval-model.js', ['app/approval-model.js', 'text/javascript; charset=utf-8']],
   ['/app/ask-user-model.js', ['app/ask-user-model.js', 'text/javascript; charset=utf-8']],
   ['/app/activity-model.js', ['app/activity-model.js', 'text/javascript; charset=utf-8']],
