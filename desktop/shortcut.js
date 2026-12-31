@@ -19,12 +19,12 @@
  * 这个文件不 import electron，只接一个注入的 shell，所以可以直接被 node --test
  * 加载——几处「失败必须当失败」的判断都在这里测。
  */
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 export const SHORTCUT_FLAG = '--write-shortcut';
-export const DEFAULT_NAME = 'icolink';
-export const DESCRIPTION = '多 Harness 协作台';
+export const DEFAULT_NAME = 'iColink';
+export const DESCRIPTION = 'iColink · 多 AI 协作工作台';
 
 /* 合规的快捷方式带 IDList，正常 700 字节以上。旧版本只写 LinkInfo 的精简版
    大约 300 字节——字节合法但 Shell 不认，所以拿体积当一道粗筛。阈值只在这里
@@ -101,6 +101,19 @@ export function writeShortcut({ shell, lnkPath, exePath, appRoot }) {
   const options = shortcutOptions({ exePath, appRoot });
 
   // 'create' 会覆盖同名文件，避免旧版本残留成一个指错地方的快捷方式。
+  // Windows 文件系统大小写不敏感：旧的 icolink.lnk 与新 iColink.lnk 是同一个文件，
+  // 直接覆盖不会更新显示大小写；先按目录项精确匹配删掉仅大小写不同的旧名再写。
+  try {
+    const dir = path.dirname(lnkPath);
+    const wanted = path.basename(lnkPath);
+    for (const entry of readdirSync(dir)) {
+      if (entry !== wanted && entry.toLowerCase() === wanted.toLowerCase()) {
+        unlinkSync(path.join(dir, entry));
+      }
+    }
+  } catch {
+    /* 目录不可读时交给下面的系统写入报错 */
+  }
   let ok = false;
   try {
     ok = shell.writeShortcutLink(lnkPath, 'create', options);
