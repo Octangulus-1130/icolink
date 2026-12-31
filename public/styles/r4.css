@@ -49,11 +49,10 @@
   color: var(--content-2);
 }
 .rail-brand-mark {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  stroke: none;
   stroke-linecap: round;
 }
 .rail-group {

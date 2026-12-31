@@ -74,6 +74,8 @@ export function createPlannerOnboardingController(ctx) {
   function syncHint() {
     const el = document.getElementById('planner-skip-hint');
     if (!el) return;
+    // 已通过设置/引导配置好规划模型后，不再保留「暂未接入」提示标记
+    if (plannerConfigured(state) && readSkipFlag()) writeSkipFlag(false);
     const empty = ui.window
       ? ui.window.classList.contains('is-empty-session')
       : !state.run && !state.draftPlan;
@@ -214,6 +216,9 @@ export function createPlannerOnboardingController(ctx) {
           forms[provider].base = String(baseInput.value || '').trim();
           forms[provider].model = String(modelInput.value || '').trim();
           provider = key;
+          // 切换服务商（可能换 host）时不沿用刚输入到旧字段的 Key，避免把旧 Key 带到新服务商
+          keyValue = '';
+          keyInput.value = '';
           baseInput.value = forms[provider].base;
           modelInput.value = forms[provider].model;
           baseInput.placeholder = API_PRESETS[provider].baseUrl || t('例如 https://api.example.com/v1');
