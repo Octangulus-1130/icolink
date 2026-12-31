@@ -35,6 +35,7 @@ export const NETWORK_TRIGGERS = [
   'model-picker', // 打开模型选择器
   'check-update-button', // 点「检查更新」
   'apply-update-button', // 点「更新到 x.y.z」
+  'planner-call', // 规划/测试自有 OpenAI 兼容规划接口
   'any-task', // 跑任意任务时（由 CLI 发出）
 ];
 
@@ -90,6 +91,17 @@ export const NETWORK_BEHAVIOR = [
     note: {
       zh: '打开 Harness 的模型列表（或点「重新读取」）时：只有用 HTTP 网关列模型的 Harness 会向网关发一次 GET，带上它的密钥；靠 help/list 子命令列模型的 Harness 只在本机跑一次命令，不发网络请求。结果缓存 10 分钟。',
       en: 'When you open a harness’s model list (or press “Reload”): only harnesses that list models over an HTTP gateway send a GET with that harness’s key; harnesses that read models from a local help/list command run that command instead and make no network request. Results are cached for 10 minutes.',
+    },
+  },
+  {
+    id: 'planner-api',
+    kind: 'remote',
+    module: 'planner/api.js',
+    target: '你配置的 OpenAI 兼容规划接口',
+    trigger: 'planner-call',
+    note: {
+      zh: '使用自有 API 作为规划模型时：只在拆解复杂任务、分类复杂度或点「测试连接」时，向你在设置里填写的接口地址发一次 POST；API Key 只放在请求头里发给该地址，拒绝任何重定向，响应有大小上限与超时。不填 API 就不发。',
+      en: 'When you use your own API as the planning model: a single POST to the endpoint you configured in Settings, only for planning a complex task, classifying complexity, or pressing “Test connection”. The API key is sent only in the request header to that address; redirects are refused, with response-size and timeout limits. No API configured, no request.',
     },
   },
   {

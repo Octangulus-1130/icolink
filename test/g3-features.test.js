@@ -767,15 +767,16 @@ test('G3.3 简单任务自动运行：经分类+设置+安全门只创建 1 个 
   assert.ok(complex.body.draft.graph.tasks.length >= 3, '复杂任务出多步计划');
   assert.equal(complex.body.draft.graph.tasks.length <= 7, true);
 
-  // 同话题下一轮简单任务也自动运行（只增加 1 个 run）
+  // G4.2：同话题下一轮（带上下文的多轮）保守按复杂处理，不再自动直跑
   const next = await req('POST', `/api/threads/${complex.body.thread.id}/turns`, {
     prompt: '今天天气怎么样',
     harnessIds: ['alpha'],
     autoSimple: true,
   });
   assert.equal(next.status, 201, next.text);
-  assert.equal(next.body.autoRun?.started, true);
-  assert.equal(starts.length, 2);
+  assert.equal(next.body.autoRun, undefined);
+  assert.equal(next.body.plan.classifier?.code, 'multi_turn');
+  assert.equal(starts.length, 1, '多轮上下文不自动启动');
 });
 
 test('G3.3 自动运行边界：关闭设置/未带偏好/fullAccess/材料/LLM坏输出都不自动运行，旧 API 确认门不变', async (t) => {

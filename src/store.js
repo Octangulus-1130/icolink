@@ -565,6 +565,7 @@ export class Store {
       forkedFrom: sanitizeForkMeta(run.forkedFrom),
       prompt: redactBoundedText(String(run.prompt || ''), 4000),
       mode: text(run.mode, 20),
+      simpleRun: run.simpleRun === true,
       projectId: text(run.projectId, 40),
       cwd: text(run.cwd, 400),
       workspace: text(typeof run.workspace === 'string' ? run.workspace : run.cwd || '', 400),
@@ -749,6 +750,8 @@ export class Store {
       forkedFrom: sanitizeForkMeta(input.forkedFrom),
       prompt: redactBoundedText(String(input.prompt || ''), 20000),
       mode: input.mode,
+      // G4.2：简单任务只读直跑标记（隔离临时 cwd、无用户材料、受限提示词）。
+      simpleRun: input.simpleReadonly === true,
       // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
       // 不是「默认项目」——两者在筛选时要分开，否则旧记录会被算进某个项目。
       projectId:
@@ -1539,6 +1542,7 @@ export class Store {
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
+    if (patch.simpleRun !== undefined) run.simpleRun = patch.simpleRun === true;
     if (patch.persistEvents !== undefined) {
       run.persistEvents = typeof patch.persistEvents === 'boolean' ? patch.persistEvents : null;
     }

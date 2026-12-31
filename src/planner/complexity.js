@@ -17,8 +17,21 @@ export function cnToInt(text) {
   return CN_NUM[raw] ?? NaN;
 }
 
+// G4.2：看似短、实则可能产生副作用的动作/工具执行/文件/桌面/消息/命令等一律按复杂处理。
+export const ACTION_SIDE_EFFECT_RE =
+  /整理|清理|运行|执行|操作|搞定|处理(?:一下|下)?|发送|发布|提交|推送|发消息|发信息|发邮件|发(?:给|到|我|群|张|条|个|朋友圈|微博)|留言|邮箱|群聊|群里|建(?:个|一个)?群|剪贴板|剪切|保存|创建|修改|改一下|帮我改|帮我(?:做|弄|搞|完成|安排|看看|查|找|买|订|预约|发|打|清理|整理|创建|保存|下载|上传|删|存|移|去|清|关|开|读|改)|打电话|打微信|打视频|电话|微信|短信|浏览器|网页|上网|搜索|搜一下|查询|查一下|截(?:个|一下|张)?图|截图|粘贴|移动|复制|重命名|解压|压缩|格式化|关机|重启|删(?:除|掉|了|一下)?|移除|去掉|清空|关掉|存(?:一下|下|着|起来|盘)|读取|读出|读一下|打印|安装|卸载|下载|上传|打开|关闭|查看|看看|列出(?:文件|目录)|列出|桌面|文件夹|目录|消息|邮件|命令|终端|工具调用|帮我操作|帮我处理|联系|通知|告诉|分享|(?<!只|请)回复|播放|暂停|转账|支付|付款|退款|下单|购买|订购|预订|挂号|预约|改签|退订|买|订|写进|写入|写下|写成|记(?:一下|下来|录)|转成|转换成|转换|爬虫|插件|编程|画(?:个|一张|幅)?图|绘图|作图|制图|生成图片|发送给|付(?:一下|款|钱|费|账)|交(?:一下|个)?(?:电费|水费|话费|燃气费|学费|房租|费)|缴费|充(?:值|个?(?:电费|话费|值)|会员|钱|电)|寄(?:快递|信|东西)|快递|外卖|退(?:个|张|一张|一下)?票|设(?:个|一个)?(?:提醒|闹钟)|定(?:个|一个)?闹钟|提醒|转给|转\s*\d+|汇款|提现|还钱|还(?:一下)?(?:款|钱)|转(?:一|个|下)?(?:块|元|钱)|叫(?:个|一个)?(?:外卖|车|醒)|打车|叫车|(?:连|连接|断开|关掉|打开)(?:一下)?\s*(?:蓝牙|wi-fi|wifi|网络|热点)|蓝牙|wifi|wi-fi|热点|\b(?:send|email|message|desktop|clean(?:up)?|tidy|organi[sz]e|run|execute|download|upload|uninstall|open|close|move|copy|save|store|edit|update|operate|handle|launch|start|stop|restart|click|type|browse|files?|folders?|director(?:y|ies)|commands?|terminal|shell|scripts?|tools?|phone|call|browser|screenshot|paste|extract|compress|format|shutdown|reboot|read|show|list|view|print|cat|head|tail|less|more|delete|remove|clear|erase|wipe|snapshot|capture|mail|display|fetch|inspect|transfer|pay|buy|purchase|order|book|share|post|notify|tell|reply|play|pause|resume|contact|search|query|write|draw|create|make|build|cut|attach|forward|schedule|cancel|alarm|remind|top\s*up|deliver)\b/i;
+
+// G4.2：路径、URL、代码块、内联代码与常见 shell 片段不让简单直跑接触；含 POSIX 绝对路径。
+export const PATH_URL_CODE_RE =
+  /[A-Za-z]:[\\/]|\\\\[^\\\s]+|\b(?:https?|ftp):\/\/|\bwww\.|(?:^|[\s"'(]|\[)\/(?:[\w.@-]+\/)*[\w.@-]+|(?:^|\s)(?:~|\.{1,2})[\\/]|```|`[^`\n]+`|\b(?:rm|del|dir|ls|cd|git|npm|npx|node|python|powershell|cmd|bash|sh|curl|wget|ssh|scp|mv|cp|chmod|taskkill|start)\s+(?:-[A-Za-z]|\/|[A-Za-z0-9_.~])|(?:^|[\s"'(])(?:[\w.-]+[\\/]){1,3}[\w.-]+\.(?:js|mjs|cjs|ts|tsx|json|md|txt|py|exe|sh|bat|ps1|csv|pdf|docx|xlsx)(?=$|[\s"')])|[;&|<>]{2}/i;
+
 export const HIGH_IMPACT_RE =
   /software|codebase|\bcode\b|refactor|optimi[sz]e|improve|design|\bplan\b|research|\bfix\b|repair|install|delete|remove|deploy|\bconfig\b|rename|create|implement|upgrade|modify|软件|代码|文件|系统|优化|改进|设计|计划|规划|策划|调研|研究|分析|评估|重构|修复|安装|删除|写入|修改|新建|创建|重命名|保存|编辑|生成|部署|开发|程序|脚本|应用|网站|架构|测试|排查|调试|故障|缺陷|版本|功能|需求|编写|撰写|起草|搭建|迁移|整理|文档|报告|论文|文章|演讲稿|长文|项目|自动化|工作流|配置|设置|权限|性能|界面|更新|升级|发布|接口|数据库|服务|模块|组件|框架|算法|数据|监控|备份|完善|增强|扩展|接入|集成|验收/i;
+
+export function hasStrictComplexGuard(text) {
+  const value = String(text ?? '');
+  return HIGH_IMPACT_RE.test(value) || ACTION_SIDE_EFFECT_RE.test(value) || PATH_URL_CODE_RE.test(value);
+}
 
 export const SIGNALS = [
   {
@@ -73,6 +86,11 @@ export function scoreComplexity(prompt, options = {}) {
       score += signal.score;
       signals.push(signal.name);
     }
+  }
+  // 动作/文件/路径/URL/代码片段护栏与高影响词同权：命中即按复杂任务处理。
+  if (!signals.includes('high_impact') && hasStrictComplexGuard(text)) {
+    score += 4;
+    signals.push('high_impact');
   }
   const roster = Array.isArray(options.roster) ? options.roster : [];
   const named = new Set();

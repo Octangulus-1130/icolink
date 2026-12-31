@@ -52,8 +52,15 @@ export function openWorkspaceDialog(ctx) {
   }
   setWorkspacePop(ctx, true);
   workspaceOpenedAt = Date.now();
-  ui.wsCwd.focus();
-  ui.wsCwd.select();
+  // 始终从头显示路径：聚焦后把选区放到开头，避免 caret 滚到末尾只剩后半段；完整路径同时放在 title。
+  ui.wsCwd.title = ui.wsCwd.value;
+  ui.wsCwd.focus({ preventScroll: true });
+  try {
+    ui.wsCwd.setSelectionRange(0, 0);
+  } catch {
+    /* ignore */
+  }
+  ui.wsCwd.scrollLeft = 0;
 }
 
 export function closeWorkspaceDialog(ctx, { restoreFocus = true } = {}) {
@@ -79,14 +86,17 @@ export async function saveWorkspace(ctx) {
   const previousCwd = state.cwd;
   const current = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
   const target = wanted || state.cwd || current[0] || '';
-  const isNew = Boolean(target && !current.some((root) => insidePath(target, root)));
+  // G4.4：已保存根的子目录也作为独立项加入已保存清单（精确匹配才算同项），
+  // 这样保存 test1 后清单里能立刻看到并切换；上限仍为 8 个根。
+  const isNew = Boolean(target && !current.some((root) => normPath(root) === normPath(target)));
+  const insideExisting = Boolean(target && current.some((root) => insidePath(target, root)));
   const roots = [...current];
   if (isNew) {
-    if (roots.length >= 8) {
+    if (roots.length >= 8 && !insideExisting) {
       setError(ctx, 'wsCwdNote', t('最多保存 8 个工作目录，先在下方移除一个。'));
       return;
     }
-    roots.push(target);
+    if (roots.length < 8) roots.push(target);
   }
   ui.wsSave.disabled = true;
   ui.wsNote.textContent = '';
@@ -143,7 +153,13 @@ export async function saveWorkspace(ctx) {
 
     const dropped = current.length - keptCurrent;
     if (dropped > 0) notify(t('{n} 个目录不存在，已忽略。', { n: dropped }), 'error');
-    else notify(t('已切换工作目录：{name}', { name: state.cwd }));
+    else {
+      const shortName = String(state.cwd || '')
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop();
+      notify(t('已切换工作目录：{name}', { name: shortName || state.cwd }));
+    }
   } catch (error) {
     if (error.code !== 'unauthorized') {
       const friendly = new Set([

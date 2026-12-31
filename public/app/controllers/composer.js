@@ -431,6 +431,7 @@ function renderComposerChrome(ctx, count, allowedCount) {
   ui.window?.classList.toggle('is-empty-session', empty);
 }
 
+// eslint-disable-next-line complexity -- 输入区状态包含附件、完全访问、规划取消与运行控制，集中同步避免多处漂移。
 function refreshComposer(ctx) {
   const { state, ui, selectedHarnesses, canSend, renderEmpty, syncRunControls } = ctx;
   const count = selectedHarnesses().length;
@@ -472,17 +473,23 @@ function refreshComposer(ctx) {
     ui.fullAccessNote.hidden = !on;
     ui.fullAccessNote.textContent = on ? t('本次任务可绕过工作目录范围与沙箱，仅本次有效。') : '';
   }
+  const planning = state.draftPlan?.phase === 'submitting';
   if (ui.sendBtn) {
     ui.sendBtn.classList.toggle('is-full-access', showFullAccess && state.fullAccess === true);
+    ui.sendBtn.classList.toggle('is-cancel', planning);
   }
-  ui.sendBtn.disabled = !canSend();
-  ui.sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
-  // 空闲显示「发送」；勾选完全访问后按钮改为明确的确认文案；运行中由 syncRunControls 控制主按钮「停止」。
-  ui.sendLabel.textContent = state.busy
-    ? t('发送中…')
-    : showFullAccess && state.fullAccess === true
-      ? t('确认以完全访问发送')
-      : t('发送');
+  // G4.1：规划中发送位切换为「取消规划」；点击由 run-stream 路由到 planCard.cancelPlanning。
+  ui.sendBtn.disabled = planning ? false : !canSend();
+  ui.sendBtn.setAttribute('aria-busy', planning ? 'false' : state.busy ? 'true' : 'false');
+  ui.sendBtn.title = planning ? t('取消正在进行的规划') : '';
+  // 空闲显示「发送」；规划中切换为取消；勾选完全访问后按钮改为明确的确认文案；运行中由 syncRunControls 控制主按钮「停止」。
+  ui.sendLabel.textContent = planning
+    ? t('取消规划')
+    : state.busy
+      ? t('发送中…')
+      : showFullAccess && state.fullAccess === true
+        ? t('确认以完全访问发送')
+        : t('发送');
   renderContinueNote(ctx);
   ctx.refreshPreflight?.();
 

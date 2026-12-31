@@ -40,6 +40,23 @@ const DRAFTS_PATH = /^\/api\/drafts$/;
 
 const WINDOW_MS = 60_000;
 
+function attachRequestAbort(req, res) {
+  const controller = new AbortController();
+  const onAborted = () => controller.abort();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  req.once('aborted', onAborted);
+  res.once('close', onClose);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      req.off('aborted', onAborted);
+      res.off('close', onClose);
+    },
+  };
+}
+
 function createRateLimiter() {
   const buckets = new Map();
   return function check(req, kind) {
@@ -232,8 +249,13 @@ export function createDraftRoutes({ core }) {
       if ((action === '/replan' || action === '/revise') && method === 'POST') {
         checkRate(req, 'modify');
         const body = await readJsonBody(req);
-        const result = await replanDraft(core, id, body);
-        sendJson(res, result.created ? 201 : 200, result);
+        const abort = attachRequestAbort(req, res);
+        try {
+          const result = await replanDraft(core, id, body, { signal: abort.signal });
+          sendJson(res, result.created ? 201 : 200, result);
+        } finally {
+          abort.cleanup();
+        }
         return true;
       }
       if (action === '/apply-patch' && method === 'POST') {
@@ -312,8 +334,13 @@ export function createDraftRoutes({ core }) {
             /* ignore */
           }
         }
-        const result = await createThreadWithPlan(core, body);
-        sendJson(res, 201, result);
+        const abort = attachRequestAbort(req, res);
+        try {
+          const result = await createThreadWithPlan(core, body, { signal: abort.signal });
+          sendJson(res, 201, result);
+        } finally {
+          abort.cleanup();
+        }
         return true;
       }
       if (method === 'GET') {
@@ -387,8 +414,13 @@ export function createDraftRoutes({ core }) {
           });
         }
       }
-      const result = await createTurnWithPlan(core, threadId, body);
-      sendJson(res, 201, result);
+      const abort = attachRequestAbort(req, res);
+      try {
+        const result = await createTurnWithPlan(core, threadId, body, { signal: abort.signal });
+        sendJson(res, 201, result);
+      } finally {
+        abort.cleanup();
+      }
       return true;
     }
     return false;

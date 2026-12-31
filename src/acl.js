@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import path from 'node:path';
 
 /**
  * Windows 上的目录权限收紧。
@@ -40,6 +41,31 @@ const BROAD_PRINCIPALS = new Map([
 const BROAD_SIDS = ['*S-1-1-0', '*S-1-5-11', '*S-1-5-32-545'];
 
 const pinned = new Set();
+/** G4.3：记录最近一次目录权限收紧的结果（成功/失败原因），便于诊断与如实说明降级，不阻断写入。 */
+const pinResults = new Map();
+let lastFailure = '';
+
+function rememberPin(key, result) {
+  if (!key) return result;
+  pinResults.set(key, { ...result, at: new Date().toISOString() });
+  if (result?.ok === false) lastFailure = `${key}: ${result.reason || '未知原因'}`;
+  return result;
+}
+
+export function aclPinStatus(dir) {
+  if (typeof dir !== 'string' || !dir) return { ok: null, reason: '' };
+  const key = path.resolve(dir).toLowerCase();
+  const hit = pinResults.get(key);
+  if (hit) return hit;
+  for (const [stored, value] of pinResults) {
+    if (stored.endsWith(`\\${key}`) || stored.endsWith(`/${key}`)) return value;
+  }
+  return { ok: null, reason: '' };
+}
+
+export function lastAclPinFailure() {
+  return lastFailure;
+}
 
 /**
  * 读 ACL 的超时。
@@ -195,15 +221,20 @@ export function pinWindowsAcl(dir, { force = false } = {}) {
     // 宽主体不存在时 icacls 也算成功；真出错（路径没了、权限不够）会抛。
     run('icacls', [real, '/remove:g', ...BROAD_SIDS, '/Q']);
   } catch (error) {
-    return { ok: false, reason: firstLine(error?.stderr || error?.message) };
+    return rememberPin(real.toLowerCase(), {
+      ok: false,
+      reason: firstLine(error?.stderr || error?.message),
+    });
   }
   pinned.add(key);
-  return { ok: true, reason: 'pinned' };
+  return rememberPin(real.toLowerCase(), { ok: true, reason: 'pinned' });
 }
 
 /** 测试之间清掉缓存，避免「同路径第二次调用直接 cached」掩盖真实行为。 */
 export function resetAclCacheForTest() {
   pinned.clear();
+  pinResults.clear();
+  lastFailure = '';
 }
 
 /* ── 异步收紧（写入热路径用这一个） ───────────────────────────────
@@ -236,14 +267,20 @@ function execAcl(command, args) {
 async function pinRealDir(real) {
   const inheritance = await execAcl('icacls', [real, '/inheritance:d']);
   if (inheritance.error) {
-    return { ok: false, reason: firstLine(inheritance.error.stderr || inheritance.error.message) };
+    return rememberPin(real.toLowerCase(), {
+      ok: false,
+      reason: firstLine(inheritance.error.stderr || inheritance.error.message),
+    });
   }
   const removal = await execAcl('icacls', [real, '/remove:g', ...BROAD_SIDS, '/Q']);
   if (removal.error) {
-    return { ok: false, reason: firstLine(removal.error.stderr || removal.error.message) };
+    return rememberPin(real.toLowerCase(), {
+      ok: false,
+      reason: firstLine(removal.error.stderr || removal.error.message),
+    });
   }
   pinned.add(real.toLowerCase());
-  return { ok: true, reason: 'pinned' };
+  return rememberPin(real.toLowerCase(), { ok: true, reason: 'pinned' });
 }
 
 /**

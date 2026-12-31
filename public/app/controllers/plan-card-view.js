@@ -56,8 +56,9 @@ function taskById(draft, id) {
 }
 
 function statusText(p) {
-  if (p.phase === 'submitting') return t('正在生成计划…');
+  if (p.phase === 'submitting') return t(p.stage === 'planning' ? '正在规划步骤…' : '正在理解你的需求…');
   if (p.phase === 'closing') return t('正在收尾当前步骤…');
+  if (p.phase === 'cancelled') return t('已取消规划');
   if (p.phase === 'error') return t('未生成');
   if (p.phase === 'confirming') return t('正在启动…');
   if (p.phase === 'abandoned') return t('已放弃');
@@ -327,6 +328,7 @@ function renderNodeRow(node, draft, models, opts) {
     inlineWarn,
     inlineDiscardArmed,
     harnessNames = {},
+    expandedDesc = new Set(),
   } = opts;
   const row = el('li', 'plan-node');
   row.dataset.nodeId = node.id || '';
@@ -367,9 +369,27 @@ function renderNodeRow(node, draft, models, opts) {
   main.append(titleBtn);
   if (node.kind !== 'ask_user' && String(node.description || '').trim()) {
     const desc = String(node.description).replace(/\s+/g, ' ').trim();
-    const descEl = el('span', 'plan-node-desc', desc.length > 160 ? `${desc.slice(0, 158)}…` : desc);
+    const isLong = desc.length > 100;
+    const expanded = Boolean(isLong && expandedDesc?.has?.(node.id));
+    const descWrap = el('span', 'plan-node-desc-wrap');
+    const descEl = el(
+      'span',
+      `plan-node-desc${isLong ? ' is-clamped' : ''}${expanded ? ' is-expanded' : ''}`,
+      desc,
+    );
     descEl.title = desc;
-    main.append(descEl);
+    descWrap.append(descEl);
+    if (isLong) {
+      const toggle = el('button', 'plan-node-desc-toggle', expanded ? t('收起描述') : t('展开描述'));
+      toggle.type = 'button';
+      toggle.dataset.action = 'toggle-node-desc';
+      toggle.dataset.nodeId = node.id || '';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.setAttribute('aria-label', t(expanded ? '收起描述' : '展开描述'));
+      toggle.disabled = busy;
+      descWrap.append(toggle);
+    }
+    main.append(descWrap);
   }
 
   const targets = executorTargets(node);
@@ -645,6 +665,7 @@ export function renderPlanCard({
   hideUndo = false,
   models,
   harnessNames = {},
+  expandedDesc = new Set(),
 }) {
   if (!box) return;
   if (!p) {
@@ -674,7 +695,7 @@ export function renderPlanCard({
   const single = tasks.length === 1;
   box.classList.toggle('is-single-plan', single);
   // H2 自审：收尾中/生成中只保留一条清晰标题 + 一句说明，不再同时显示重复的小 pill（plan-badge）与说明行。
-  const transientPhase = p.phase === 'submitting' || p.phase === 'closing';
+  const transientPhase = p.phase === 'submitting' || p.phase === 'closing' || p.phase === 'cancelled';
   if (!transientPhase) {
     const head = el('div', 'plan-card-head');
     const badge = el('span', 'plan-badge', statusText(p));
@@ -688,7 +709,26 @@ export function renderPlanCard({
   }
 
   if (p.phase === 'submitting') {
-    frag.append(el('strong', 'plan-title', t('正在生成计划…')));
+    const stageTitle = el(
+      'strong',
+      'plan-title plan-stage-title',
+      t(p.stage === 'planning' ? '正在规划步骤…' : '正在理解你的需求…'),
+    );
+    stageTitle.setAttribute('role', 'status');
+    frag.append(stageTitle);
+    frag.append(el('p', 'plan-note', t('正在把需求整理成可确认的计划，可随时取消。')));
+    const cancelBtn = el('button', 'btn btn-quiet btn-sm plan-cancel-btn', t('取消规划'));
+    cancelBtn.type = 'button';
+    cancelBtn.dataset.action = 'cancel-planning';
+    cancelBtn.setAttribute('aria-label', t('取消规划'));
+    frag.append(cancelBtn);
+    box.replaceChildren(frag);
+    return;
+  }
+  if (p.phase === 'cancelled') {
+    const note = el('p', 'plan-note plan-cancelled-note', t('已取消规划，可直接重新发送。'));
+    note.setAttribute('role', 'status');
+    frag.append(note);
     box.replaceChildren(frag);
     return;
   }
@@ -814,6 +854,7 @@ export function renderPlanCard({
             inlineDiscardArmed,
             deleteArmed,
             harnessNames,
+            expandedDesc,
           }),
         );
       }

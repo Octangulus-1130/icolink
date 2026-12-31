@@ -496,6 +496,12 @@ function timeoutError() {
   return error;
 }
 
+function abortError() {
+  const error = new Error(t('已取消规划'));
+  error.code = 'aborted';
+  return error;
+}
+
 function offlineError() {
   setConn(false);
   const error = new Error(t('连不上本地服务，进程可能已经退出了'));
@@ -534,26 +540,44 @@ function requestInit(options, controller) {
 async function api(path, options = {}, attempt = 0) {
   const method = options.method || 'GET';
   const timeoutMs = requestTimeoutMs(options);
-  const controller = timeoutMs > 0 ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : 0;
+  const external = options.signal || null;
+  if (external?.aborted) throw abortError();
+  const controller = new AbortController();
+  let timedOut = false;
+  let abortedByCaller = false;
+  const onExternalAbort = () => {
+    abortedByCaller = true;
+    controller.abort();
+  };
+  if (external) external.addEventListener('abort', onExternalAbort, { once: true });
+  const timer =
+    timeoutMs > 0
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : 0;
   try {
     let response;
     try {
       response = await fetch(path, requestInit(options, controller));
     } catch {
-      if (controller?.signal.aborted) throw timeoutError();
+      if (abortedByCaller || external?.aborted) throw abortError();
+      if (timedOut || controller.signal.aborted) throw timeoutError();
       // 浏览器可能复用了一条服务端已回收的连接，只读请求重试一次即可。
-      if (method === 'GET' && attempt === 0) return await api(path, options, 1);
+      if (method === 'GET' && attempt === 0 && !external) return await api(path, options, 1);
       throw offlineError();
     }
+    if (abortedByCaller || external?.aborted) throw abortError();
     // 响应状态、错误本地化与 JSON 解析统一交给共享实现（R2-24 / R2-26）。
     return await handleApiResponse(response, {
       showBoot,
       setConn,
-      timeoutAborted: Boolean(controller?.signal.aborted),
+      timeoutAborted: timedOut,
     });
   } finally {
     if (timer) window.clearTimeout(timer);
+    if (external) external.removeEventListener('abort', onExternalAbort);
   }
 }
 

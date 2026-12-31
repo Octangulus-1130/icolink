@@ -119,9 +119,10 @@ export function createPlannerOnboardingController(ctx) {
                 source: 'local',
                 harnessId: select.value || '',
                 timeoutMs: Number(existing.timeoutMs) || 75_000,
+                totalTimeoutMs: Number(existing.totalTimeoutMs) || Number(existing.timeoutMs) || 75_000,
                 api: existing.api || { provider: 'deepseek', baseUrl: '', model: '', timeoutMs: 30_000 },
               },
-              classifier: planner.classifier || { enabled: true, timeoutMs: 15_000 },
+              classifier: planner.classifier || { enabled: true, timeoutMs: 10_000 },
             },
           },
           t('已启用本机模型做规划'),
@@ -160,19 +161,20 @@ export function createPlannerOnboardingController(ctx) {
     modelInput.placeholder = preset.modelPlaceholder;
     modelInput.value = provider === 'custom' ? '' : preset.modelPlaceholder;
     modelField.append(modelInput);
-    const keyField = elem('label', 'field po-field');
+    const keyField = elem('label', 'field po-field po-field-full');
     keyField.append(elem('span', null, t('API Key（只写不回显）')));
     const keyInput = document.createElement('input');
     keyInput.type = 'password';
     keyInput.id = 'po-api-key';
     keyInput.autocomplete = 'new-password';
     keyInput.spellcheck = false;
-    keyInput.placeholder = t('只写不回显');
+    keyInput.placeholder = t('输入 API Key（保存后不再显示）');
     keyField.append(keyInput);
     row.append(baseField, modelField, keyField);
     host.append(row);
+    host.append(elem('p', 'po-hint', t('在对应平台控制台创建 API Key 后粘贴到这里。')));
     const actions = elem('div', 'po-actions');
-    const testBtn = elem('button', 'btn btn-quiet btn-sm', t('测试连接'));
+    const testBtn = elem('button', 'btn btn-quiet btn-sm', t('仅测试连接'));
     testBtn.type = 'button';
     testBtn.id = 'po-api-test';
     const saveBtn = elem('button', 'btn btn-primary btn-sm', t('测试并保存'));
@@ -259,6 +261,7 @@ export function createPlannerOnboardingController(ctx) {
                 source: 'api',
                 harnessId: typeof existing.harnessId === 'string' ? existing.harnessId : '',
                 timeoutMs: Number(existing.timeoutMs) || 75_000,
+                totalTimeoutMs: Number(existing.totalTimeoutMs) || Number(existing.timeoutMs) || 75_000,
                 api: {
                   provider: body.provider,
                   baseUrl: body.baseUrl,
@@ -267,7 +270,7 @@ export function createPlannerOnboardingController(ctx) {
                 },
                 apiKey: body.apiKey,
               },
-              classifier: planner.classifier || { enabled: true, timeoutMs: 15_000 },
+              classifier: planner.classifier || { enabled: true, timeoutMs: 10_000 },
             },
           },
           t('已接入 API 并保存'),

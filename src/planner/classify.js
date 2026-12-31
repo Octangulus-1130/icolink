@@ -6,25 +6,44 @@
  * {level:'simple'|'complex', reason}；模型不可用、超时或坏输出时保守回退复杂，
  * 只有明显 trivial 的短问答/翻译/算术才允许 simple。
  */
-import { HIGH_IMPACT_RE } from './complexity.js';
+import { hasStrictComplexGuard } from './complexity.js';
 import { rankHarnesses } from './rules.js';
 import { callPlannerModelRaw, choosePlannerHarness, plannerLlmSettings } from './llm.js';
 import { parsePlannerJson } from './parse.js';
 import { sanitizeHumanText } from './structured.js';
 
-export const COMPLEX_GUARD_REASON = '涉及软件、代码、文件、系统或多步改动，按复杂任务处理';
+export const COMPLEX_GUARD_REASON = '涉及软件、代码、文件、桌面、系统或带副作用的操作，按复杂任务处理';
 export const COMPLEX_FALLBACK_REASON = '暂时无法判断任务复杂度，保守按复杂任务处理';
+
+// 请求/祈使标记：即使以问号或「吗/呢」结尾也不当作纯知识问句直跑。
+const REQUEST_MARKER_RE = /帮我|替我|给我|请帮|能帮|可以帮|能不能帮|可不可以帮|麻烦|帮(?:忙|一下)|把/;
+const PURE_QUESTION_TAIL_RE =
+  /(?:[?？]\s*$|(?:吗|呢|么|几|多少|什么|啥|怎么样|怎么|怎样|如何|为什么|为何|哪个?|哪些|哪里|哪儿|谁|何时|几点|是否|是不是|能不能|可不可以|好不好|有没有|对不对)[\s。.!！?？]*$)/;
+const PURE_QUESTION_PREFIX_RE =
+  /^(?:请问|请)?(?:什么是|什么叫|为什么|为何|如何理解|如何|怎样|怎么|解释|说明|翻译|简述)/;
+
+/** G4.2：自动直跑前的最后一道确定性护栏——命中动作/工具/文件/路径/URL/代码块一律不许直跑；
+ *  并且只有「纯文本变换/明确 trivial」或「不含请求标记的短知识问句」两种形态才允许直跑，避免分类模型误判放行新动作。 */
+export function isSafeSimplePrompt(prompt) {
+  const text = String(prompt ?? '').trim();
+  if (!text || text.length > 120) return false;
+  if (hasStrictComplexGuard(text)) return false;
+  if (/[\r\n]{2,}/.test(text)) return false;
+  if (isTrivialPrompt(text)) return true;
+  if (REQUEST_MARKER_RE.test(text)) return false;
+  return PURE_QUESTION_PREFIX_RE.test(text) || PURE_QUESTION_TAIL_RE.test(text);
+}
 
 export function isTrivialPrompt(prompt) {
   const text = String(prompt ?? '').trim();
   if (!text || text.length > 80) return false;
-  if (HIGH_IMPACT_RE.test(text)) return false;
+  if (hasStrictComplexGuard(text)) return false;
   if (
     /^(?:1\s*\+\s*1|2\s*\+\s*2|3\s*[+*x×]\s*3|\d+\s*[+\-*/]\s*\d+)\s*(?:=|等于|是多少)?[?？]?$/i.test(text)
   ) {
     return true;
   }
-  if (/^(?:只回复|请回复|回复)\s*[A-Za-z0-9\u4e00-\u9fa5]{1,12}[。.!！]?$/.test(text)) return true;
+  if (/^(?:只回复|请回复)\s*[A-Za-z0-9\u4e00-\u9fa5]{1,12}[。.!！]?$/.test(text)) return true;
   if (/^(?:请|帮我)?翻译(?:一下|一句|这个|这句)?[^，。；;]{1,40}$/.test(text)) return true;
   if (/^(?:请|帮我)?(?:解释|说明|回答|简述)(?:一下|一句|这个|什么是)?[^，。；;]{1,40}$/.test(text)) {
     return true;
@@ -50,6 +69,9 @@ function writeClassifyAudit(core, detail) {
         harnessId: detail.harnessId || '',
         provider: detail.provider || '',
         model: detail.model || '',
+        durationMs: Number(detail.durationMs) || 0,
+        tokens: detail.tokens ?? null,
+        timeoutMs: Number(detail.timeoutMs) || 0,
       },
     });
   } catch {
@@ -63,19 +85,26 @@ function classifierPrompt() {
     '只输出一个 JSON 对象：{"level":"simple"|"complex","reason":"不超过80字的人话理由"}，不要输出代码块或其它文字。',
     '判定规则：',
     '- 只有明确单步、只读或纯回答类、没有任何副作用意图的请求才是 simple，例如一句算术/翻译/解释概念/写一句短文案/只回复某个词。',
-    '- 只要涉及软件、代码、文件、系统、优化、改进、设计、计划、规划、调研、研究、分析、评估、重构、修复、安装、删除、部署、开发、配置、界面、测试、文档、项目、多步操作、写入或执行，一律 complex。',
+    '- 只要涉及软件、代码、文件、桌面、系统、优化、改进、设计、计划、规划、调研、研究、分析、评估、重构、修复、安装、删除、部署、开发、配置、界面、测试、文档、项目、多步操作、写入、执行、发送、消息、邮件、命令、下载、上传、整理、清理、运行、操作、处理，或包含路径、URL、shell 片段、代码块，一律 complex。',
     '- 拿不准时一律选 complex。',
   ].join('\n');
   return system;
 }
 
 /**
- * 返回 { level, reason, source, code?, harnessId?, provider?, model? }；不抛技术异常。
+ * 返回 { level, reason, source, code?, harnessId?, provider?, model?, durationMs? }；不抛技术异常。
  */
 export async function classifyPromptComplexity(
   core,
   request = {},
-  { prompt = '', fullAccess = false, materials = [], attachments = false } = {},
+  {
+    prompt = '',
+    fullAccess = false,
+    materials = [],
+    attachments = false,
+    multiTurn = false,
+    history = false,
+  } = {},
 ) {
   const text = String(prompt ?? request.prompt ?? '').trim();
   const base = (level, reason, source, extra = {}) => ({
@@ -84,6 +113,7 @@ export async function classifyPromptComplexity(
     signals: [source],
     reason,
     source,
+    durationMs: 0,
     ...extra,
   });
   if (fullAccess || attachments || (Array.isArray(materials) && materials.length > 0)) {
@@ -93,7 +123,19 @@ export async function classifyPromptComplexity(
     writeClassifyAudit(core, result);
     return result;
   }
-  if (HIGH_IMPACT_RE.test(text)) {
+  if (multiTurn || history) {
+    const result = base('complex', '这是带上下文的多轮对话，按复杂任务处理', 'guard', {
+      code: 'multi_turn',
+    });
+    writeClassifyAudit(core, result);
+    return result;
+  }
+  if (request?.signal?.aborted) {
+    const result = base('complex', '已取消规划', 'cancelled', { code: 'cancelled' });
+    writeClassifyAudit(core, result);
+    return result;
+  }
+  if (hasStrictComplexGuard(text)) {
     const result = base('complex', COMPLEX_GUARD_REASON, 'guard', { code: 'high_impact' });
     writeClassifyAudit(core, result);
     return result;
@@ -117,7 +159,10 @@ export async function classifyPromptComplexity(
     prompt: text,
   };
   const ranked = rankHarnesses(ctx);
-  const harnessId = choosePlannerHarness(ranked, settings.harnessId);
+  const harnessId = choosePlannerHarness(ranked, settings.harnessId, {
+    capabilityProfiles: ctx.capabilityProfiles,
+    scores: ctx.scores,
+  });
   const system = classifierPrompt();
   const escapedText = String(text)
     .slice(0, 1200)
@@ -130,7 +175,8 @@ export async function classifyPromptComplexity(
     '</data>',
     '请只返回 {"level":"simple"|"complex","reason":"..."}。',
   ].join('\n');
-  const timeoutMs = Math.max(3000, Math.min(30_000, Number(classifier.timeoutMs) || 15_000));
+  // G4.1：分类是快路径，默认 10 秒上限（最多 12 秒）并限制小 max_tokens，避免拖住整个规划。
+  const timeoutMs = Math.max(3000, Math.min(12_000, Number(classifier.timeoutMs) || 10_000));
   const customCall = request.classifierCall || core?.__plannerClassifierCall || null;
   const response = await callPlannerModelRaw({
     core,
@@ -143,17 +189,33 @@ export async function classifyPromptComplexity(
     harnessId,
     customCall,
     purpose: 'classify',
+    signal: request?.signal || null,
+    maxTokens: 96,
   });
   const modelExtra = {
     modelSource: response.source || settings.source,
     harnessId: response.harnessId || harnessId || '',
     provider: response.provider || '',
     model: response.model || '',
+    durationMs: Number(response.durationMs) || 0,
+    timeoutMs,
+    tokens: response.usage?.tokens ?? null,
   };
+  if (request?.signal?.aborted || response.code === 'cancelled') {
+    const result = base('complex', '已取消规划', 'cancelled', { code: 'cancelled', ...modelExtra });
+    writeClassifyAudit(core, result);
+    return result;
+  }
   if (!response.ok) {
     const result = trivial
-      ? base('simple', '明显是单步只读/纯回答任务', 'trivial', { code: response.code || 'error' })
-      : base('complex', COMPLEX_FALLBACK_REASON, 'fallback', { code: response.code || 'error' });
+      ? base('simple', '明显是单步只读/纯回答任务', 'trivial', {
+          code: response.code || 'error',
+          ...modelExtra,
+        })
+      : base('complex', COMPLEX_FALLBACK_REASON, 'fallback', {
+          code: response.code || 'error',
+          ...modelExtra,
+        });
     writeClassifyAudit(core, result);
     return result;
   }
@@ -162,14 +224,17 @@ export async function classifyPromptComplexity(
     parsed.ok && typeof parsed.value?.level === 'string' ? parsed.value.level.trim().toLowerCase() : '';
   if (level !== 'simple' && level !== 'complex') {
     const result = trivial
-      ? base('simple', '明显是单步只读/纯回答任务', 'trivial', { code: 'invalid_output' })
-      : base('complex', COMPLEX_FALLBACK_REASON, 'fallback', { code: 'invalid_output' });
+      ? base('simple', '明显是单步只读/纯回答任务', 'trivial', { code: 'invalid_output', ...modelExtra })
+      : base('complex', COMPLEX_FALLBACK_REASON, 'fallback', { code: 'invalid_output', ...modelExtra });
     writeClassifyAudit(core, result);
     return result;
   }
   // 模型若误把高影响请求判成 simple，安全护栏仍然兜底为 complex。
-  if (level === 'simple' && HIGH_IMPACT_RE.test(text)) {
-    const result = base('complex', COMPLEX_GUARD_REASON, 'guard', { code: 'model_simple_overridden' });
+  if (level === 'simple' && hasStrictComplexGuard(text)) {
+    const result = base('complex', COMPLEX_GUARD_REASON, 'guard', {
+      code: 'model_simple_overridden',
+      ...modelExtra,
+    });
     writeClassifyAudit(core, result);
     return result;
   }

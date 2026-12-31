@@ -204,6 +204,8 @@ function hasQualityIssue(run) {
 
 /** 运行抬头的事实串（F1 极简）：状态 + 参与者数量 + 质量提示，不堆模式/轮次/任务数。 */
 function headerSummaryParts(run) {
+  // G4.2：简单只读直跑抬头只留状态，不显示参与者数量等技术信息。
+  if (run?.simpleRun === true) return [runText(run.state, run.outcome)];
   const followupLabel =
     run.followup && run.followup.mode === 'continue' && run.state === 'CANCELLED'
       ? runNoteText(run) || t('已中断 · 已按你的新要求接续')
@@ -743,6 +745,8 @@ function applyRun(run) {
   trackActiveRun?.(run);
   state.run = run;
   state.currentRunId = run.id;
+  // G4.2：简单只读直跑用对话单栏结果视图：隐藏右栏工作流、画布开关与证据/工作空间/黑板工具。
+  document.body.classList.toggle('is-simple-run', run.simpleRun === true);
 
   for (const step of Array.isArray(run.steps) ? run.steps : []) channelsController.syncChannel(step);
   channelsController.syncChannelLayout(run);

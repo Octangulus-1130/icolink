@@ -513,6 +513,7 @@ export class Orchestrator {
       harnesses,
       effective,
       prompt,
+      displayPrompt,
       graph,
       mode,
       projectId,
@@ -548,8 +549,9 @@ export class Orchestrator {
         graphVersion: input.graphVersion,
         origin: input.origin,
         automation: input.automation,
-        prompt,
+        prompt: displayPrompt || prompt,
         mode,
+        simpleReadonly: input.simpleReadonly === true,
         // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，与正式运行隔离。
         kind: input.kind === 'trial' ? 'trial' : 'run',
         // 工作流溯源（C-03）：模板启动时由 prepareWorkflowRun 带入；其余入口为空。

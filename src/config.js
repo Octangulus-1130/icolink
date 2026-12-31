@@ -137,11 +137,12 @@ function defaultSettings() {
         source: 'local',
         harnessId: '',
         timeoutMs: 75000,
+        totalTimeoutMs: 75000,
         maxPromptChars: 6000,
         maxOutputChars: 24000,
         api: sanitizePlannerApiConfig(null),
       },
-      classifier: { enabled: true, timeoutMs: 15000 },
+      classifier: { enabled: true, timeoutMs: 10000 },
     },
     // G3.3：简单只读/纯回答任务由主界面显式请求时直接运行；可在设置里关闭。
     simpleAutoRun: true,
@@ -158,6 +159,7 @@ function sanitizePlannerSettings(raw) {
   const enabled = llmRaw.enabled === 'off' ? 'off' : llmRaw.enabled === 'on' ? 'on' : 'auto';
   const sourceMode = llmRaw.source === 'api' ? 'api' : 'local';
   const timeout = clampInt(llmRaw.timeoutMs, 1000, 120_000, 75000);
+  const totalTimeoutMs = clampInt(llmRaw.totalTimeoutMs, 3000, 120_000, 75000);
   const maxPromptChars = clampInt(llmRaw.maxPromptChars, 1000, 6000, 6000);
   const maxOutputChars = clampInt(llmRaw.maxOutputChars, 1000, 24000, 24000);
   const harnessId = typeof llmRaw.harnessId === 'string' ? llmRaw.harnessId.trim().slice(0, 40) : '';
@@ -177,13 +179,14 @@ function sanitizePlannerSettings(raw) {
       source: sourceMode,
       harnessId,
       timeoutMs: timeout,
+      totalTimeoutMs,
       maxPromptChars,
       maxOutputChars,
       api: sanitizePlannerApiConfig(llmRaw.api),
     },
     classifier: {
       enabled: classifierRaw.enabled !== false,
-      timeoutMs: clampInt(classifierRaw.timeoutMs, 3000, 30_000, 15_000),
+      timeoutMs: clampInt(classifierRaw.timeoutMs, 3000, 12_000, 10_000),
     },
     ...(Object.keys(thresholds).length ? { thresholds } : {}),
   };

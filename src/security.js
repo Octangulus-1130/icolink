@@ -61,6 +61,28 @@ export function resolveExistingDir(value) {
   return real;
 }
 
+/**
+ * G4.2：简单任务只读直跑的隔离目录校验。
+ *
+ * 只认系统临时目录下由 icolink 创建的 `icolink-simple-*` 空目录；其它任何路径
+ * （尤其用户项目目录）都不算隔离目录，避免调用方把 `simpleReadonly` 当成换 cwd 的后门。
+ */
+export function isIsolatedSimpleCwd(value) {
+  try {
+    const real = resolveExistingDir(value);
+    let tempRoot;
+    try {
+      tempRoot = realpathSync.native(os.tmpdir());
+    } catch {
+      tempRoot = path.resolve(os.tmpdir());
+    }
+    if (!isInsideRoot(tempRoot, real)) return false;
+    return /^icolink-simple-[A-Za-z0-9_-]{4,}$/.test(path.basename(real));
+  } catch {
+    return false;
+  }
+}
+
 const SYSTEM_DIRS = [
   process.env.SystemRoot,
   process.env.ProgramFiles,

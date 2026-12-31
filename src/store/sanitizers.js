@@ -243,6 +243,7 @@ export function sanitizeStoredRun(item) {
     forkedFrom: sanitizeForkMeta(item.forkedFrom),
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? redact(item.mode).slice(0, 20) : 'broadcast',
+    simpleRun: item.simpleRun === true,
     projectId:
       typeof item.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(item.projectId) ? item.projectId : '',
     parentRunId:

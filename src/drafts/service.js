@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { HttpError } from '../security.js';
-import { classifyPromptComplexity } from '../planner/classify.js';
+import { HttpError, isIsolatedSimpleCwd } from '../security.js';
+import { classifyPromptComplexity, isSafeSimplePrompt } from '../planner/classify.js';
 import { newId, nowIso, redact } from '../util.js';
 import { cleanTitle, planContinuation, rosterFor } from '../followup/plan.js';
 import { DraftStore, ThreadStore } from './store.js';
@@ -27,6 +27,179 @@ import { resolveDraftTarget, normalizeMaterialsInput } from './target.js';
 
 const RUN_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 const IDEM_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
+const SIMPLE_READONLY_PREFIX =
+  '你正在执行一个只读的简单问答任务：不要调用任何工具，不要读写文件，不要访问网络、桌面或执行命令，只根据常识直接回答下面的问题。\n\n';
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw new HttpError(499, '已取消规划', 'planner_cancelled');
+}
+
+async function cleanupDraftAndThread(core, draftId, threadId = '') {
+  if (draftId) {
+    try {
+      await core.drafts.withLock(() => {
+        if (core.drafts.get(draftId)) {
+          core.drafts.delete(draftId);
+          core.drafts.save();
+        }
+      });
+    } catch {
+      /* 取消清理尽力而为 */
+    }
+  }
+  if (threadId) {
+    try {
+      await core.threads.withLock(() => {
+        if (core.threads.get(threadId)) {
+          core.threads.delete(threadId);
+          core.threads.save();
+        }
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function restoreAbandonedDraft(core, snapshot) {
+  if (!snapshot || !snapshot.id) return;
+  try {
+    await core.drafts.withLock(() => {
+      const current = core.drafts.get(snapshot.id);
+      if (!current || !current.abandonedAt) return;
+      current.abandonedAt = snapshot.abandonedAt ?? null;
+      current.confirmedRevision = snapshot.confirmedRevision ?? null;
+      current.confirmedHash = snapshot.confirmedHash ?? null;
+      current.confirmedAt = snapshot.confirmedAt ?? null;
+      current.confirmedBy = snapshot.confirmedBy ?? null;
+      current.updatedAt = snapshot.updatedAt || current.updatedAt;
+      core.drafts.put(current);
+      core.drafts.save();
+    });
+  } catch {
+    /* 取消清理尽力而为 */
+  }
+}
+
+async function cleanupTurnDraft(
+  core,
+  threadId,
+  draftId,
+  turnId,
+  prevActiveDraftId,
+  prevLatestTurn,
+  oldDraftSnapshot = null,
+  oldTurnStatuses = null,
+) {
+  if (draftId) {
+    try {
+      await core.drafts.withLock(() => {
+        if (core.drafts.get(draftId)) {
+          core.drafts.delete(draftId);
+          core.drafts.save();
+        }
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  if (oldDraftSnapshot) await restoreAbandonedDraft(core, oldDraftSnapshot);
+  if (threadId && (turnId || prevActiveDraftId !== undefined)) {
+    try {
+      await core.threads.withLock(() => {
+        const fresh = core.threads.get(threadId);
+        if (!fresh) return;
+        if (turnId) fresh.turns = (fresh.turns || []).filter((t) => t.id !== turnId);
+        if (Array.isArray(oldTurnStatuses) && oldTurnStatuses.length > 0) {
+          const restoreStatus = new Map(oldTurnStatuses.map((t) => [t.id, t.status]));
+          fresh.turns = fresh.turns.map((t) =>
+            restoreStatus.has(t.id) ? { ...t, status: restoreStatus.get(t.id) } : t,
+          );
+        }
+        fresh.activeDraftId = prevActiveDraftId || null;
+        const prevNum = Number(prevLatestTurn);
+        fresh.latestTurn =
+          prevLatestTurn === undefined || prevLatestTurn === null || !Number.isFinite(prevNum)
+            ? Math.max(1, fresh.turns.length || 1)
+            : prevNum;
+        fresh.turnCount = fresh.turns.length;
+        fresh.updatedAt = nowIso();
+        core.threads.put(fresh);
+        core.threads.save();
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function cleanupSimpleDir(dir) {
+  if (typeof dir !== 'string' || !dir) return;
+  try {
+    const resolved = path.resolve(dir);
+    const tempRoot = path.resolve(os.tmpdir());
+    const inside = resolved.toLowerCase().startsWith(`${tempRoot.toLowerCase()}${path.sep}`);
+    if (!inside || !/^icolink-simple-[A-Za-z0-9_-]{4,}$/.test(path.basename(resolved))) return;
+    fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch {
+    /* 临时目录清理尽力而为，不影响运行结果 */
+  }
+}
+
+function scheduleSimpleDirCleanup(core, runId, dir) {
+  if (!runId || !dir) return;
+  const terminal = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+  let done = false;
+  let unsub = null;
+  let timer = null;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (unsub) {
+      try {
+        unsub();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (timer) clearInterval(timer);
+    cleanupSimpleDir(dir);
+  };
+  const check = () => {
+    try {
+      const hasStore = typeof core?.store?.get === 'function';
+      const run = hasStore ? core.store.get(runId) : null;
+      if (hasStore && !run) finish();
+      else if (run && terminal.has(String(run.state || ''))) finish();
+    } catch {
+      /* ignore */
+    }
+  };
+  try {
+    if (typeof core?.store?.onEvent === 'function') {
+      unsub = core.store.onEvent((rid, event) => {
+        if (rid !== runId) return;
+        const state = event?.run?.state || event?.state || '';
+        if (event?.t === 'end' || terminal.has(String(state))) finish();
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+  timer = setInterval(check, 5000);
+  timer.unref?.();
+  check();
+}
+
+function makeSimpleIsolatedDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-simple-'));
+  const real = fs.realpathSync.native(dir);
+  if (!isIsolatedSimpleCwd(real)) {
+    cleanupSimpleDir(dir);
+    throw new Error('simple isolated cwd rejected');
+  }
+  return real;
+}
 
 /**
  * 真实装配由 createCore 注入 drafts/threads；测试/嵌入式 fake core 缺少时按数据目录惰性补齐。
@@ -405,7 +578,15 @@ async function buildDraftPlan(core, body, target, options = {}) {
     settings: { planner: settings },
     now: nowIso(),
     llmCall: core?.__plannerLlmCall || null,
+    signal: options.signal || null,
+    deadlineAt:
+      Date.now() +
+      Math.max(
+        3000,
+        Math.min(120_000, Number(settings.llm?.totalTimeoutMs) || Number(settings.llm?.timeoutMs) || 75_000),
+      ),
   };
+  throwIfAborted(options.signal);
   if (body.autoSimple === true) {
     const classifierRequest = { ...request, classifierCall: core?.__plannerClassifierCall || null };
     request.classification = await classifyPromptComplexity(core, classifierRequest, {
@@ -413,10 +594,16 @@ async function buildDraftPlan(core, body, target, options = {}) {
       fullAccess: options.fullAccess === true,
       materials: request.materials,
       attachments: Array.isArray(body.attachments) && body.attachments.length > 0,
+      multiTurn: options.multiTurn === true,
     });
+    throwIfAborted(options.signal);
+    if (request.classification?.source === 'cancelled' || request.classification?.code === 'cancelled') {
+      throw new HttpError(499, '已取消规划', 'planner_cancelled');
+    }
     request.complexityOverride = request.classification;
   }
   const planned = await planDraft(core, request);
+  throwIfAborted(options.signal);
   planned.classification = request.classification || null;
   const targetFound = planned.draft.target || {};
   targetFound.projectId = target.projectId;
@@ -429,22 +616,35 @@ async function buildDraftPlan(core, body, target, options = {}) {
   return planned;
 }
 
-/** G3.3：简单任务在主界面显式请求自动运行时，创建完最小草稿后立刻走确认门启动。 */
-async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
+/** G3.3 / G4.2：简单任务在主界面显式请求自动运行时，创建完最小草稿后立刻走确认门启动。 */
+async function maybeAutoRunSimple(
+  core,
+  result,
+  planned,
+  { body, fullAccess, multiTurn = false, signal = null },
+) {
+  throwIfAborted(signal);
   const settings = core?.config?.settings || {};
   const classification = planned?.classification || null;
   const materials = Array.isArray(planned?.draft?.materials) ? planned.draft.materials : [];
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
   const eligible =
     body?.autoSimple === true &&
     settings.simpleAutoRun !== false &&
     classification?.level === 'simple' &&
+    classification?.source !== 'guard' &&
+    classification?.code !== 'cancelled' &&
     planned?.plan?.complexity?.level === 'simple' &&
     fullAccess !== true &&
     body?.fullAccess !== true &&
     body?.permissions?.fullAccess !== true &&
+    multiTurn !== true &&
+    isSafeSimplePrompt(prompt) &&
     materials.length === 0 &&
-    !(Array.isArray(body?.materials) && body.materials.length > 0);
+    !(Array.isArray(body?.materials) && body.materials.length > 0) &&
+    !(Array.isArray(body?.attachments) && body.attachments.length > 0);
   if (!eligible) return { result, autoRun: null };
+  throwIfAborted(signal);
   const draftId = result?.draft?.id;
   const draft = draftId ? core.drafts.get(draftId) : null;
   if (!draft) return { result, autoRun: null };
@@ -452,8 +652,42 @@ async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
     reason: 'simple',
     source: classification.source || 'llm',
     model: classification.model || classification.harnessId || '',
+    readonly: true,
   };
+  let isolatedDir = '';
   try {
+    isolatedDir = makeSimpleIsolatedDir();
+  } catch {
+    audit(core, 'draft', 'draft.auto_run', {
+      draft,
+      outcome: 'failed',
+      detail: {
+        started: false,
+        code: 'simple_isolation_failed',
+        reason: autoMeta.reason,
+        source: autoMeta.source,
+        turn: draft.turn || 1,
+      },
+    });
+    return {
+      result: {
+        ...result,
+        autoRun: {
+          attempted: true,
+          started: false,
+          reason: autoMeta.reason,
+          source: autoMeta.source,
+          model: autoMeta.model,
+          code: 'simple_isolation_failed',
+          message: '没有创建安全的只读运行环境，请点「确认并运行」手动确认。',
+        },
+      },
+      autoRun: { started: false, code: 'simple_isolation_failed' },
+    };
+  }
+  autoMeta.isolatedCwd = isolatedDir;
+  try {
+    throwIfAborted(signal);
     const runResult = await runDraft(
       core,
       draftId,
@@ -461,6 +695,7 @@ async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
       { idempotencyKey: `auto_${draftId}`, autoRun: autoMeta },
     );
     const runId = runResult?.run?.id || '';
+    if (!runId) cleanupSimpleDir(isolatedDir);
     audit(core, 'draft', 'draft.auto_run', {
       draft: core.drafts.get(draftId),
       detail: {
@@ -469,6 +704,7 @@ async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
         reason: autoMeta.reason,
         source: autoMeta.source,
         model: autoMeta.model,
+        readonly: true,
         turn: draft.turn || 1,
       },
     });
@@ -483,12 +719,15 @@ async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
           reason: autoMeta.reason,
           source: autoMeta.source,
           model: autoMeta.model,
+          readonly: true,
           runId,
         },
       },
       autoRun: { started: true, runId },
     };
   } catch (error) {
+    cleanupSimpleDir(isolatedDir);
+    if (error instanceof HttpError && error.code === 'planner_cancelled') throw error;
     const code = error instanceof HttpError ? error.code || 'auto_run_failed' : 'auto_run_failed';
     const message =
       error instanceof HttpError && error.message
@@ -502,6 +741,7 @@ async function maybeAutoRunSimple(core, result, planned, { body, fullAccess }) {
         code,
         reason: autoMeta.reason,
         source: autoMeta.source,
+        readonly: true,
         turn: draft.turn || 1,
       },
     });
@@ -544,15 +784,21 @@ async function persistNewDraft(core, rawDraft, { source, summary }) {
 
 export async function createThreadWithPlan(core, body = {}, options = {}) {
   ensureDraftStores(core);
+  throwIfAborted(options.signal);
   const fullAccess = fullAccessRequested(core, body, { stage: 'plan' });
   const target = resolveDraftTarget(core, body, {});
   const planned = await buildDraftPlan(core, body, target, { ...options, fullAccess });
+  throwIfAborted(options.signal);
   planned.draft.permissions = { fullAccess };
   const now = nowIso();
   const draft = await persistNewDraft(core, planned.draft, {
     source: 'planner',
     summary: planned.draft.rationale?.summary || planned.draft.title,
   });
+  if (options.signal?.aborted) {
+    await cleanupDraftAndThread(core, draft.id);
+    throwIfAborted(options.signal);
+  }
   const turnId = newTurnId();
   let thread;
   try {
@@ -592,17 +838,31 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
     }
     throw error;
   }
-  const bound = await core.drafts.withLock(() => {
-    const current = core.drafts.get(draft.id);
-    if (!current) return null;
-    current.threadId = thread.id;
-    current.turnId = turnId;
-    current.turn = 1;
-    core.drafts.put(current);
-    core.drafts.save();
-    return core.drafts.get(current.id);
-  });
-  if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
+  let bound;
+  try {
+    bound = await core.drafts.withLock(() => {
+      throwIfAborted(options.signal);
+      const current = core.drafts.get(draft.id);
+      if (!current) return null;
+      current.threadId = thread.id;
+      current.turnId = turnId;
+      current.turn = 1;
+      core.drafts.put(current);
+      core.drafts.save();
+      return core.drafts.get(current.id);
+    });
+  } catch (error) {
+    await cleanupDraftAndThread(core, draft.id, thread.id);
+    throw error;
+  }
+  if (!bound) {
+    await cleanupDraftAndThread(core, draft.id, thread.id);
+    throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
+  }
+  if (options.signal?.aborted) {
+    await cleanupDraftAndThread(core, draft.id, thread.id);
+    throwIfAborted(options.signal);
+  }
   audit(core, 'draft', 'draft.created', {
     draft: bound,
     detail: { mode: planned.plan.mode, fullAccess: bound.permissions?.fullAccess === true },
@@ -654,16 +914,31 @@ export async function createThreadWithPlan(core, body = {}, options = {}) {
       classifier: planned.classification || null,
     },
   };
-  const auto = await maybeAutoRunSimple(core, result, planned, { body, fullAccess });
+  let auto;
+  try {
+    auto = await maybeAutoRunSimple(core, result, planned, {
+      body,
+      fullAccess,
+      multiTurn: options.multiTurn === true,
+      signal: options.signal || null,
+    });
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'planner_cancelled') {
+      await cleanupDraftAndThread(core, bound.id, thread.id);
+    }
+    throw error;
+  }
   return auto.result;
 }
 
-export async function createTurnWithPlan(core, threadId, body = {}) {
+export async function createTurnWithPlan(core, threadId, body = {}, options = {}) {
   ensureDraftStores(core);
+  throwIfAborted(options.signal);
   let thread = core.threads.get(threadId);
   if (!thread) throw new HttpError(404, '找不到这个会话', 'thread_missing');
   if (thread.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
   if (thread.latestTurn >= 9999) throw new HttpError(409, '这个会话的轮次已达上限', 'turn_limit');
+  const multiTurn = Boolean(thread.turnCount > 0 || (Array.isArray(thread.turns) && thread.turns.length > 0));
   const fullAccess = fullAccessRequested(core, body, { stage: 'turn_plan', threadId });
   const target = resolveDraftTarget(core, body, {
     projectId: thread.projectId,
@@ -673,7 +948,12 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
   if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
-  const planned = await buildDraftPlan(core, body, target, { fullAccess });
+  const planned = await buildDraftPlan(core, body, target, {
+    ...options,
+    fullAccess,
+    multiTurn,
+  });
+  throwIfAborted(options.signal);
   planned.draft.permissions = { fullAccess };
   const nextTurn = Math.min(thread.latestTurn + 1, 9999);
   const turnId = newTurnId();
@@ -681,31 +961,68 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
     source: 'planner',
     summary: planned.draft.rationale?.summary || planned.draft.title,
   });
+  if (options.signal?.aborted) {
+    await cleanupDraftAndThread(core, draft.id);
+    throwIfAborted(options.signal);
+  }
   const now = nowIso();
-  // 旧未消费草稿自动放弃（同线程）
+  // 旧未消费草稿自动放弃（同线程）；先快照，取消/失败清理时还原旧草稿
   const oldActiveId = thread.activeDraftId;
+  const prevLatestTurn = thread.latestTurn;
+  let oldSnapshot = null;
   if (oldActiveId && oldActiveId !== draft.id) {
-    try {
-      await core.drafts.withLock(() => {
-        const old = core.drafts.get(oldActiveId);
-        if (old && !old.consumedByRunId && !old.abandonedAt) {
-          old.abandonedAt = now;
-          old.confirmedRevision = null;
-          old.confirmedHash = null;
-          old.confirmedAt = null;
-          old.confirmedBy = null;
-          old.updatedAt = now;
-          core.drafts.put(old);
-          core.drafts.save();
-        }
-      });
-    } catch {
-      /* 旧草稿放弃失败不阻断新草稿 */
+    const old = core.drafts.get(oldActiveId);
+    if (old && !old.consumedByRunId && !old.abandonedAt) {
+      oldSnapshot = {
+        id: old.id,
+        abandonedAt: old.abandonedAt ?? null,
+        confirmedRevision: old.confirmedRevision ?? null,
+        confirmedHash: old.confirmedHash ?? null,
+        confirmedAt: old.confirmedAt ?? null,
+        confirmedBy: old.confirmedBy ?? null,
+        updatedAt: old.updatedAt || null,
+      };
     }
   }
+  let oldAbandoned = false;
+  let oldAbandonedSnapshot = null;
+  const oldTurnStatuses =
+    oldActiveId && oldActiveId !== draft.id
+      ? (thread.turns || [])
+          .filter((t) => t.draftId === oldActiveId && t.status === 'draft')
+          .map((t) => ({ id: t.id, status: t.status }))
+      : [];
   let updatedThread;
+  let usedTurn;
+  let bound;
   try {
+    throwIfAborted(options.signal);
+    if (oldSnapshot) {
+      try {
+        await core.drafts.withLock(() => {
+          throwIfAborted(options.signal);
+          const old = core.drafts.get(oldActiveId);
+          if (old && !old.consumedByRunId && !old.abandonedAt) {
+            old.abandonedAt = now;
+            old.confirmedRevision = null;
+            old.confirmedHash = null;
+            old.confirmedAt = null;
+            old.confirmedBy = null;
+            old.updatedAt = now;
+            core.drafts.put(old);
+            core.drafts.save();
+            oldAbandoned = true;
+          }
+        });
+      } catch (error) {
+        if (error instanceof HttpError && error.code === 'planner_cancelled') throw error;
+        /* 旧草稿放弃失败不阻断新草稿 */
+      }
+      if (oldAbandoned) oldAbandonedSnapshot = oldSnapshot;
+    }
+    throwIfAborted(options.signal);
     updatedThread = await core.threads.withLock(() => {
+      throwIfAborted(options.signal);
       const fresh = core.threads.get(threadId);
       if (!fresh) throw new HttpError(404, '找不到这个会话', 'thread_missing');
       if (fresh.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
@@ -746,29 +1063,39 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
       core.threads.save();
       return core.threads.get(fresh.id);
     });
+    usedTurn = updatedThread.turns[updatedThread.turns.length - 1];
+    throwIfAborted(options.signal);
+    bound = await core.drafts.withLock(() => {
+      throwIfAborted(options.signal);
+      const current = core.drafts.get(draft.id);
+      if (!current) return null;
+      current.threadId = threadId;
+      current.turnId = usedTurn.id;
+      current.turn = usedTurn.turn;
+      core.drafts.put(current);
+      core.drafts.save();
+      return core.drafts.get(current.id);
+    });
+    if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
+    throwIfAborted(options.signal);
   } catch (error) {
-    try {
-      await core.drafts.withLock(() => {
-        core.drafts.delete(draft.id);
-        core.drafts.save();
-      });
-    } catch {
-      /* ignore */
+    if (usedTurn) {
+      await cleanupTurnDraft(
+        core,
+        threadId,
+        draft.id,
+        usedTurn.id,
+        oldActiveId,
+        prevLatestTurn,
+        oldAbandonedSnapshot,
+        oldTurnStatuses,
+      );
+    } else {
+      await cleanupDraftAndThread(core, draft.id);
+      if (oldAbandonedSnapshot) await restoreAbandonedDraft(core, oldAbandonedSnapshot);
     }
     throw error;
   }
-  const usedTurn = updatedThread.turns[updatedThread.turns.length - 1];
-  const bound = await core.drafts.withLock(() => {
-    const current = core.drafts.get(draft.id);
-    if (!current) return null;
-    current.threadId = threadId;
-    current.turnId = usedTurn.id;
-    current.turn = usedTurn.turn;
-    core.drafts.put(current);
-    core.drafts.save();
-    return core.drafts.get(current.id);
-  });
-  if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
   audit(core, 'draft', 'draft.created', {
     draft: bound,
     detail: {
@@ -812,7 +1139,29 @@ export async function createTurnWithPlan(core, threadId, body = {}) {
       classifier: planned.classification || null,
     },
   };
-  const auto = await maybeAutoRunSimple(core, result, planned, { body, fullAccess });
+  let auto;
+  try {
+    auto = await maybeAutoRunSimple(core, result, planned, {
+      body,
+      fullAccess,
+      multiTurn,
+      signal: options.signal || null,
+    });
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'planner_cancelled') {
+      await cleanupTurnDraft(
+        core,
+        threadId,
+        bound.id,
+        usedTurn.id,
+        oldActiveId,
+        prevLatestTurn,
+        oldAbandonedSnapshot,
+        oldTurnStatuses,
+      );
+    }
+    throw error;
+  }
   return auto.result;
 }
 
@@ -1974,8 +2323,9 @@ function diffSafeImpact() {
   };
 }
 
-export async function replanDraft(core, id, body = {}) {
+export async function replanDraft(core, id, body = {}, options = {}) {
   ensureDraftStores(core);
+  throwIfAborted(options.signal);
   const raw = requireDraftRaw(core, id);
   assertDraftMutable(core, raw);
   checkBaseRevision(raw, body);
@@ -2018,7 +2368,9 @@ export async function replanDraft(core, id, body = {}) {
       completed,
       allowed,
       roster,
+      signal: options.signal || null,
     });
+    throwIfAborted(options.signal);
     const nodeCount = plan.nodes.filter((node) => ['agent', 'verify'].includes(node.kind || 'agent')).length;
     const estimates = {
       agentCalls: nodeCount,
@@ -2094,7 +2446,9 @@ export async function replanDraft(core, id, body = {}) {
         ...(raw.materials?.length ? { materials: raw.materials } : {}),
       },
       raw.target || {},
+      { signal: options.signal || null },
     );
+    throwIfAborted(options.signal);
     candidate = normalizeDraft(
       {
         ...planned.draft,
@@ -2151,6 +2505,7 @@ export async function replanDraft(core, id, body = {}) {
     fallback: planned.plan?.fallback || candidate.planner?.fallback || null,
   };
   if (mode === 'preview') {
+    throwIfAborted(options.signal);
     return {
       ok: true,
       applied: false,
@@ -2166,6 +2521,7 @@ export async function replanDraft(core, id, body = {}) {
     };
   }
   if (body.target === 'new-draft') {
+    throwIfAborted(options.signal);
     const { bound, thread, turn } = await createDerivedDraft(core, candidate, raw, {
       sourceType: 'auto-plan',
       summary: '重新规划并另存新草稿',
@@ -2227,7 +2583,9 @@ export async function replanDraft(core, id, body = {}) {
       source: 'replan',
     };
   }
+  throwIfAborted(options.signal);
   const result = await core.drafts.withLock(() => {
+    throwIfAborted(options.signal);
     const draft = core.drafts.get(id);
     if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
     assertDraftMutable(core, draft);
@@ -2552,6 +2910,12 @@ export async function runDraft(
   if (idemKey && !IDEM_RE.test(idemKey)) {
     throw new HttpError(400, '幂等键格式不正确', 'idempotency_key_invalid');
   }
+  const simpleReadonly = Boolean(
+    autoRun && autoRun.readonly === true && typeof autoRun.isolatedCwd === 'string' && autoRun.isolatedCwd,
+  );
+  if (simpleReadonly && !isIsolatedSimpleCwd(autoRun.isolatedCwd)) {
+    throw new HttpError(400, '简单任务只读运行目录不可用', 'simple_cwd_invalid');
+  }
 
   let pre;
   try {
@@ -2702,15 +3066,34 @@ export async function runDraft(
         thread: null,
         cwd: body.cwd !== undefined ? undefined : undefined,
       });
-      // 目标运行时再校验（项目归档/根目录变化/ cwd）
-      const target = resolveDraftTarget(core, {
-        projectId: draft.target.projectId,
-        cwd: draft.target.cwd,
-        workspace: draft.target.workspace,
-      });
-      compiled.startInput.cwd = target.cwd;
-      compiled.startInput.projectId = target.projectId;
-      compiled.startInput.workspace = target.workspace;
+      let target;
+      if (simpleReadonly) {
+        // G4.2：简单只读直跑使用隔离空临时 cwd、受限只读提示词，不接触用户项目、材料、附件或完全访问。
+        const isolatedDir = fs.realpathSync.native(autoRun.isolatedCwd);
+        compiled.startInput.cwd = isolatedDir;
+        compiled.startInput.workspace = '';
+        compiled.startInput.projectId = '';
+        compiled.startInput.fullAccess = false;
+        compiled.startInput.acknowledgeFullAccess = false;
+        compiled.startInput.materials = undefined;
+        compiled.startInput.imports = undefined;
+        compiled.startInput.dependsOnRuns = undefined;
+        compiled.startInput.simpleReadonly = true;
+        compiled.startInput.readonlyPrefix = SIMPLE_READONLY_PREFIX;
+        compiled.startInput.origin = { kind: 'user' };
+        // run.prompt 保持用户原话（标题/侧栏/历史可读）；只读指令由运行层拼到实际执行提示前。
+        target = { cwd: isolatedDir, workspace: '', projectId: '' };
+      } else {
+        // 目标运行时再校验（项目归档/根目录变化/ cwd）
+        target = resolveDraftTarget(core, {
+          projectId: draft.target.projectId,
+          cwd: draft.target.cwd,
+          workspace: draft.target.workspace,
+        });
+        compiled.startInput.cwd = target.cwd;
+        compiled.startInput.projectId = target.projectId;
+        compiled.startInput.workspace = target.workspace;
+      }
       let turnNo = draft.turn || 1;
       let runThreadId = draft.threadId || '';
       let previousRunId = '';
@@ -2798,6 +3181,7 @@ export async function runDraft(
   }
 
   if (pre.reused) {
+    if (simpleReadonly) cleanupSimpleDir(autoRun.isolatedCwd);
     return {
       reused: true,
       run: publicRun(pre.run),
@@ -2817,7 +3201,17 @@ export async function runDraft(
   let run;
   try {
     run = await core.orchestrator.start(pre.compiled.startInput, { runId: pre.runId });
+    if (simpleReadonly) {
+      try {
+        core.store?.updateRun?.(run.id, { simpleRun: true });
+      } catch {
+        /* 兼容假/嵌入式 store：至少内存对象带上标记 */
+      }
+      run.simpleRun = true;
+      scheduleSimpleDirCleanup(core, run.id, autoRun.isolatedCwd);
+    }
   } catch (error) {
+    if (simpleReadonly) cleanupSimpleDir(autoRun.isolatedCwd);
     try {
       await core.drafts.withLock(() => {
         const cur = core.drafts.get(id);
@@ -2964,8 +3358,10 @@ export async function runDraft(
             autoRun: true,
             autoRunReason: autoRun.reason || 'simple',
             autoRunSource: autoRun.source || 'llm',
+            ...(autoRun.readonly === true ? { readonly: true } : {}),
           }
         : {}),
+      ...(simpleReadonly ? { simpleRun: true } : {}),
     },
   });
   publish(

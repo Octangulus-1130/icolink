@@ -88,6 +88,7 @@ export function createRunStreamController(ctx) {
 
 function resetStage() {
   onRunCleared();
+  document.body.classList.remove('is-simple-run');
   // 台上这一幕要被换掉了，任何还在飞的 loadRun 立刻作废：否则它回来之后会
   // 把刚发起的新会话覆盖成那份旧存档。
   state.loadSeq += 1;
@@ -281,6 +282,11 @@ async function sendFollowup(prompt) {
 }
 
 async function send() {
+  // G4.1：规划请求进行中，发送位就是「取消规划」；取消后输入内容保留，可直接重发。
+  if (state.draftPlan?.phase === 'submitting') {
+    if (typeof planCard?.cancelPlanning === 'function') planCard.cancelPlanning();
+    return;
+  }
   if (!canSend()) {
     const activeNow = Boolean(state.run) && !TERMINAL.has(String(state.run.state || ''));
     if (!state.selected.size && !activeNow) toast(t('先勾选至少一个 Harness。'), 'error');

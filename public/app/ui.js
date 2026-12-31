@@ -435,6 +435,9 @@ export const ui = {
   setPlannerApiBase: document.getElementById('set-planner-api-base'),
   setPlannerApiModel: document.getElementById('set-planner-api-model'),
   setPlannerApiKey: document.getElementById('set-planner-api-key'),
+  setPlannerKeyStatus: document.getElementById('set-planner-key-status'),
+  plannerClearKeyBtn: document.getElementById('planner-clear-key-btn'),
+  plannerClearKeyCancel: document.getElementById('planner-clear-key-cancel'),
   plannerTestBtn: document.getElementById('planner-test-btn'),
   setPlannerNote: document.getElementById('set-planner-note'),
   setConcurrent: document.getElementById('set-concurrent'),
@@ -643,18 +646,67 @@ export function renderSavedWorkspaceRoots(ctx) {
       .toLowerCase();
   const active = norm(ui.wsCwd?.value || state.cwd || '');
   const frag = document.createDocumentFragment();
+  // 当前目录若因 8 个根上限未单独保存，也在清单顶部明确显示为当前项（不占根名额、不可移除）。
+  if (state.cwd && !roots.some((root) => norm(root) === norm(state.cwd))) {
+    const li = document.createElement('li');
+    li.className = 'ws-saved-item is-active is-current-only';
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'ws-saved-pick';
+    pick.title = state.cwd;
+    pick.setAttribute('aria-label', t('当前工作目录：{path}', { path: state.cwd }));
+    const shortName =
+      String(state.cwd)
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop() || state.cwd;
+    const nameEl = document.createElement('strong');
+    nameEl.className = 'ws-saved-name';
+    nameEl.textContent = shortName;
+    const path = document.createElement('code');
+    path.className = 'ws-saved-path';
+    path.textContent = state.cwd;
+    const badge = document.createElement('span');
+    badge.className = 'ws-saved-current';
+    badge.textContent = t('当前');
+    pick.append(nameEl, badge, path);
+    pick.addEventListener('click', () => {
+      if (!ui.wsCwd) return;
+      ui.wsCwd.value = state.cwd;
+      ui.wsCwd.title = state.cwd;
+      ui.wsCwd.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    li.append(pick);
+    frag.append(li);
+  }
   for (const root of roots) {
     const li = document.createElement('li');
     li.className = 'ws-saved-item';
-    if (active && norm(root) === active) li.classList.add('is-active');
+    const isActive = Boolean(active && norm(root) === active);
+    if (isActive) li.classList.add('is-active');
     const pick = document.createElement('button');
     pick.type = 'button';
     pick.className = 'ws-saved-pick';
     pick.title = root;
     pick.setAttribute('aria-label', t('切换到工作目录：{path}', { path: root }));
+    const shortName =
+      String(root)
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop() || root;
+    const nameEl = document.createElement('strong');
+    nameEl.className = 'ws-saved-name';
+    nameEl.textContent = shortName;
     const path = document.createElement('code');
     path.className = 'ws-saved-path';
     path.textContent = root;
+    pick.append(nameEl);
+    if (isActive) {
+      const badge = document.createElement('span');
+      badge.className = 'ws-saved-current';
+      badge.textContent = t('当前');
+      pick.append(badge);
+    }
     pick.append(path);
     pick.addEventListener('click', () => {
       if (!ui.wsCwd) return;
@@ -686,6 +738,7 @@ export function fillWorkspaceForm(ctx) {
   const { state, ui } = ctx;
   const roots = state.settings?.workspaceRoots || [];
   ui.wsCwd.value = state.cwd || roots[0] || '';
+  ui.wsCwd.title = ui.wsCwd.value;
   ui.wsNote.textContent = '';
   ui.wsCwdNote.textContent = '';
   ui.wsCwdNote.classList.remove('is-error');
@@ -695,7 +748,10 @@ export function fillWorkspaceForm(ctx) {
 
 export function bindWorkspacePicker(ctx) {
   const { ui } = ctx;
-  ui.wsCwd?.addEventListener('input', () => syncWorkspaceValidity(ctx));
+  ui.wsCwd?.addEventListener('input', () => {
+    ui.wsCwd.title = ui.wsCwd.value;
+    syncWorkspaceValidity(ctx);
+  });
   if (!canPickDirectory()) return;
   if (ui.wsCwdPick) ui.wsCwdPick.hidden = false;
   const report = (error) => ctx.notify(ctx.errorText(error) || String(error), 'error');

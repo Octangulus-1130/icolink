@@ -332,8 +332,9 @@ export function makeCore(dir, { settings = {} } = {}) {
           {
             prompt: input.prompt || '续规划运行',
             mode: input.mode || 'lead',
+            simpleReadonly: input.simpleReadonly === true,
             cwd: input.cwd || dir,
-            workspace: input.workspace || input.cwd || dir,
+            workspace: input.workspace !== undefined ? input.workspace : input.cwd || dir,
             projectId: input.projectId || '',
             harnessIds: input.harnessIds || HARNESSES,
             threadId: input.thread?.id,
@@ -365,6 +366,20 @@ export function makeCore(dir, { settings = {} } = {}) {
         });
         store.updateRun(run.id, { state: 'RUNNING', startedAt: now });
         const completedSummary = String(input.continuation?.completed?.[0]?.summary || '').slice(0, 40);
+        const delayedOutputs = [];
+        const markGraphDone = () => {
+          store.updateRun(run.id, {
+            graph: {
+              ...input.graph,
+              tasks: input.graph.tasks.map((task) => ({
+                ...task,
+                status: 'COMPLETED',
+                output: `已按新要求完成：${task.title || task.id}`,
+              })),
+              ok: true,
+            },
+          });
+        };
         for (const task of input.graph.tasks) {
           const harnessId = task.assignedHarness || HARNESSES[0];
           const step = store.addStep(run.id, {
@@ -378,6 +393,11 @@ export function makeCore(dir, { settings = {} } = {}) {
           const output = `已按新要求完成：${task.title || task.id}${
             completedSummary ? `（沿用已完成成果：${completedSummary}）` : ''
           }`;
+          // 简单只读直跑多在毫秒级完成：把输出推迟到 SSE 连接后再发，保证结果正文真的到达前端。
+          if (input.simpleReadonly === true) {
+            delayedOutputs.push({ stepId: step.id, output });
+            continue;
+          }
           store.appendOutput(run.id, step.id, output, 'out');
           store.updateStep(run.id, step.id, {
             state: 'COMPLETED',
@@ -386,17 +406,33 @@ export function makeCore(dir, { settings = {} } = {}) {
             durationMs: 24,
           });
         }
-        store.updateRun(run.id, {
-          graph: {
-            ...input.graph,
-            tasks: input.graph.tasks.map((task) => ({
-              ...task,
-              status: 'COMPLETED',
-              output: `已按新要求完成：${task.title || task.id}`,
-            })),
-            ok: true,
-          },
-        });
+        markGraphDone();
+        if (input.simpleReadonly === true) {
+          setTimeout(() => {
+            try {
+              for (const item of delayedOutputs) {
+                store.appendOutput(run.id, item.stepId, item.output, 'out');
+                store.updateStep(run.id, item.stepId, {
+                  state: 'COMPLETED',
+                  output: item.output,
+                  endedAt: new Date().toISOString(),
+                  durationMs: 24,
+                });
+              }
+              markGraphDone();
+              setTimeout(() => {
+                try {
+                  store.finishRun(run.id, 'COMPLETED', '', 'ok');
+                } catch {
+                  /* ignore */
+                }
+              }, 60);
+            } catch {
+              /* ignore */
+            }
+          }, 140);
+          return store.get(run.id);
+        }
         setTimeout(() => {
           try {
             store.finishRun(run.id, 'COMPLETED', '', 'ok');

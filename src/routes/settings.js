@@ -12,7 +12,7 @@ import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { applyBaseline, baselineSummary, restoreBaseline } from '../safety-baseline.js';
 import { probeLimitRuntime } from '../sandbox/limits.js';
-import { sanitizePlannerApiConfig, testPlannerConnection } from '../planner/api.js';
+import { sanitizePlannerApiConfig, testPlannerConnection, plannerApiHost } from '../planner/api.js';
 
 function sanitizeKeyInput(value) {
   if (typeof value !== 'string') return undefined;
@@ -178,6 +178,7 @@ export function createSettingsRoutes({ core, publicHarness }) {
         timeoutMs: apiInput.timeoutMs,
       };
       const safeApi = sanitizePlannerApiConfig(api);
+      const savedApi = sanitizePlannerApiConfig(core.config.settings?.planner?.llm?.api || {});
       const keyProvided =
         Object.prototype.hasOwnProperty.call(body || {}, 'apiKey') ||
         Object.prototype.hasOwnProperty.call(apiInput || {}, 'apiKey');
@@ -192,7 +193,10 @@ export function createSettingsRoutes({ core, publicHarness }) {
             code: 'planner_key_invalid',
             provider: safeApi.provider,
             model: safeApi.model,
+            host: plannerApiHost(safeApi.baseUrl),
+            hasKey: false,
             durationMs: 0,
+            tokens: null,
           },
           'failed',
         );
@@ -206,11 +210,38 @@ export function createSettingsRoutes({ core, publicHarness }) {
         });
         return true;
       }
-      const key = inlineKey
-        ? inlineKey
-        : typeof core.config.plannerApiKey === 'function'
-          ? core.config.plannerApiKey()
-          : '';
+      const storedKey = typeof core.config.plannerApiKey === 'function' ? core.config.plannerApiKey() : '';
+      const hasInline = Boolean(inlineKey);
+      const sameSavedBaseUrl = Boolean(safeApi.baseUrl) && safeApi.baseUrl === savedApi.baseUrl;
+      // G4.3：没有重新输入 Key 时，已保存的旧 Key 只能用于已保存的 Base URL，
+      // 绝不拿旧 Key 去请求新 host（或新地址），避免地址被改动后密钥被带到别处。
+      if (!hasInline && storedKey && !sameSavedBaseUrl) {
+        plannerAudit(
+          core,
+          'planner.api_tested',
+          {
+            ok: false,
+            code: 'planner_key_required',
+            provider: safeApi.provider || '',
+            model: safeApi.model || '',
+            host: plannerApiHost(safeApi.baseUrl),
+            hasKey: false,
+            durationMs: 0,
+            tokens: null,
+          },
+          'failed',
+        );
+        sendJson(res, 200, {
+          ok: false,
+          code: 'planner_key_required',
+          message: '更换了 API 地址，请重新输入 API Key 后再测试',
+          durationMs: 0,
+          provider: safeApi.provider || '',
+          model: safeApi.model || '',
+        });
+        return true;
+      }
+      const key = hasInline ? inlineKey : storedKey;
       const result = await testPlannerConnection({
         api,
         apiKey: key,
@@ -224,7 +255,10 @@ export function createSettingsRoutes({ core, publicHarness }) {
           code: result.code || '',
           provider: safeApi.provider || '',
           model: safeApi.model || '',
+          host: plannerApiHost(safeApi.baseUrl),
+          hasKey: Boolean(key),
           durationMs: Number(result.durationMs) || 0,
+          tokens: result.tokens ?? null,
         },
         result.ok === true ? 'ok' : 'failed',
       );
@@ -280,6 +314,31 @@ export function createSettingsRoutes({ core, publicHarness }) {
           resolvedCwd = '';
         }
       }
+      // G4.3：切换 Base URL 到不同 host（含部分 PATCH 让 api 回落到默认 host）时必须同时提供新的
+      // API Key；同 host 路径变更可沿用旧 Key。校验在写入任何配置/密钥之前，拒绝时不留半保存状态，
+      // 也绝不把旧 Key 带到新 host。
+      const beforePlannerApi = sanitizePlannerApiConfig(beforePlanner?.llm?.api || {});
+      if (Object.prototype.hasOwnProperty.call(settingsPatch, 'planner')) {
+        const incomingPlanner =
+          settingsPatch.planner &&
+          typeof settingsPatch.planner === 'object' &&
+          !Array.isArray(settingsPatch.planner)
+            ? settingsPatch.planner
+            : {};
+        const incomingLlm =
+          incomingPlanner.llm &&
+          typeof incomingPlanner.llm === 'object' &&
+          !Array.isArray(incomingPlanner.llm)
+            ? incomingPlanner.llm
+            : {};
+        const candidateApi = sanitizePlannerApiConfig(incomingLlm.api);
+        const beforeHost = plannerApiHost(beforePlannerApi.baseUrl);
+        const nextHost = plannerApiHost(candidateApi.baseUrl);
+        const incomingKey = plannerKeyPresent && typeof plannerKey === 'string' ? plannerKey.trim() : '';
+        if (nextHost !== beforeHost && !incomingKey) {
+          throw new HttpError(400, '更换了 API 地址，请重新输入 API Key 后再保存', 'planner_key_required');
+        }
+      }
       const settings = core.config.updateSettings(settingsPatch);
       if (plannerKeyPresent && plannerKey !== undefined) {
         core.config.setSecret?.('ICOLINK_PLANNER_API_KEY', plannerKey);
@@ -293,6 +352,7 @@ export function createSettingsRoutes({ core, publicHarness }) {
           harnessId: llm.harnessId || '',
           provider: llm.api?.provider || '',
           model: llm.api?.model || '',
+          host: plannerApiHost(llm.api?.baseUrl),
           timeoutMs: Number(llm.timeoutMs) || 0,
           hasApiKey: Boolean(
             typeof core.config.plannerApiKey === 'function' ? core.config.plannerApiKey() : '',

@@ -10,7 +10,18 @@ import { getModule } from '../modules/registry.js';
 import { normalizeNode } from '../drafts/schema.js';
 import { validateDraftGraph } from '../drafts/validate.js';
 import { NODE_ID_RE, RESERVED_NODE_IDS } from '../drafts/schema.js';
-import { MAX_ASK_USER_NODES, validateAskUserSpec } from '../ask-user.js';
+import {
+  ASK_USER_OPTION_DESC_MAX,
+  ASK_USER_OPTION_ID_RE,
+  ASK_USER_OPTION_LABEL_MAX,
+  ASK_USER_OPTION_MAX,
+  ASK_USER_OPTION_MIN,
+  ASK_USER_QUESTION_MAX,
+  ASK_USER_TIMEOUT_MAX,
+  ASK_USER_TIMEOUT_MIN,
+  MAX_ASK_USER_NODES,
+  validateAskUserSpec,
+} from '../ask-user.js';
 
 const TOP_KEYS = new Set(['title', 'summary', 'rationale', 'nodes', 'moduleIds', 'warnings']);
 const NODE_KEYS = new Set([
@@ -352,6 +363,196 @@ function validateStructuredNode(raw, index, ctx, state) {
     return { node };
   }
   return { node: { ...raw, kind } };
+}
+
+const ASK_USER_SPEC_KEYS = [
+  'question',
+  'options',
+  'allowMultiple',
+  'allowFreeText',
+  'recommendedId',
+  'timeoutMs',
+  'onTimeout',
+];
+
+function cleanHumanField(value, max) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim();
+}
+
+/** 清理单个 ask_user：缺问题时从 title/description 提炼（≤500），无可用文字则标记删除；
+ *  options 非法/重复/推荐越界时删掉非法项或回退自由输入；仅做格式规范化，不碰安全字段。 */
+function repairAskUserNode(raw) {
+  const hasNested = plainObject(raw.askUser);
+  const top = {};
+  for (const key of ASK_USER_SPEC_KEYS) if (raw[key] !== undefined) top[key] = raw[key];
+  const source = hasNested ? { ...top, ...raw.askUser } : top;
+  const node = { ...raw };
+  for (const key of ASK_USER_SPEC_KEYS) delete node[key];
+  delete node.askUser;
+  let question = sanitizeHumanText(source.question, ASK_USER_QUESTION_MAX);
+  if (!question) {
+    question =
+      sanitizeHumanText(raw.title, ASK_USER_QUESTION_MAX) ||
+      sanitizeHumanText(raw.description, ASK_USER_QUESTION_MAX) ||
+      '';
+  }
+  if (!question) return { delete: true };
+  node.question = question;
+  let options = [];
+  if (Array.isArray(source.options)) {
+    const seenIds = new Set();
+    const seenLabels = new Set();
+    for (const item of source.options) {
+      if (!plainObject(item)) continue;
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      const label =
+        typeof item.label === 'string' ? cleanHumanField(item.label, ASK_USER_OPTION_LABEL_MAX) : '';
+      if (!id || !ASK_USER_OPTION_ID_RE.test(id) || !label) continue;
+      const labelKey = label.toLowerCase();
+      if (seenIds.has(id) || seenLabels.has(labelKey)) continue;
+      const option = { id, label };
+      if (typeof item.description === 'string') {
+        const description = cleanHumanField(item.description, ASK_USER_OPTION_DESC_MAX);
+        if (description) option.description = description;
+      }
+      seenIds.add(id);
+      seenLabels.add(labelKey);
+      options.push(option);
+      if (options.length >= ASK_USER_OPTION_MAX) break;
+    }
+  }
+  if (options.length < ASK_USER_OPTION_MIN) options = [];
+  node.options = options;
+  node.allowMultiple = source.allowMultiple === true;
+  node.allowFreeText = options.length === 0 ? true : source.allowFreeText !== false;
+  const recommended = typeof source.recommendedId === 'string' ? source.recommendedId.trim() : '';
+  if (recommended && options.some((item) => item.id === recommended)) {
+    node.recommendedId = recommended;
+  } else {
+    delete node.recommendedId;
+  }
+  let timeoutMs = 0;
+  if (source.timeoutMs !== undefined && source.timeoutMs !== null && source.timeoutMs !== '') {
+    const value = Number(source.timeoutMs);
+    if (
+      Number.isInteger(value) &&
+      (value === 0 || (value >= ASK_USER_TIMEOUT_MIN && value <= ASK_USER_TIMEOUT_MAX))
+    ) {
+      timeoutMs = value;
+    }
+  }
+  node.timeoutMs = timeoutMs;
+  node.onTimeout = source.onTimeout === 'remind' ? 'remind' : 'cancel';
+  return { node };
+}
+
+/** 规范化非 ask_user 节点的缺失/过短人字段（不改变安全字段与类型错误，留给严格校验拒绝）。 */
+function repairHumanNode(raw) {
+  if (!plainObject(raw)) return raw;
+  const node = { ...raw };
+  const kind = typeof raw.kind === 'string' ? raw.kind.trim() : 'agent';
+  let title = typeof raw.title === 'string' ? cleanHumanField(raw.title, 4000) : '';
+  const desc = typeof raw.description === 'string' ? cleanHumanField(raw.description, 4000) : '';
+  if (!title && desc) title = sanitizeHumanText(desc, 60);
+  if (title) node.title = title;
+  if (
+    ['agent', 'verify', 'review'].includes(kind) &&
+    (raw.description === undefined || (typeof raw.description === 'string' && !desc.trim())) &&
+    title
+  ) {
+    node.description = `${title}：说明具体做法、步骤与交付结果`;
+  }
+  return node;
+}
+
+/**
+ * G4.1 安全修复/清理 LLM 结构化计划：只做格式与缺失人字段的规范化，
+ * 不触碰禁止字段/未知字段/Harness 子集/复核独立性/节点上限等安全边界。
+ * 修复后仍需通过 validateStructuredPlan 严格校验；仍非法才由调用方回退。
+ */
+export function repairStructuredPlan(parsed) {
+  if (!plainObject(parsed)) return parsed;
+  if (findForbidden(parsed)) return parsed;
+  if (!Array.isArray(parsed.nodes) || parsed.nodes.length > 32) return parsed;
+  const plan = { ...parsed };
+  let title = typeof parsed.title === 'string' ? cleanHumanField(parsed.title, 4000) : '';
+  if (title.length > 60) title = sanitizeHumanText(title, 60);
+  if (!title) {
+    title =
+      sanitizeHumanText(parsed.summary, 60) ||
+      (typeof parsed.rationale === 'string' ? sanitizeHumanText(parsed.rationale, 60) : '') ||
+      (plainObject(parsed.rationale) ? sanitizeHumanText(parsed.rationale.summary, 60) : '') ||
+      '';
+  }
+  if (!title && parsed.nodes[0] && plainObject(parsed.nodes[0])) {
+    title = sanitizeHumanText(repairHumanNode(parsed.nodes[0]).title, 60);
+  }
+  if (title) plan.title = title;
+  const deleted = new Map();
+  const nodes = [];
+  for (const raw of parsed.nodes) {
+    if (!plainObject(raw)) {
+      nodes.push(raw);
+      continue;
+    }
+    const kind = typeof raw.kind === 'string' ? raw.kind.trim() : 'agent';
+    if (kind === 'ask_user') {
+      const repaired = repairAskUserNode(raw);
+      if (repaired.delete) {
+        const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+        const deps = Array.isArray(raw.dependencies)
+          ? raw.dependencies.filter((item) => typeof item === 'string')
+          : [];
+        if (id) deleted.set(id, deps);
+        continue;
+      }
+      nodes.push(repaired.node);
+    } else {
+      nodes.push(repairHumanNode(raw));
+    }
+  }
+  if (!deleted.size) {
+    plan.nodes = nodes;
+    return plan;
+  }
+  const resolveDeps = (id, seen = new Set()) => {
+    if (!deleted.has(id) || seen.has(id)) return [];
+    seen.add(id);
+    const out = [];
+    for (const dep of deleted.get(id)) {
+      if (deleted.has(dep)) out.push(...resolveDeps(dep, seen));
+      else out.push(dep);
+    }
+    return out;
+  };
+  plan.nodes = nodes.map((node) => {
+    if (!plainObject(node) || !Array.isArray(node.dependencies)) return node;
+    let changed = false;
+    const next = [];
+    const seen = new Set();
+    for (const dep of node.dependencies) {
+      if (deleted.has(dep)) {
+        changed = true;
+        for (const resolved of resolveDeps(dep)) {
+          if (resolved !== node.id && !seen.has(resolved)) {
+            seen.add(resolved);
+            next.push(resolved);
+          }
+        }
+      } else if (!seen.has(dep)) {
+        seen.add(dep);
+        next.push(dep);
+      }
+    }
+    return changed ? { ...node, dependencies: next } : node;
+  });
+  return plan;
 }
 
 /**

@@ -4483,6 +4483,56 @@ const EN = {
     'Planner model lives in Settings → Run & Execute → Planner model: choose an installed local model or your own OpenAI-compatible API (DeepSeek / OpenAI / custom Base URL + model name + API key), change the timeout and test the connection; the API key is write-only and never shown. On first use a non-modal welcome card appears in the empty session area to connect an API, use a local model, or skip for now; you can change it later.',
   '输入区下方的工作目录标签只显示目录名、完整路径在悬停提示里；点开可填已保存根的子目录或新目录，保存时由服务端校验目录存在且允许，不存在或范围过宽会在弹窗内联报错且不改当前目录；刷新后保持当前目录。':
     'The working-directory label below the composer shows only the folder name, with the full path in the tooltip; click it to enter a subfolder of a saved root or a new folder. Saving validates on the server that the folder exists and is allowed; missing or overly broad paths show an inline error and keep the current folder; the folder persists across reloads.',
+  '正在理解你的需求…': 'Understanding your request…',
+  '正在规划步骤…': 'Planning the steps…',
+  '正在把需求整理成可确认的计划，可随时取消。':
+    'Turning your request into a reviewable plan; you can cancel at any time.',
+  取消规划: 'Cancel planning',
+  取消正在进行的规划: 'Cancel the planning request in progress',
+  已取消规划: 'Planning cancelled',
+  '已取消规划，可直接重新发送。': 'Planning cancelled. You can send again right away.',
+  收起描述: 'Collapse description',
+  展开描述: 'Expand description',
+  '输入 API Key（保存后不再显示）': 'Enter API key (never shown after saving)',
+  仅测试连接: 'Test connection only',
+  '在对应平台控制台创建 API Key 后粘贴到这里。':
+    'Create an API key in the provider console, then paste it here.',
+  '规划总等待上限（秒）': 'Total planning wait limit (seconds)',
+  '已配置（保存后不再显示，可随时清除）': 'Configured (never shown again; can be cleared anytime)',
+  '清除已保存的 Key': 'Clear saved key',
+  '确认清除已保存的 Key？': 'Confirm clearing the saved key?',
+  '已清除已保存的 API Key，模型名和地址保持不变。':
+    'Saved API key cleared; model name and URL are unchanged.',
+  '已清除已保存的 API Key': 'Saved API key cleared',
+  '更换 API 主机时必须重新输入 Key；同一主机修改路径可沿用。':
+    'Changing the API host requires re-entering the key; changing only the path on the same host can keep it.',
+  '只对明确单步、只读问答或纯文本变换生效，并在隔离的临时空目录里只读运行、不接触你的项目与材料；任何带动作、文件、桌面、消息、命令、下载或代码的请求仍需先确认计划。':
+    'Applies only to clearly single-step, read-only questions or pure text transformations, run read-only in an isolated empty temporary folder without touching your project or materials; any request involving actions, files, desktop, messages, commands, downloads, or code still requires plan confirmation.',
+  '当前工作目录：{path}': 'Current working directory: {path}',
+  '更换了 API 地址，请重新输入 API Key 后再测试': 'The API URL changed; re-enter the API key before testing.',
+  '更换了 API 地址，请重新输入 API Key 后再保存': 'The API URL changed; re-enter the API key before saving.',
+  '没有创建安全的只读运行环境，请点「确认并运行」手动确认。':
+    'Could not create a safe read-only environment; click “Confirm and run” to confirm manually.',
+  '规划模型响应超时，已先用通用多步流程；可在设置里更换规划模型或重试。':
+    'The planner model timed out, so a general multi-step plan is used for now; change the planner model in Settings or retry.',
+  '规划模型鉴权失败，已先用通用多步流程；请在设置里检查 API Key 或重试。':
+    'Planner model authentication failed, so a general multi-step plan is used for now; check the API key in Settings or retry.',
+  '还没有配置规划模型密钥，已先用通用多步流程；请去设置里完成规划模型配置或重试。':
+    'No planner model key is configured, so a general multi-step plan is used for now; finish planner setup in Settings or retry.',
+  '连接规划模型失败，已先用通用多步流程；请检查网络、地址或更换规划模型后重试。':
+    'Could not connect to the planner model, so a general multi-step plan is used for now; check the network/URL or change the planner model and retry.',
+  '规划模型返回的内容格式不符合要求，已先用通用多步流程；可重试或更换规划模型。':
+    'The planner model returned an unusable format, so a general multi-step plan is used for now; retry or change the planner model.',
+  '规划预算不足，已先用通用多步流程；请调整预算或更换规划模型后重试。':
+    'The planning budget is insufficient, so a general multi-step plan is used for now; adjust the budget or change the planner model and retry.',
+  '没有可用的本机规划模型，已先用通用多步流程；请去设置里选择或接入规划模型。':
+    'No local planner model is available, so a general multi-step plan is used for now; choose or connect a planner model in Settings.',
+  '已取消规划，已先用通用多步流程；可直接重试或重新发送。':
+    'Planning was cancelled; a general multi-step plan is used for now and you can retry or send again.',
+  '复杂任务已先用通用多步流程；可重试或去设置里更换规划模型。':
+    'The complex task is using a general multi-step flow for now; retry or change the planner model in Settings.',
+  '规划模型暂时不可用，已先用通用多步流程；可在设置里更换规划模型或重试。':
+    'The planner model is temporarily unavailable, so a general multi-step plan is used for now; change the planner model in Settings or retry.',
 };
 
 let locale = 'zh';

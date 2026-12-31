@@ -251,6 +251,7 @@ export {};
  * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode
+ * @property {boolean} [simpleRun] G4.2 简单只读直跑标记（隔离临时 cwd、不接触用户材料）
  * @property {string|null} parentRunId
  * @property {object|null} resumedFrom
  * @property {object|null} branchOf

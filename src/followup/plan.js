@@ -5,6 +5,7 @@
  */
 /* eslint-disable complexity, max-lines-per-function -- 续规划核心集中处理 LLM 主规划/严格校验/确定性多级回退，顺序对照 spec。 */
 import { nowIso } from '../util.js';
+import { HttpError } from '../security.js';
 import { validateDraftGraph } from '../drafts/validate.js';
 import { callPlannerLlm } from '../planner/llm.js';
 import { sanitizeHumanText } from '../planner/structured.js';
@@ -58,7 +59,11 @@ export async function rosterFor(core) {
 }
 
 /** 续规划规划器：优先 LLM 一次（严格白名单校验），失败/关闭/不合法统一回退确定性最小续规划。 */
-export async function planContinuation(core, { run, instruction, completed, allowed, roster }) {
+export async function planContinuation(
+  core,
+  { run, instruction, completed, allowed, roster, signal = null, deadlineAt = 0 },
+) {
+  if (signal?.aborted) throw new HttpError(499, '已取消规划', 'planner_cancelled');
   const deterministic = () =>
     buildDeterministicContinuationNodes(run, {
       instruction,
@@ -128,6 +133,17 @@ export async function planContinuation(core, { run, instruction, completed, allo
     roster: llmRoster,
     capabilityProfiles: core?.config?.capabilityProfiles?.() || {},
     scores: null,
+    signal: signal || null,
+    deadlineAt:
+      Number(deadlineAt) ||
+      Date.now() +
+        Math.max(
+          3000,
+          Math.min(
+            120_000,
+            Number(settings?.llm?.totalTimeoutMs) || Number(settings?.llm?.timeoutMs) || 75_000,
+          ),
+        ),
     materials: [],
     target: {
       projectId: run.projectId || '',
@@ -157,9 +173,20 @@ export async function planContinuation(core, { run, instruction, completed, allo
   };
   let llmResult = null;
   try {
-    llmResult = await callPlannerLlm({ core, request, ctx, harnessId: llmHarness });
+    llmResult = await callPlannerLlm({
+      core,
+      request,
+      ctx,
+      harnessId: llmHarness,
+      signal: signal || null,
+      deadlineAt: request.deadlineAt,
+    });
   } catch (error) {
+    if (signal?.aborted) throw new HttpError(499, '已取消规划', 'planner_cancelled');
     llmResult = { ok: false, reason: 'error', message: String(error?.message || error).slice(0, 200) };
+  }
+  if (signal?.aborted || llmResult?.reason === 'cancelled') {
+    throw new HttpError(499, '已取消规划', 'planner_cancelled');
   }
   if (llmResult?.ok) {
     const completedIds = new Set(completed.map((item) => item.id));

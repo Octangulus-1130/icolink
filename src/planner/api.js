@@ -87,6 +87,17 @@ export function plannerApiDisplayName(api) {
   return `${preset.label} · ${model}`;
 }
 
+/** 审计只记 host（含端口），不记路径、查询串或密钥。 */
+export function plannerApiHost(baseUrl) {
+  const clean = sanitizePlannerBaseUrl(baseUrl);
+  if (!clean) return '';
+  try {
+    return new URL(clean).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 export function plannerApiEndpoint(api) {
   const cfg = sanitizePlannerApiConfig(api);
   const base = cfg.baseUrl;
@@ -152,6 +163,8 @@ export async function callPlannerApi({
   timeoutMs,
   fetchImpl = null,
   maxResponseBytes = PLANNER_API_MAX_RESPONSE_BYTES,
+  signal = null,
+  maxTokens = null,
 } = {}) {
   const cfg = sanitizePlannerApiConfig(api);
   const key = typeof apiKey === 'string' ? apiKey.trim() : '';
@@ -161,17 +174,30 @@ export async function callPlannerApi({
   const model = cfg.model || PLANNER_API_PROVIDERS[cfg.provider]?.defaultModel || '';
   if (!model) return { ok: false, code: 'bad_request', message: '请填写规划 API 的模型名' };
   const effectiveTimeout = clampTimeout(timeoutMs, cfg.timeoutMs);
+  if (signal?.aborted) {
+    return { ok: false, code: 'cancelled', message: '已取消规划', durationMs: 0 };
+  }
   const controller = new AbortController();
   let timeoutResolve = null;
+  let timedOut = false;
+  let cancelled = false;
   const watchdog = new Promise((resolve) => {
     timeoutResolve = resolve;
   });
   const timer = setTimeout(() => {
+    timedOut = true;
     controller.abort();
     timeoutResolve?.({ ok: false, watchdog: true });
   }, effectiveTimeout);
+  const onAbort = () => {
+    cancelled = true;
+    controller.abort();
+    timeoutResolve?.({ ok: false, cancelled: true });
+  };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
   const started = Date.now();
   const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
+  const tokenLimit = Number(maxTokens);
   const body = {
     model,
     messages: [
@@ -180,6 +206,9 @@ export async function callPlannerApi({
     ],
     temperature: 0,
     stream: false,
+    ...(Number.isFinite(tokenLimit) && tokenLimit > 0
+      ? { max_tokens: Math.max(1, Math.min(4096, Math.round(tokenLimit))) }
+      : {}),
     ...(cfg.provider === 'custom' ? {} : { response_format: { type: 'json_object' } }),
   };
   try {
@@ -202,6 +231,9 @@ export async function callPlannerApi({
     const durationMs = Date.now() - started;
     if (res?.watchdog === true) {
       return { ok: false, code: 'timeout', message: '规划 API 响应超时', durationMs };
+    }
+    if (res?.cancelled === true) {
+      return { ok: false, code: 'cancelled', message: '已取消规划', durationMs };
     }
     const status = Number(res?.status) || 0;
     if (status >= 300 && status < 400) {
@@ -252,16 +284,20 @@ export async function callPlannerApi({
     };
   } catch (error) {
     const durationMs = Date.now() - started;
-    if (controller.signal.aborted || error?.name === 'AbortError') {
+    if (cancelled || signal?.aborted) {
+      return { ok: false, code: 'cancelled', message: '已取消规划', durationMs };
+    }
+    if (timedOut || controller.signal.aborted || error?.name === 'AbortError') {
       return { ok: false, code: 'timeout', message: '规划 API 响应超时', durationMs };
     }
     return { ok: false, code: 'error', message: '无法连接规划 API，请检查网络和地址', durationMs };
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
 
-export async function testPlannerConnection({ api, apiKey, fetchImpl, timeoutMs } = {}) {
+export async function testPlannerConnection({ api, apiKey, fetchImpl, timeoutMs, signal } = {}) {
   const result = await callPlannerApi({
     api,
     apiKey,
@@ -269,6 +305,7 @@ export async function testPlannerConnection({ api, apiKey, fetchImpl, timeoutMs 
     user: '请返回 {"ok":true}',
     timeoutMs: timeoutMs || 15_000,
     ...(fetchImpl ? { fetchImpl } : {}),
+    ...(signal ? { signal } : {}),
   });
   if (!result.ok) return { ok: false, code: result.code || 'error', message: result.message || '连接失败' };
   let parsedOk = false;
@@ -287,6 +324,7 @@ export async function testPlannerConnection({ api, apiKey, fetchImpl, timeoutMs 
     durationMs: result.durationMs || 0,
     provider: result.provider,
     model: result.model,
+    tokens: result.usage?.tokens ?? null,
   };
 }
 
@@ -294,6 +332,8 @@ export function plannerApiFailureMessage(code) {
   switch (code) {
     case 'no_key':
       return '还没有配置规划 API 密钥';
+    case 'cancelled':
+      return '已取消规划';
     case 'timeout':
       return '规划 API 响应超时';
     case 'unauthorized':

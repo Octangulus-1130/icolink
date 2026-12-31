@@ -1586,10 +1586,11 @@ function syncRunControls() {
   } else {
     ui.stopBtn.removeAttribute('title');
   }
+  const planning = state.draftPlan?.phase === 'submitting';
   if (ui.sendBtn) {
     ui.sendBtn.hidden = false;
-    ui.sendBtn.disabled = !canSend();
-    ui.sendBtn.title = viewedActive ? t('可继续追问或调整要求') : '';
+    ui.sendBtn.disabled = planning ? false : !canSend();
+    ui.sendBtn.title = planning ? t('取消正在进行的规划') : viewedActive ? t('可继续追问或调整要求') : '';
   }
   // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
   if (ui.newBtn) ui.newBtn.disabled = false;

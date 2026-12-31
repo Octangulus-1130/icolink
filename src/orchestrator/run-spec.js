@@ -23,7 +23,7 @@ import {
 import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
 import { sanitizeThreadRefs } from '../thread-refs.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
-import { HttpError, assertCwd } from '../security.js';
+import { HttpError, assertCwd, isIsolatedSimpleCwd, resolveExistingDir } from '../security.js';
 import { buildCrossProjectPrompt } from './prompts.js';
 import { RunBudget } from '../budget.js';
 import { pickBudgetProject, resolveEffectiveBudget } from '../budget-preflight.js';
@@ -86,9 +86,13 @@ function selectHarnesses(input, config) {
  * 已有的实现，这里只决定调用顺序——顺序本身就是校验顺序。
  */
 function resolveScope(input, { config, projects }) {
-  const prompt = String(input.prompt || '').trim();
-  if (!prompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
-  if (prompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
+  const rawPrompt = String(input.prompt || '').trim();
+  if (!rawPrompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
+  if (rawPrompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
+  // G4.2：简单只读直跑只在真正交给 CLI 的执行提示前加只读约束；run.prompt 保留用户原话。
+  const readonlyPrefix =
+    input.simpleReadonly === true && typeof input.readonlyPrefix === 'string' ? input.readonlyPrefix : '';
+  const prompt = readonlyPrefix ? `${readonlyPrefix}${rawPrompt}` : rawPrompt;
 
   // 图与模式的解析在 orchestrator/admission.js：有图一律 lead，图必须先校验。
   const { graph, mode } = resolveGraphAndMode(input);
@@ -101,16 +105,39 @@ function resolveScope(input, { config, projects }) {
   // 旧版把 fullAccess 放在 settings 里，打开一次之后每一轮都自动带上，
   // 用户以为自己只是给某个任务放行——那正是「默默保留临时授权」。
   const permission = resolvePermissionPolicy(input, config.settings);
-  const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
-    fullAccess: permission.mode === 'full',
-  });
+  // G4.2：简单任务只读直跑只允许在隔离的空临时目录里执行，绝不接触用户项目目录，也不允许完全访问。
+  if (input.simpleReadonly === true) {
+    if (permission.mode === 'full') {
+      throw new HttpError(403, '简单任务只读运行不能使用完全访问', 'simple_full_access_forbidden');
+    }
+    if (!isIsolatedSimpleCwd(input.cwd)) {
+      throw new HttpError(403, '简单任务只读运行目录不合法', 'simple_cwd_invalid');
+    }
+  }
+  const cwd =
+    input.simpleReadonly === true
+      ? resolveExistingDir(input.cwd)
+      : assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
+          fullAccess: permission.mode === 'full',
+        });
   // 工作空间归属：调用方显式传 workspace（空串 = 用户没指定，归「无归属会话」）
   // 时按它的「有没有指定」决定；没传（CLI / 工作流 / 旧客户端）默认归到实际 cwd。
   // cwd 本身仍必须是合法执行目录——无归属会话也需要一个启动位置。
   const explicitWorkspace = input.workspace !== undefined;
   const wanted = typeof input.workspace === 'string' && explicitWorkspace ? input.workspace.trim() : '';
   const workspace = explicitWorkspace ? (wanted ? cwd : '') : cwd;
-  return { prompt, graph, mode, project, projectId, projectRoots, permission, cwd, workspace };
+  return {
+    prompt,
+    displayPrompt: rawPrompt,
+    graph,
+    mode,
+    project,
+    projectId,
+    projectRoots,
+    permission,
+    cwd,
+    workspace,
+  };
 }
 
 /**

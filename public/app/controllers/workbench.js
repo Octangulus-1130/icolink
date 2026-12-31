@@ -908,7 +908,12 @@ export function createWorkbench(ctx) {
         const runMeta = storeState.runs?.[runId] || activeRun;
         titleEl.textContent = isHistorical
           ? t('历史回合图')
-          : runMeta?.workflowName || runMeta?.workflowSnapshot?.name || t('未命名流程');
+          : runMeta?.workflowName ||
+            runMeta?.workflowSnapshot?.name ||
+            runMeta?.title ||
+            draftSnapshot?.draft?.title ||
+            activeRun?.title ||
+            t('未命名流程');
       }
     }
     if (draftBadge) {

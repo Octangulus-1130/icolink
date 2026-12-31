@@ -76,6 +76,7 @@ const NETWORK_TRIGGER_TEXT = {
   stream: { zh: '接收输出', en: 'While streaming' },
   login: { zh: '打开登录', en: 'On login' },
   update: { zh: '检查更新', en: 'On update check' },
+  'planner-call': { zh: '规划复杂任务、分类或测试连接时', en: 'When planning, classifying, or testing' },
 };
 
 const NETWORK_WHEN_LABEL = { zh: '何时', en: 'When' };
@@ -880,6 +881,58 @@ function setPlannerNote(ctx, text, tone = '') {
   ui.setPlannerNote.classList.toggle('is-ok', tone === 'ok');
 }
 
+function syncPlannerKeyUi(ctx) {
+  const { ui, state } = ctx;
+  const hasKey = state.secrets?.ICOLINK_PLANNER_API_KEY === true;
+  if (ui.setPlannerKeyStatus) {
+    ui.setPlannerKeyStatus.textContent = hasKey ? t('已配置（保存后不再显示，可随时清除）') : t('未配置');
+    ui.setPlannerKeyStatus.dataset.configured = hasKey ? '1' : '0';
+  }
+  if (ui.setPlannerApiKey) {
+    ui.setPlannerApiKey.placeholder = hasKey ? t('已配置，留空不修改') : t('输入 API Key（保存后不再显示）');
+  }
+  if (ui.plannerClearKeyBtn) {
+    ui.plannerClearKeyBtn.hidden = !hasKey;
+    if (!hasKey) resetPlannerClearArm(ctx);
+  }
+}
+
+function resetPlannerClearArm(ctx) {
+  const { ui } = ctx;
+  if (!ui.plannerClearKeyBtn) return;
+  delete ui.plannerClearKeyBtn.dataset.armed;
+  ui.plannerClearKeyBtn.textContent = t('清除已保存的 Key');
+  ui.plannerClearKeyBtn.classList.remove('is-danger');
+  if (ui.plannerClearKeyCancel) ui.plannerClearKeyCancel.hidden = true;
+}
+
+async function clearPlannerKey(ctx) {
+  const { ui, request, state, errorText } = ctx;
+  if (ui.plannerClearKeyBtn?.disabled) return;
+  if (ui.plannerClearKeyBtn) {
+    ui.plannerClearKeyBtn.disabled = true;
+    ui.plannerClearKeyBtn.setAttribute('aria-busy', 'true');
+  }
+  try {
+    const data = await request('/api/settings', { method: 'PATCH', body: { plannerApiKey: '' } });
+    if (data?.settings) state.settings = data.settings;
+    if (data?.secrets && typeof data.secrets === 'object') state.secrets = data.secrets;
+    if (ui.setPlannerApiKey) ui.setPlannerApiKey.value = '';
+    resetPlannerClearArm(ctx);
+    syncPlannerKeyUi(ctx);
+    setPlannerNote(ctx, t('已清除已保存的 API Key，模型名和地址保持不变。'), 'ok');
+    ctx.notify?.(t('已清除已保存的 API Key'));
+  } catch (error) {
+    if (error?.code !== 'unauthorized') setPlannerNote(ctx, errorText(error), 'error');
+  } finally {
+    if (ui.plannerClearKeyBtn) {
+      ui.plannerClearKeyBtn.disabled = false;
+      ui.plannerClearKeyBtn.removeAttribute('aria-busy');
+    }
+    resetPlannerClearArm(ctx);
+  }
+}
+
 function syncPlannerFields(ctx) {
   const { ui } = ctx;
   if (!ui.setPlannerSource) return;
@@ -896,10 +949,11 @@ function syncPlannerFields(ctx) {
           ? t('例如 https://api.example.com/v1')
           : 'https://api.deepseek.com/v1';
   }
+  if (source === 'api') syncPlannerKeyUi(ctx);
 }
 
 function fillPlannerSettings(ctx, settings, clampInt) {
-  const { ui, state } = ctx;
+  const { ui } = ctx;
   if (!ui.setPlannerSource) return;
   const planner = settings.planner || {};
   const llm = planner.llm || {};
@@ -918,12 +972,9 @@ function fillPlannerSettings(ctx, settings, clampInt) {
   }
   if (ui.setPlannerApiBase) ui.setPlannerApiBase.value = api.baseUrl || '';
   if (ui.setPlannerApiModel) ui.setPlannerApiModel.value = api.model || '';
-  if (ui.setPlannerApiKey) {
-    ui.setPlannerApiKey.value = '';
-    ui.setPlannerApiKey.placeholder = state.secrets?.ICOLINK_PLANNER_API_KEY
-      ? t('已配置，留空不修改')
-      : t('只写不回显');
-  }
+  if (ui.setPlannerApiKey) ui.setPlannerApiKey.value = '';
+  syncPlannerKeyUi(ctx);
+  resetPlannerClearArm(ctx);
   if (ui.setSimpleAutoRun) ui.setSimpleAutoRun.checked = settings.simpleAutoRun !== false;
   setPlannerNote(ctx, '');
   syncPlannerFields(ctx);
@@ -937,6 +988,7 @@ function plannerPayloadFromForm(ctx, settings, clampInt) {
   const source = ui.setPlannerSource?.value === 'api' ? 'api' : 'local';
   const api = plannerApiForm(ctx);
   const formApiTimeout = Number(existingLlm.api?.timeoutMs) || api.timeoutMs;
+  const plannerTimeoutMs = clampInt(ui.setPlannerTimeout?.value, 1, 120, 75) * 1000;
   const payload = {
     ...existing,
     llm: {
@@ -949,7 +1001,8 @@ function plannerPayloadFromForm(ctx, settings, clampInt) {
           : typeof existingLlm.harnessId === 'string'
             ? existingLlm.harnessId
             : '',
-      timeoutMs: clampInt(ui.setPlannerTimeout?.value, 1, 120, 75) * 1000,
+      timeoutMs: plannerTimeoutMs,
+      totalTimeoutMs: plannerTimeoutMs,
       api:
         source === 'api'
           ? {
@@ -965,7 +1018,7 @@ function plannerPayloadFromForm(ctx, settings, clampInt) {
     classifier:
       existing.classifier && typeof existing.classifier === 'object'
         ? { ...existing.classifier }
-        : { enabled: true, timeoutMs: 15_000 },
+        : { enabled: true, timeoutMs: 10_000 },
   };
   const key = String(ui.setPlannerApiKey?.value || '').trim();
   if (key) payload.llm.apiKey = key;
@@ -1453,6 +1506,18 @@ function bind(ctx) {
       }
     });
   });
+  ui.plannerClearKeyBtn?.addEventListener('click', () => {
+    if (ui.plannerClearKeyBtn.dataset.armed === '1') {
+      void clearPlannerKey(ctx);
+      return;
+    }
+    ui.plannerClearKeyBtn.dataset.armed = '1';
+    ui.plannerClearKeyBtn.textContent = t('确认清除已保存的 Key？');
+    ui.plannerClearKeyBtn.classList.add('is-danger');
+    if (ui.plannerClearKeyCancel) ui.plannerClearKeyCancel.hidden = false;
+  });
+  ui.plannerClearKeyCancel?.addEventListener('click', () => resetPlannerClearArm(ctx));
+  ui.setPlannerApiKey?.addEventListener('input', () => resetPlannerClearArm(ctx));
 
   /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
   bindSettingsNav(ctx);

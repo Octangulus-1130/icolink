@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="/styles/f2.css" />
     <link rel="stylesheet" href="/styles/f3.css" />
     <link rel="stylesheet" href="/styles/g1.css" />
+    <link rel="stylesheet" href="/styles/g4.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -4398,7 +4399,7 @@
                 </label>
               </div>
             </section>
-            <section class="field-group" id="settings-planner-group">
+            <section class="field-group planner-settings-group" id="settings-planner-group">
               <h3 data-i18n="规划模型">规划模型</h3>
               <p
                 class="field-note"
@@ -4406,7 +4407,7 @@
               >
                 用来拆解复杂任务和判断任务简单或复杂；API Key 只写入本机，不回显。
               </p>
-              <div class="field-row">
+              <div class="planner-grid">
                 <label class="field">
                   <span data-i18n="规划模型来源">规划模型来源</span>
                   <select id="set-planner-source">
@@ -4421,7 +4422,7 @@
                   <select id="set-planner-harness"></select>
                 </label>
                 <label class="field">
-                  <span data-i18n="规划超时（秒）">规划超时（秒）</span>
+                  <span data-i18n="规划总等待上限（秒）">规划总等待上限（秒）</span>
                   <input
                     type="number"
                     id="set-planner-timeout"
@@ -4432,7 +4433,7 @@
                   />
                 </label>
               </div>
-              <div class="field-row" id="set-planner-api-fields" hidden>
+              <div class="planner-grid planner-api-grid" id="set-planner-api-fields" hidden>
                 <label class="field">
                   <span data-i18n="API 服务">API 服务</span>
                   <select id="set-planner-api-provider">
@@ -4440,15 +4441,6 @@
                     <option value="openai">OpenAI</option>
                     <option value="custom" data-i18n="自定义">自定义</option>
                   </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="Base URL（可选，自定义时必填）">Base URL（可选，自定义时必填）</span>
-                  <input
-                    type="url"
-                    id="set-planner-api-base"
-                    spellcheck="false"
-                    placeholder="https://api.deepseek.com/v1"
-                  />
                 </label>
                 <label class="field">
                   <span data-i18n="模型名">模型名</span>
@@ -4459,34 +4451,74 @@
                     placeholder="例如 deepseek-chat"
                   />
                 </label>
-                <label class="field">
+                <label class="field planner-field-full">
+                  <span data-i18n="Base URL（可选，自定义时必填）">Base URL（可选，自定义时必填）</span>
+                  <input
+                    type="url"
+                    id="set-planner-api-base"
+                    spellcheck="false"
+                    placeholder="https://api.deepseek.com/v1"
+                  />
+                </label>
+                <label class="field planner-field-full">
                   <span data-i18n="API Key（只写不回显）">API Key（只写不回显）</span>
                   <input
                     type="password"
                     id="set-planner-api-key"
                     autocomplete="new-password"
                     spellcheck="false"
-                    placeholder="留空表示不修改"
-                    data-i18n-placeholder="留空表示不修改"
+                    placeholder="输入 API Key（保存后不再显示）"
+                    data-i18n-placeholder="输入 API Key（保存后不再显示）"
                   />
+                  <span class="planner-key-row">
+                    <span class="field-note planner-key-status" id="set-planner-key-status" role="status"
+                      >未配置</span
+                    >
+                    <button
+                      type="button"
+                      class="btn btn-quiet btn-sm planner-clear-key"
+                      id="planner-clear-key-btn"
+                      hidden
+                      data-i18n="清除已保存的 Key"
+                    >
+                      清除已保存的 Key
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-quiet btn-sm"
+                      id="planner-clear-key-cancel"
+                      hidden
+                      data-i18n="取消"
+                    >
+                      取消
+                    </button>
+                  </span>
                 </label>
+                <p
+                  class="field-note planner-field-full"
+                  data-i18n="更换 API 主机时必须重新输入 Key；同一主机修改路径可沿用。"
+                >
+                  更换 API 主机时必须重新输入 Key；同一主机修改路径可沿用。
+                </p>
               </div>
-              <div class="field-row" id="set-planner-api-actions" hidden>
+              <div class="field-row planner-actions-row" id="set-planner-api-actions" hidden>
                 <button type="button" class="btn btn-quiet btn-sm" id="planner-test-btn" data-i18n="测试连接">
                   测试连接
                 </button>
                 <span class="field-note" id="set-planner-note" role="status"></span>
               </div>
-              <label class="check check-inline settings-check-row">
-                <input type="checkbox" id="set-simple-auto-run" />
-                <span data-i18n="简单任务直接运行（不弹计划卡）">简单任务直接运行（不弹计划卡）</span>
-              </label>
-              <p
-                class="field-note"
-                data-i18n="只有明确单步、只读或纯回答的任务才会直接运行；涉及软件、代码、文件、系统或优化等复杂任务仍会先给出多步计划让你确认。"
-              >
-                只有明确单步、只读或纯回答的任务才会直接运行；涉及软件、代码、文件、系统或优化等复杂任务仍会先给出多步计划让你确认。
-              </p>
+              <div class="planner-auto-block">
+                <label class="check check-inline settings-check-row">
+                  <input type="checkbox" id="set-simple-auto-run" />
+                  <span data-i18n="简单任务直接运行（不弹计划卡）">简单任务直接运行（不弹计划卡）</span>
+                </label>
+                <p
+                  class="field-note"
+                  data-i18n="只对明确单步、只读问答或纯文本变换生效，并在隔离的临时空目录里只读运行、不接触你的项目与材料；任何带动作、文件、桌面、消息、命令、下载或代码的请求仍需先确认计划。"
+                >
+                  只对明确单步、只读问答或纯文本变换生效，并在隔离的临时空目录里只读运行、不接触你的项目与材料；任何带动作、文件、桌面、消息、命令、下载或代码的请求仍需先确认计划。
+                </p>
+              </div>
             </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>

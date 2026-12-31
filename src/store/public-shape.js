@@ -353,6 +353,7 @@ export function publicRun(run) {
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
     title: cleanText(summarizeTitle(run.prompt), 200),
     mode: cleanText(run.mode, 20),
+    simpleRun: run.simpleRun === true,
     // 血缘（P-302）：这次是从哪次运行续下来的、复用了什么。
     // 没有血缘时是 null / 空数组，不补一个假的「自己」。
     parentRunId:

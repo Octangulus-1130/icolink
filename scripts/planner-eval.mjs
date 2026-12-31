@@ -254,8 +254,8 @@ export const CASES = [
     expect: { calls: 0, modes: ['fast-path'], maxNodes: 1 },
   },
   {
-    name: '简单短指令：改个标题 → 零模型调用快路径',
-    prompt: '帮我改个标题',
+    name: '简单算术：1+1 → 零模型调用快路径',
+    prompt: '1+1等于几',
     expect: { calls: 0, modes: ['fast-path'], maxNodes: 1 },
   },
   {

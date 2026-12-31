@@ -104,7 +104,7 @@ export function buildPlannerPrompt(request, ctx) {
       '- panel（讨论/圆桌，参与者 2–8、轮数 1–5）、parallel（并行组，参与者 2–8）、loop（有界循环 1–5 轮）、aggregate（汇总主持）、review（独立复核，maxRevisions 0–3，复核者必须独立于目标任务）。',
       '- condition（条件分支）、fan-out（并行映射）、transform（确定性模板变换）、approval（人工确认闸门，超时只取消/提醒，不伪造批准）。',
       '- ask_user：向你提问，等待用户点选/补充后继续；question 必填 ≤500 字；options 可选 2–6 个 {id,label,description?}（id 仅字母数字/-/_，≤24；label ≤120 字且不重复）；allowMultiple 默认 false；allowFreeText 默认 true；recommendedId 必须属于 options；timeoutMs 0 或 60000–604800000；onTimeout 只能 cancel/remind；每张图最多 3 个 ask_user（通常最多 1 个，只在关键信息缺失/需要用户拍板时使用，不要滥用）。',
-      '- 每张图最多 32 个节点、96 条依赖边；复杂或开放需求（软件/系统/代码/设计/计划/优化/调研/重构/修复等）必须拆成 3–7 个具体、可执行的步骤：节点标题是动作短语（≤60字），description 写清具体做什么、交付物与验收点；不要把用户原话直接当作节点标题，也不要只给 1 个节点。步骤间用 dependencies 表达先后依赖；需要并行、复核或总结时使用对应节点。简单需求不要硬凑步骤。',
+      '- 每张图最多 32 个节点、96 条依赖边；复杂或开放需求（软件/系统/代码/设计/计划/优化/调研/重构/修复等）拆成 2–8 个具体、可执行的步骤（通常 3–7 步，按任务实际需要，不要为了凑步数硬拆，也不要只给 1 个节点）：节点标题是动作短语（≤60字），description 写清具体做什么、交付物与验收点（至少15字，不要空洞口号）；不要把用户原话直接当作节点标题或描述，也不要照抄原话。步骤间用 dependencies 表达先后依赖；需要并行、复核或总结时使用对应节点。简单需求不要硬凑步骤。',
       '- 依赖必须是无环 DAG；只能引用已出现的节点 id；所有 Harness 引用都必须来自上面的可用列表/勾选子集。',
       '- 不同 Harness 独立复核：review/verify/reviewer 不得与目标或上游任务使用同一个 Harness；只有一个可用 Harness 时不要硬造独立复核对。',
       '- 预算/轮数/节点数受服务端上限夹紧；不要输出预算字段。',
@@ -113,7 +113,8 @@ export function buildPlannerPrompt(request, ctx) {
       '输出 JSON 白名单结构（只允许这些顶层字段：title、summary、rationale、nodes、moduleIds、warnings）：',
       '{"title":"≤60字标题","summary":"≤200字一句话说明","rationale":"1–3 句面向普通人的理由：怎么理解需求、为什么这样拆/选这些模型（不要 JSON、不要内部 id）","nodes":[{"id":"n1","kind":"agent","title":"步骤标题","description":"步骤指令（人话）","assignedHarness":"<harness id>","dependencies":[],"params":{},"reviewer":null}],"moduleIds":[],"warnings":[]}',
       'warnings 是可选的面向普通人的短句（≤8 条，每条 ≤200 字，如“只有两个可用模型，讨论最多两轮”），不要暴露内部 id 或 JSON。',
-      '节点标题与指令要写成人能看懂的“要做什么”，不要内部术语；合理分工并尽量利用用户勾选的多个 Harness（但不要让简单需求变复杂）。',
+      '节点标题与指令要写成人能看懂的“要做什么”，不要内部术语；描述要具体到可执行、可验收，避免“待定/完成任务/执行任务”这类空洞描述。合理分工并尽量利用用户勾选的多个 Harness（但不要让简单需求变复杂）。',
+      '一般规划需求优先直接给出可执行的步骤；只有缺少关键信息、确实需要用户拍板时才插入 ask_user，且必须在节点顶层写 question（≤500字）与合法 options；不要只写 title/description 而不写 question。',
       '歧义或关键信息缺失时，最多插入 1 个 ask_user 步骤，问题要关键、选项可点、避免滥用。',
     ].join('\n'),
   ].join('\n');

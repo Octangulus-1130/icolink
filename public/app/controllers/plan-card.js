@@ -59,6 +59,13 @@ export function createPlanCardController(ctx) {
   let askForm = null;
   let automationNote = '';
   let chatEdit = null;
+  let sendAbort = null;
+  let expandedDesc = new Set();
+  const cancelPlanning = () => {
+    if (!sendAbort) return false;
+    sendAbort.abort();
+    return true;
+  };
   const draftStream = createDraftStream({
     getToken: () => state.token,
     onEvent: (event) => {
@@ -123,6 +130,7 @@ export function createPlanCardController(ctx) {
       hideUndo: p?.draft ? chatEdit?.planCardHasUndo?.(p.draft) === true : false,
       models: p?.draft ? modelsFor(p.draft) : [],
       harnessNames: harnessNamesFor(),
+      expandedDesc,
     });
     chatEdit?.render?.();
     if (ctx.onInlineEditChange && notifiedInlineNode !== editingNodeId) {
@@ -760,10 +768,21 @@ export function createPlanCardController(ctx) {
   async function handleAction(action, btn) {
     const p = plan();
     const draft = p?.draft;
+    if (action === 'cancel-planning') {
+      cancelPlanning();
+      return undefined;
+    }
     if (!p || !draft) return;
     const models = modelsFor(draft);
     if (action === 'select-node') {
       return setSelectedNode(btn.dataset.nodeId || '', { source: 'card' });
+    }
+    if (action === 'toggle-node-desc') {
+      const id = btn.dataset.nodeId || '';
+      if (!id) return undefined;
+      if (expandedDesc.has(id)) expandedDesc.delete(id);
+      else expandedDesc.add(id);
+      return render();
     }
     if (action === 'confirm-run') return confirmAndRun();
     if (action === 'abandon') {
@@ -1270,7 +1289,7 @@ export function createPlanCardController(ctx) {
   }
 
   async function sendDraftPrompt(input) {
-    if (busy) return false;
+    if (busy || sendAbort) return false;
     draftStream.stop();
     // 已有草稿时重新发送：旧草稿图不能继续挂在右栏冒充当前草稿。
     if (state.draftPlan?.draft?.id) {
@@ -1280,8 +1299,12 @@ export function createPlanCardController(ctx) {
     chatEdit?.clearAll?.();
     selectedNodeId = '';
     state.draftSelectedNodeId = '';
+    expandedDesc = new Set();
+    const controller = new AbortController();
+    sendAbort = controller;
     const p = {
       phase: 'submitting',
+      stage: 'understanding',
       prompt: input.prompt,
       draft: null,
       graphView: null,
@@ -1295,7 +1318,15 @@ export function createPlanCardController(ctx) {
     editingNodeId = '';
     automationNote = '';
     closeTransient();
+    // G4.1：克制的阶段状态，避免只定格在「发送中…」；先理解需求，再规划步骤。
+    const stageTimer = window.setTimeout(() => {
+      if (state.draftPlan === p && p.phase === 'submitting' && p.stage === 'understanding') {
+        p.stage = 'planning';
+        render();
+      }
+    }, 900);
     render();
+    ctx.refreshComposer?.();
     const materialPayload = Array.isArray(input.materials) ? input.materials : [];
     const body = {
       prompt: input.prompt,
@@ -1312,10 +1343,16 @@ export function createPlanCardController(ctx) {
       ? `/api/threads/${encodeURIComponent(previous.threadId || previous.id)}/turns`
       : '/api/threads';
     try {
-      const data = await request(endpoint, { method: 'POST', body, timeout: 300_000 });
+      const data = await request(endpoint, {
+        method: 'POST',
+        body,
+        timeout: 300_000,
+        signal: controller.signal,
+      });
       const current = state.draftPlan === p ? p : null;
       if (!current) return false;
       current.phase = 'draft_ready';
+      current.stage = '';
       current.threadId = data.thread?.id || data.threadId || '';
       current.turnId = data.turn?.id || '';
       current.draft = data.draft;
@@ -1342,12 +1379,30 @@ export function createPlanCardController(ctx) {
       return true;
     } catch (error) {
       if (state.draftPlan === p) {
+        if (error?.code === 'aborted' || error?.code === 'planner_cancelled' || controller.signal.aborted) {
+          // G4.1：取消后回到可重新发送状态，不显示错误、不残留草稿/运行；内联提示「已取消规划」。
+          p.phase = 'cancelled';
+          p.stage = '';
+          p.error = '';
+          p.draft = null;
+          p.graphView = null;
+          p.plan = null;
+          render();
+          ctx.refreshComposer?.();
+          ctx.onDraftCleared?.();
+          return false;
+        }
         p.phase = 'error';
+        p.stage = '';
         p.error = errorText(error);
         render();
         notify(errorText(error), 'error');
       }
       return false;
+    } finally {
+      window.clearTimeout(stageTimer);
+      if (sendAbort === controller) sendAbort = null;
+      ctx.refreshComposer?.();
     }
   }
 
@@ -1447,7 +1502,9 @@ export function createPlanCardController(ctx) {
   }
 
   function clear() {
+    cancelPlanning();
     state.draftPlan = null;
+    expandedDesc = new Set();
     abandonArmed = false;
     panel = null;
     pendingRisk = null;
@@ -1490,6 +1547,8 @@ export function createPlanCardController(ctx) {
 
   return {
     sendDraftPrompt,
+    cancelPlanning,
+    isPlanning: () => Boolean(sendAbort),
     beginFollowup,
     applyFollowupResult,
     failFollowup,

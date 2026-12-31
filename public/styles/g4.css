@@ -1,0 +1,425 @@
+/* G4：首次引导/设置规划模型/工作目录/计划卡描述与动作区/简单只读运行单栏的视觉收口。
+   沿用冷峻低饱和钢蓝与既有语义变量，亮暗、390 窄屏与键盘焦点均不引入新模态。 */
+
+/* ── 1. 首次引导卡：与主区背景统一，选项分段清晰，API 表单两列 ───── */
+body[data-view='sessions']:not(.legacy-workbench) .window.is-empty-session:has(#planner-onboarding) .main {
+  background: var(--bg-window);
+}
+body[data-view='sessions']:not(.legacy-workbench)
+  .window.is-empty-session:has(#planner-onboarding)
+  .main
+  > .stage {
+  background: transparent;
+  padding: 12px clamp(12px, 3vw, 28px) 0;
+  overflow: visible;
+}
+.window.is-empty-session #empty-state:has(#planner-onboarding) {
+  background: transparent;
+  padding: 4px 0 8px;
+}
+#empty-state .planner-onboarding-card {
+  width: min(760px, 100%);
+  padding: 20px 22px;
+  gap: 14px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+#planner-onboarding .po-head {
+  gap: 6px;
+}
+#planner-onboarding .po-title {
+  font: 600 17px/1.35 var(--font-ui);
+  letter-spacing: -0.01em;
+}
+#planner-onboarding .po-sub {
+  font: 400 13px/1.55 var(--font-ui);
+  color: var(--content-2);
+  max-width: 62ch;
+}
+#planner-onboarding .po-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 8px;
+}
+#planner-onboarding .po-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--content-2);
+  font: 500 13px/1.3 var(--font-ui);
+  box-shadow: none;
+}
+#planner-onboarding .po-choice:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--content);
+}
+#planner-onboarding .po-choice.is-active {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--content);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+#planner-onboarding .po-choice:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#planner-onboarding .po-body {
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--separator);
+}
+#planner-onboarding .po-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+#planner-onboarding .po-field-full {
+  grid-column: 1 / -1;
+}
+#planner-onboarding .po-field > span {
+  font: 500 12px/1.3 var(--font-ui);
+  color: var(--content-2);
+}
+#planner-onboarding .po-field input,
+#planner-onboarding .po-field select {
+  width: 100%;
+  min-height: 36px;
+  font-size: 13px;
+}
+#planner-onboarding .po-hint {
+  margin: 0;
+  color: var(--content-3);
+  font: 400 12px/1.5 var(--font-ui);
+}
+#planner-onboarding .po-actions {
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+#planner-onboarding .po-actions .btn-primary {
+  min-width: 112px;
+  min-height: 34px;
+}
+#planner-onboarding .po-note {
+  min-height: 18px;
+  font-size: 12px;
+}
+@media (max-width: 560px) {
+  #empty-state .planner-onboarding-card {
+    padding: 16px 14px;
+    gap: 12px;
+  }
+  #planner-onboarding .po-choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #planner-onboarding .po-choice[data-choice='skip'] {
+    grid-column: 1 / -1;
+  }
+  #planner-onboarding .po-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #planner-onboarding .po-actions {
+    justify-content: stretch;
+  }
+  #planner-onboarding .po-actions .btn {
+    flex: 1 1 auto;
+  }
+}
+
+/* ── 2. 设置 → 规划模型：分组两列，Key 状态完整、清除按钮内联确认 ── */
+.planner-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.planner-settings-group .planner-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+  margin-top: 2px;
+}
+.planner-settings-group .planner-grid[hidden] {
+  display: none !important;
+}
+.planner-settings-group .planner-api-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 10px 12px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.planner-settings-group .planner-grid .field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.planner-settings-group .planner-grid .field[hidden] {
+  display: none !important;
+}
+.planner-settings-group .planner-grid .field > span {
+  font: 500 12px/1.3 var(--font-ui);
+  color: var(--content-2);
+}
+.planner-settings-group .planner-grid input,
+.planner-settings-group .planner-grid select {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  box-sizing: border-box;
+}
+.planner-settings-group .planner-field-full {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.planner-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.planner-key-status {
+  flex: 1 1 180px;
+  min-width: 0;
+  margin: 0;
+  color: var(--content-3);
+  font: 400 12px/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.planner-key-status[data-configured='1'] {
+  color: var(--ok);
+}
+.planner-clear-key {
+  flex: none;
+}
+.planner-clear-key.is-danger {
+  color: var(--err);
+  border-color: var(--separator-strong);
+  background: var(--surface);
+}
+.planner-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.planner-settings-group .planner-actions-row[hidden] {
+  display: none !important;
+}
+.planner-auto-block {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--separator);
+}
+@media (max-width: 680px) {
+  .planner-settings-group .planner-grid,
+  .planner-settings-group .planner-api-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── 3. 计划卡：描述 3 行省略 + 展开全文；长卡片操作区始终易见；390 自然换行 ── */
+.plan-node-main > .plan-node-desc-wrap {
+  order: 5;
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.plan-node-main .plan-node-desc {
+  display: block;
+  max-width: 100%;
+  padding-left: 0;
+  color: var(--content-2);
+  font: 400 12.5px/1.55 var(--font-ui);
+  word-break: break-word;
+}
+.plan-node-main .plan-node-desc.is-clamped:not(.is-expanded) {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.plan-node-desc-toggle {
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 500 12px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.plan-node-desc-toggle:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.plan-node-desc-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+.plan-card .plan-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 4px;
+  padding: 8px 0 4px;
+  background: var(--surface);
+  box-shadow: 0 -1px 0 var(--separator);
+}
+.plan-card .plan-more-menu,
+.plan-card .plan-inline-panel {
+  position: relative;
+  z-index: 3;
+}
+.plan-stage-title {
+  display: block;
+}
+.plan-cancel-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.plan-cancelled-note {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .plan-card .plan-actions {
+    padding-top: 6px;
+  }
+  .plan-node-main > .plan-node-desc-wrap {
+    padding-left: 0;
+    order: 5;
+  }
+  .plan-node-main > .plan-node-meta {
+    padding-left: 0;
+    order: 6;
+  }
+  .plan-node-main > .plan-node-edit {
+    order: 3;
+    margin-left: auto;
+  }
+  .plan-node-main > .plan-node-execs {
+    order: 4;
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .plan-node-main > .plan-node-title {
+    order: 2;
+    flex: 1 1 140px;
+  }
+}
+
+/* ── 4. 简单只读直跑：对话单栏结果，无右栏工作流/技术工具条 ─────── */
+body.is-simple-run[data-view='sessions']:not(.legacy-workbench) .main {
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-template-areas:
+    'toolbar'
+    'chat'
+    'composer' !important;
+}
+body.is-simple-run .main > #graph-pane,
+body.is-simple-run .main > #workbench-splitter,
+body.is-simple-run .graph-collapsed-rail,
+body.is-simple-run .wb-toggle,
+body.is-simple-run #wb-toggle-canvas,
+body.is-simple-run .wb-narrow-tabs,
+body.is-simple-run #run-result-actions,
+body.is-simple-run #run-overview,
+body.is-simple-run #thread-context {
+  display: none !important;
+}
+body.is-simple-run .main > .stage {
+  background: transparent;
+  padding: 16px clamp(14px, 4vw, 40px) 8px;
+}
+body.is-simple-run .channels {
+  max-width: 860px;
+  margin: 0 auto;
+}
+body.is-simple-run .channels .channel {
+  border-color: var(--separator);
+  border-radius: 12px;
+  background: var(--surface);
+}
+body.is-simple-run .channels .channel .ch-output {
+  max-height: none;
+  overflow: visible;
+}
+body.is-simple-run .main > .composer {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+}
+@media (max-width: 899px) {
+  body.is-simple-run[data-view='sessions']:not(.legacy-workbench) .main {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  body.is-simple-run .main > .composer {
+    padding: 10px 12px 10px;
+  }
+}
+
+/* ── 5. 发送位取消态 / 工作目录清单当前项 / 输入框可读 ─────────── */
+.send-btn.is-cancel {
+  border: 1px solid var(--separator-strong);
+  background: var(--surface);
+  color: var(--content);
+  box-shadow: none;
+}
+.send-btn.is-cancel:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+#workspace-pop #ws-cwd {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13px;
+}
+.ws-saved-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1px 6px;
+  min-width: 0;
+  text-align: left;
+}
+.ws-saved-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--content);
+  font: 600 12.5px/1.35 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-saved-path {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--content-3);
+  font: 400 11px/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-saved-current {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  color: var(--accent);
+  font: 500 11px/1.4 var(--font-ui);
+}

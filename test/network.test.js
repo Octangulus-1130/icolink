@@ -31,7 +31,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
 
 /** 真的会发请求的调用点。`fetchImpl` 是更新模块为了可测而包的一层，同样算外发。 */
-const EGRESS = /\bfetch(?:Impl)?\s*\(/;
+const EGRESS = /\bfetch(?:Impl|Fn)?\s*\(/;
 
 /** 某段源码里有没有真的发请求。注释里的示例不算。 */
 function hasEgressLine(text) {
@@ -154,6 +154,7 @@ test('P-312 README 的「网络行为」章节把每条外发请求说清楚', (
   const DOC_KEYWORD = {
     'relay-upstream': '协议转译',
     'model-list': '模型列表',
+    'planner-api': '规划接口',
     'update-check': 'api.github.com',
     'update-download': 'codeload.github.com',
   };
