@@ -33,6 +33,8 @@ import { redact } from './util.js';
 import { redactValue, redactBoundedText } from './redact-value.js';
 import { buildProvenanceReport, renderProvenanceReport } from './provenance-report.js';
 import { normalizeCostMeasure, normalizeMeasure } from './budget.js';
+import { buildRunGovernanceSummary } from './governance-summary.js';
+import { maskReportText } from './path-redact.js';
 
 export const EXPORT_SCHEMA = 1;
 
@@ -59,8 +61,23 @@ export const EXPORT_LIMITS = Object.freeze({
   maxProjectRuns: 20,
 });
 
+const SECRET_SENTINEL_RE = /SECRET_[A-Za-z0-9_-]{2,}/gi;
+
+function scrubSecretSentinels(text) {
+  return text.replace(SECRET_SENTINEL_RE, '[已隐藏:凭据]');
+}
+
+function scrubSentinelValue(value, depth = 0) {
+  if (typeof value === 'string') return scrubSecretSentinels(value);
+  if (depth >= 40 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => scrubSentinelValue(item, depth + 1));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) out[key] = scrubSentinelValue(item, depth + 1);
+  return out;
+}
+
 function exportedText(value, max) {
-  return redactBoundedText(value, max);
+  return scrubSecretSentinels(redactBoundedText(value, max));
 }
 
 /** 报告里的不可信文本：先脱敏，再按 Markdown 转义，避免标题里的 `![](...)` 变成图片请求。 */
@@ -88,14 +105,16 @@ function realOf(value) {
  * 预算按导出上限放宽以保留完整导出内容。
  */
 const redactExport = (value) =>
-  redactValue(value, {
-    maxDepth: 32,
-    maxNodes: 100_000,
-    maxString: 100_000,
-    maxItems: 1000,
-    maxKeys: 500,
-    maxKey: 200,
-  });
+  scrubSentinelValue(
+    redactValue(value, {
+      maxDepth: 32,
+      maxNodes: 100_000,
+      maxString: 100_000,
+      maxItems: 1000,
+      maxKeys: 500,
+      maxKey: 200,
+    }),
+  );
 
 function formatBytes(value) {
   const size = Number(value);
@@ -264,21 +283,21 @@ export function buildZip(entries, { now = new Date() } = {}) {
 
 /* ── 报告 ───────────────────────────────────────────────── */
 
-function renderTaskLines(run) {
+function renderTaskLines(run, md = mdText) {
   const tasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
   if (!tasks.length) return ['（这次运行没有任务图：广播 / 接力 / 圆桌模式按步骤记录。）'];
   const lines = [];
   for (const task of tasks) {
-    const harness = task.assignedHarness ? ` · ${mdText(task.assignedHarness, 40)}` : '';
+    const harness = task.assignedHarness ? ` · ${md(task.assignedHarness, 40)}` : '';
     lines.push(
-      `- [${task.status || '?'}] ${mdText(task.title || task.id, 120)}${harness} · 尝试 ${task.attempts || 0} 次`,
+      `- [${task.status || '?'}] ${md(task.title || task.id, 120)}${harness} · 尝试 ${task.attempts || 0} 次`,
     );
-    if (task.error) lines.push(`  - 失败原因：${mdText(task.error, 400)}`);
+    if (task.error) lines.push(`  - 失败原因：${md(task.error, 400)}`);
     if (Array.isArray(task.artifacts) && task.artifacts.length) {
       lines.push(
         `  - 产出：${task.artifacts
           .slice(0, 8)
-          .map((file) => mdText(file, 200))
+          .map((file) => md(file, 200))
           .join('、')}`,
       );
     }
@@ -304,16 +323,50 @@ function costReportText(view) {
   return `$${Number(view.value).toFixed(4)}${view.source === 'estimated' ? '（估算）' : '（实测）'}`;
 }
 
-export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, projectId = '' }) {
+// eslint-disable-next-line max-lines-per-function, complexity -- 报告按摘要/任务/治理/导出说明线性拼接，集中便于核对脱敏与顺序。
+export function renderReport({
+  run,
+  artifacts = [],
+  knowledge = [],
+  board = null,
+  calibration = null,
+  exportedAt,
+  projectId = '',
+}) {
+  const roots = [run.cwd, run.workspace].filter((item) => typeof item === 'string' && item.trim());
+  const scrub = (value) => value.replace(SECRET_SENTINEL_RE, '[已隐藏:凭据]');
+  const md = (value, max = 400) =>
+    scrub(maskReportText(typeof value === 'string' ? value : String(value ?? ''), { max: max + 128, roots }))
+      .slice(0, max)
+      .replace(/[\\<>[\]()`]/g, (ch) => `\\${ch}`)
+      .replace(/\r?\n/g, ' ');
+  const block = (value, max) =>
+    scrub(maskReportText(typeof value === 'string' ? value : String(value ?? ''), { max, roots }));
+  const governance = buildRunGovernanceSummary({ run, knowledge, board, calibration });
+  const template = governance.template;
+  const templateBits = [
+    template.workflowName ? md(template.workflowName, 120) : '',
+    template.workflowVersion ? `v${template.workflowVersion}` : '',
+    template.workflowId ? `\`${md(template.workflowId, 40)}\`` : '',
+  ].filter(Boolean);
+  const handoff = governance.handoff;
+  const handoffKnowledge = handoff.knowledge;
+  const pairText = (counts) =>
+    Object.entries(counts || {})
+      .filter(([, count]) => Number(count) > 0)
+      .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+      .map(([key, count]) => `${md(key, 30)} ${Number(count)}`)
+      .join('、') || '—';
   const lines = [
-    `# ${mdText(run.title || '协作记录', 120)}`,
+    `# ${md(run.title || '协作记录', 120)}`,
     '',
     `- 运行：\`${run.id}\``,
-    `- 项目：${projectId || run.projectId || '（未指定）'}`,
+    `- 项目：${md(projectId || run.projectId || '（未指定）', 80)}`,
     `- 创建：${run.createdAt || '—'}${run.endedAt ? ` · 结束：${run.endedAt}` : ''}`,
     `- 模式：${run.mode || '—'} · 状态：${run.state}${run.outcome ? `（${run.outcome}）` : ''}`,
-    `- 工作目录：\`${mdText(run.cwd, 400)}\``,
-    `- 参与者：${(run.harnessIds || []).map((id) => mdText(id, 40)).join('、') || '—'}`,
+    `- 工作目录：\`${md(run.cwd, 400)}\``,
+    ...(templateBits.length ? [`- 模板：${templateBits.join(' · ')}`] : []),
+    `- 参与者：${(run.harnessIds || []).map((id) => md(id, 40)).join('、') || '—'}`,
     `- Token 用量：${tokensReportText(normalizeMeasure(run.budget?.tokens))} · 费用：${costReportText(
       normalizeCostMeasure(run.budget?.cost, run.budget?.tokens),
     )}`,
@@ -321,23 +374,23 @@ export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, 
     '## 指令',
     '',
     '```text',
-    exportedText(run.prompt || '', EXPORT_LIMITS.maxReportPrompt) || '（空）',
+    block(run.prompt || '', EXPORT_LIMITS.maxReportPrompt) || '（空）',
     '```',
     '',
     '## 任务',
     '',
-    ...renderTaskLines(run),
+    ...renderTaskLines(run, md),
     '',
   ];
 
   if (run.synthesis?.output) {
-    lines.push('## 汇总', '', '```text', exportedText(run.synthesis.output, 20_000), '```', '');
+    lines.push('## 汇总', '', '```text', block(run.synthesis.output, 20_000), '```', '');
   }
   if (Array.isArray(run.failures) && run.failures.length) {
     lines.push('## 失败清单', '');
     for (const failure of run.failures.slice(0, 20)) {
       lines.push(
-        `- ${mdText(failure.harnessId || '?', 40)} · ${mdText(failure.kind || '失败', 40)} · ${mdText(failure.reason || failure.message || '', 300)}`,
+        `- ${md(failure.harnessId || '?', 40)} · ${md(failure.kind || '失败', 40)} · ${md(failure.reason || failure.message || '', 300)}`,
       );
     }
     lines.push('');
@@ -346,24 +399,140 @@ export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, 
     lines.push('## 产出文件', '');
     for (const file of artifacts.slice(0, 200)) {
       lines.push(
-        `- \`${mdText(file.path, 400)}\` · ${formatBytes(file.size)}${file.taskId ? ` · 任务 ${mdText(file.taskId, 40)}` : ''}`,
+        `- \`${md(file.path, 400)}\` · ${formatBytes(file.size)}${file.taskId ? ` · 任务 ${md(file.taskId, 40)}` : ''}`,
       );
     }
     lines.push('');
   }
-  if (knowledge.length) {
-    lines.push('## 知识', '');
-    for (const entry of knowledge.slice(0, 50)) {
-      lines.push(`- [${mdText(entry.type, 20)}/${mdText(entry.stage, 20)}] ${mdText(entry.content, 300)}`);
+
+  lines.push(
+    '## 交接摘要',
+    '',
+    `- 知识条目：${Number(handoffKnowledge.total || 0)} 条 · 类型计数：${pairText(handoffKnowledge.byKind)} · 状态计数：${pairText(handoffKnowledge.byStatus)}`,
+    `- 冲突计数：未决 ${Number(handoffKnowledge.byConflict?.open || 0)} · 已解决 ${Number(
+      handoffKnowledge.byConflict?.resolved || 0,
+    )} · 无冲突 ${Number(handoffKnowledge.byConflict?.none || 0)} · 有争议 ${Number(handoffKnowledge.byConflict?.disputed || 0)}`,
+    `- 黑板：${handoff.board?.available ? `${Number(handoff.board.entries || 0)} 条` : '无记录'}`,
+    '',
+  );
+  if (handoff.unresolvedConflicts.length) {
+    lines.push('### 未决冲突', '');
+    for (const item of handoff.unresolvedConflicts) {
+      const others = item.conflictsWith?.length ? `，与 ${md(item.conflictsWith.join('、'), 120)}` : '';
+      lines.push(
+        `- ${md(item.id, 40)} [${md(item.kind, 24)}]（${item.conflictState === 'open' ? '未决冲突' : '有争议'}${others}）：${md(item.excerpt, 300)}`,
+      );
+    }
+    lines.push('');
+  } else {
+    lines.push('没有未决冲突。', '');
+  }
+  if (handoff.entries.length) {
+    lines.push('### 交接条目摘要', '');
+    for (const item of handoff.entries) {
+      lines.push(
+        `- ${md(item.id, 40)} [${md(item.kind, 24)}/${md(item.status, 24)}/${md(item.conflictState, 20)}] ${md(item.excerpt, 300)}`,
+      );
     }
     lines.push('');
   }
+  if (handoff.board?.available && handoff.board.items?.length) {
+    lines.push('### 黑板摘要', '');
+    for (const item of handoff.board.items) {
+      lines.push(
+        `- ${md(item.stepId || '—', 40)} · ${md(item.name || item.harnessId || '黑板', 80)} · ${md(item.status || '', 24)}：${md(item.excerpt, 300)}${item.problem ? `（${md(item.problem, 80)}）` : ''}`,
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push('## Finding 生命周期', '');
+  const findingCounts = Object.entries(governance.findings.counts || {})
+    .map(([status, count]) => `${md(status, 24)} ${Number(count)}`)
+    .join(' · ');
+  lines.push(
+    `- 状态计数：${findingCounts || '暂无记录'}${governance.findings.truncated ? '（清单已截断）' : ''}`,
+    '',
+  );
+  if (governance.findings.items.length) {
+    for (const item of governance.findings.items) {
+      lines.push(
+        `- ${md(item.id, 40)} [${md(item.severity, 12)}/${md(item.category, 24)}] ${md(item.status, 24)} · ${md(item.taskId || '任务', 40)} ${md(item.taskTitle, 120)}：${md(item.description, 300)}${item.suggestion ? ` · 建议：${md(item.suggestion, 200)}` : ''}${item.decision?.action ? ` · 人工决定 ${md(item.decision.action, 20)}` : ''}`,
+      );
+    }
+    lines.push('');
+  } else {
+    lines.push('没有处于未解决 / 需人工 / 接受风险 / 豁免状态的 finding（未运行复核不代表已验证）。', '');
+  }
+
+  if (governance.conflicts.available || governance.conflicts.total || governance.conflicts.decisions.length) {
+    lines.push('## 合并冲突', '');
+    lines.push(
+      `- 工作区隔离：${governance.conflicts.workspaceIsolation} · 冲突 ${Number(
+        governance.conflicts.total,
+      )} 条 · 未解决 ${Number(governance.conflicts.unresolved)} 条${governance.conflicts.needsHuman ? ' · 需要人工处理' : ''}`,
+      '',
+    );
+    if (governance.conflicts.items.length) {
+      for (const item of governance.conflicts.items) {
+        lines.push(
+          `- \`${md(item.path || '—', 200)}\` · 任务 ${md(item.taskId || '—', 40)}${item.otherTaskId ? ` ↔ ${md(item.otherTaskId, 40)}` : ''} · 原因 ${md(item.reason, 40)} · ${item.resolved ? '已处理' : '未解决'}`,
+        );
+      }
+      lines.push('');
+    } else {
+      lines.push('没有登记合并冲突。', '');
+    }
+    if (governance.conflicts.decisions.length) {
+      lines.push('### 人工决定', '');
+      for (const item of governance.conflicts.decisions) {
+        lines.push(
+          `- ${md(item.action, 40)} · \`${md(item.path || '—', 200)}\` · 任务 ${md(item.taskId || '—', 40)}${item.applied ? ' · 已应用' : ''}${item.note ? `：${md(item.note, 200)}` : ''}`,
+        );
+      }
+      lines.push('');
+    }
+  }
+
+  const cal = governance.calibration;
+  const pct = (value) =>
+    value === null || value === undefined ? '未知' : `${(Number(value) * 100).toFixed(1)}%`;
+  lines.push('## 校准与评估（只读）', '');
+  lines.push(`- 只读口径：${md(cal.note, 300)}`);
+  if (cal.basis === 'calibration' && cal.samples) {
+    const conf = cal.samples.confidenceCounts || {};
+    lines.push(
+      `- 只读校准摘要：Harness ${Number(cal.samples.harnesses || 0)} 个（有样本 ${Number(
+        cal.samples.harnessesWithSamples || 0,
+      )}） · 置信档 稳定 ${Number(conf.stable || 0)} / 初步 ${Number(conf.preliminary || 0)} / 不足 ${Number(
+        conf.insufficient || 0,
+      )} · 探索派活 ${Number(cal.exploration?.explorationCount || 0)}/${Number(
+        cal.exploration?.totalAssignments || 0,
+      )}（${pct(cal.exploration?.explorationRatio)}，配置 ${cal.exploration?.configuredRate ?? '未知'}） · trial 留出 ${Number(
+        cal.holdout?.trialCount || 0,
+      )} 次（${cal.holdout?.available ? '已具备' : '无'}） · 费用未知 ${Number(cal.cost?.unknown || 0)}/${Number(
+        cal.cost?.observations || 0,
+      )}（${pct(cal.cost?.unknownRate)}）`,
+    );
+  } else {
+    lines.push(
+      `- 本次运行：${template.kind === 'trial' ? 'trial 留出运行' : '正式运行'} · 探索派活 ${Number(
+        cal.exploration?.explorationCount || 0,
+      )}/${Number(cal.exploration?.totalAssignments || 0)} · 费用未知 ${Number(cal.cost?.unknown || 0)}/${Number(
+        cal.cost?.observations || 0,
+      )}（${pct(cal.cost?.unknownRate)}）`,
+    );
+  }
+  for (const note of cal.notes || []) lines.push(`- 说明：${md(note, 300)}`);
+  lines.push('');
+
   lines.push(
     '## 导出说明',
     '',
     `- 导出时间：${exportedAt}`,
     '- 文本内容已做凭据脱敏；二进制附件按原样打包。',
     '- 明显是凭据的文件（如 `.env`、`id_rsa`、`*.pem`）不会被打包，原因见 manifest.json。',
+    '- summary.json 为有界白名单治理摘要（交接/finding/合并冲突/校准口径/模板版本），不含密钥与绝对路径。',
     '',
   );
   return lines.join('\n');
@@ -562,6 +731,12 @@ async function runEntries({
         }
       : null;
 
+  const governanceSummary = buildRunGovernanceSummary({
+    run,
+    knowledge,
+    board: safeBoard || board,
+  });
+
   const manifest = {
     schema: EXPORT_SCHEMA,
     kind: 'run',
@@ -573,6 +748,7 @@ async function runEntries({
     includes: [...include],
     redacted: true,
     boardIncluded: false,
+    summary: `${prefix}summary.json`,
     counts: {
       tasks: Array.isArray(run.graph?.tasks) ? run.graph.tasks.length : 0,
       steps: Array.isArray(run.steps) ? run.steps.length : 0,
@@ -580,11 +756,13 @@ async function runEntries({
       inputs: inputs.length,
       knowledge: knowledge.length,
       board: safeBoard ? safeBoard.entries.length : 0,
+      findings: governanceSummary.findings.total,
     },
     skipped,
     notes: [
       '文本内容已脱敏；二进制附件按原样打包。',
       '超过 32 MB 的单个产物、超过 64 MB 的总量不会被收入包内，原因见 skipped。',
+      'summary.json 为有界白名单治理摘要（交接/finding/合并冲突/校准口径/模板版本），不含密钥与绝对路径。',
     ],
   };
 
@@ -595,6 +773,7 @@ async function runEntries({
         run,
         artifacts,
         knowledge,
+        board: safeBoard || board,
         exportedAt,
         projectId: run.projectId,
       }),
@@ -707,6 +886,7 @@ async function runEntries({
     }
   }
   pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactExport(files), null, 2));
+  pushEntry(`${prefix}summary.json`, JSON.stringify(redactExport(governanceSummary), null, 2));
   // manifest 始终写：它是这个包的说明书，不能因为预算刚好用尽而消失。
   pushEntry(`${prefix}manifest.json`, JSON.stringify(manifest, null, 2), { force: true });
   return { entries, manifest, artifacts, boardIncluded };
@@ -781,6 +961,7 @@ export async function buildProjectBundle({
       report: wanted.has('report') ? `${prefix}report.md` : '',
       provenance: wanted.has('provenance') ? `${prefix}provenance.md` : '',
       board: wanted.has('board') && result.boardIncluded ? `${prefix}board.json` : '',
+      summary: `${prefix}summary.json`,
     });
   }
 

@@ -1,0 +1,50 @@
+{
+  "kind": "icolink-backup-restore-drill",
+  "temporary": true,
+  "realUserDataTouched": false,
+  "startedAt": "2027-01-01T16:20:41.191Z",
+  "platform": "win32",
+  "node": "v26.15.1",
+  "steps": {
+    "seed": {
+      "files": 29,
+      "runs": 2
+    },
+    "backup": {
+      "ms": 1604,
+      "files": 29,
+      "bytes": 82173,
+      "manifestSha256": "2791f64f9e04fde2ab16aefe4b184ff73ab69cf5e86651a0a8edf0ce4d564996",
+      "verifyOk": true,
+      "acl": {
+        "checked": 4,
+        "broad": []
+      }
+    },
+    "restore": {
+      "ms": 1386,
+      "restored": 29,
+      "safetyBackup": "pre-restore-2027-01-01T16-20-48-f553b561",
+      "safetyVerifyOk": true,
+      "restoredFiles": 29
+    },
+    "readOnly": {
+      "listOk": true,
+      "doctorOk": true,
+      "doctorChecks": 18,
+      "doctorWarnings": 4,
+      "runsReadable": 2,
+      "workflowVersions": 2,
+      "knowledgeEntries": 1,
+      "historySearchHits": 2
+    },
+    "transactions": {
+      "OLD_MOVED": "committed",
+      "NEW_INSTALLED": "committed",
+      "corruptTxn": "rejected"
+    }
+  },
+  "durationMs": 13156,
+  "ok": true,
+  "note": "Run in a temporary ICOLINK_HOME/workspace under the system temp directory with a fake local Harness; real ~/.icolink and backups were not touched."
+}

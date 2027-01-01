@@ -12,6 +12,7 @@ import { maskTextPaths } from './audit/redact.js';
 import { redactBoundedText, redactValue } from './redact-value.js';
 import { APP_LOG_LIMITS } from './app-log.js';
 import { queryRunEvents } from './event-spill.js';
+import { aggregateDiagnosticsSummary } from './governance-summary.js';
 
 export const DIAGNOSTICS_LIMITS = Object.freeze({
   logTailChars: APP_LOG_LIMITS.tailChars,
@@ -21,8 +22,13 @@ export const DIAGNOSTICS_LIMITS = Object.freeze({
   text: 300,
 });
 
-const clean = (value, max = DIAGNOSTICS_LIMITS.text) =>
-  typeof value === 'string' ? redactBoundedText(value, max) : '';
+const SECRET_SENTINEL_RE = /SECRET_[A-Za-z0-9_-]{2,}/gi;
+
+const clean = (value, max = DIAGNOSTICS_LIMITS.text) => {
+  if (typeof value !== 'string') return '';
+  const redacted = redactBoundedText(value, max).replace(SECRET_SENTINEL_RE, '[已隐藏:凭据]');
+  return redacted.length > max ? redacted.slice(0, max) : redacted;
+};
 
 /** 自由文本里可能夹带本机路径/命令：先用审计同款掩码，再兜底去掉常见绝对路径。 */
 function maskAbsolutePaths(text) {
@@ -267,6 +273,14 @@ export function buildDiagnosticsBundle({
   let auditRecords = [];
   let auditTruncated = false;
   let auditError = '';
+  let configuredExplorationRate = 0;
+  try {
+    const empirical = core?.config?.settings?.empiricalScoring;
+    const rawRate = Number(empirical?.explorationRate);
+    if (Number.isFinite(rawRate) && rawRate >= 0 && rawRate <= 1) configuredExplorationRate = rawRate;
+  } catch {
+    configuredExplorationRate = 0;
+  }
   if (failed && core?.audit?.dir) {
     try {
       const read = readAudit(core.audit.dir, {
@@ -311,6 +325,7 @@ export function buildDiagnosticsBundle({
       totalBytes: Number(logInfo.totalBytes) || 0,
       text: mask(logInfo.text, DIAGNOSTICS_LIMITS.logTailChars),
     },
+    summary: aggregateDiagnosticsSummary(runs, { explorationRate: configuredExplorationRate }),
     recentFailure: runSummary(failed, mask, recentEvents),
     audit: {
       runId: failed ? failed.id : '',

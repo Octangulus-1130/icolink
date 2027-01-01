@@ -30,9 +30,23 @@ export function createExportRoutes({ core, withExportLock }) {
       const run = readSanitizedRun(core.store, reportMatch[1]);
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const artifacts = core.artifacts?.list ? core.artifacts.list({ runId: run.id }) : [];
+      let knowledge = [];
+      try {
+        knowledge = core.orchestrator?.knowledgeOf?.(run.id)?.entries || [];
+      } catch {
+        knowledge = [];
+      }
+      let board = null;
+      try {
+        board = core.board?.snapshot?.(run.id, { limitPerEntry: 2000 }) || null;
+      } catch {
+        board = null;
+      }
       const html = renderRunHtmlReport({
         run,
         artifacts,
+        knowledge,
+        board,
         exportedAt: new Date().toISOString(),
       });
       res.writeHead(200, {

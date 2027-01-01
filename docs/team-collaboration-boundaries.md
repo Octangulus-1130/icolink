@@ -12,7 +12,7 @@
 
 - **单 run 用户确认 / 返工**：`userDecision`（`accepted` / `modified` / `rejected` + 最多 200 字备注）只记录单个正式运行的结果确认；`POST /api/runs/:id/decision` 与 `/rework` 用于确认或发起同话题返工。它是**单个本地用户对自己运行的确认记录**，不是多人审批或评论线程。
 - **可选决策闸门（`decisionGate`）**：可在运行收尾前暂停等待本机用户做一次决定（支持超时取消或按原判定收尾）。它是**本地单用户确认闸门**，不是团队审批状态机；不伪造 `userDecision`，超时不自动计入接受率。
-- **本地导出与离线报告**：ZIP 导出（`src/export.js`）、单文件离线 HTML 报告（`src/report-html.js`，无脚本/无外链，凭据与绝对路径默认脱敏）、溯源报告 Markdown/JSON（`src/provenance-report.js`）都只在本地生成，由用户自行保存或传送；没有托管链接、过期时间、访问控制或外部协作平台集成。
+- **本地导出与离线报告**：ZIP 导出（`src/export.js`）、单文件离线 HTML 报告（`src/report-html.js`，无脚本/无外链，凭据与绝对路径默认脱敏）、溯源报告 Markdown/JSON（`src/provenance-report.js`）都只在本地生成，由用户自行保存或传送；没有托管链接、过期时间、访问控制或外部协作平台集成。阶段 4A 起 HTML 报告、Markdown 导出与 `summary.json` 另含结构化交接（黑板/知识计数与未决冲突）、finding 生命周期、合并冲突（仅相对路径/原因/任务 ID/决定）、只读校准口径与模板版本摘要，全部有界脱敏；诊断包的 count-only `summary` 也不含正文/绝对路径/密钥。
 - **跨项目共享（只读文件授权）**：`src/projects/shares.js` / `/api/shares/*` 是同机不同项目之间显式授权的只读文件共享，不是向其他用户分享，也不是评论/批注系统。
 - **本地工作空间/黑板/知识/工作流模板**：都落在本机数据目录（`workspace`、黑板快照、`knowledge/`、`workflows.json`），没有云端同步、冲突合并或多人实时编辑。
 - **CLI/HTTP/MCP 只读入口**：`runs list/show/compare`、`stats`、`knowledge`、`workflows examples/history/compare/preview`、`diagnostics` 等只读命令与 HTTP 接口复用同一套服务层校验和输出脱敏，不启动 Harness、不绕过写入租约。
