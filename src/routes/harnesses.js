@@ -12,9 +12,20 @@ import { listModels } from '../models.js';
 import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { readJsonBody } from '../http/body.js';
 import { sendEmpty, sendJson } from '../http/response.js';
+import { buildCompatMatrix } from '../compat-matrix.js';
 
 export function createHarnessRoutes({ core, publicHarness, openLoginTerminal }) {
   return async function handleHarnesses(req, res, { url, pathname, method }) {
+    // 阶段 4B：只读兼容矩阵（与 `icolink compat matrix --json` 同源）。
+    // 复用现有本地探测结果与能力缓存，不跑 --help、不调用模型，也不返回密钥/路径。
+    if (pathname === '/api/compat/matrix' && method === 'GET') {
+      const harnesses = await core.config.listHarnessesAsync();
+      const profiles =
+        typeof core.config.capabilityProfiles === 'function' ? core.config.capabilityProfiles() : {};
+      sendJson(res, 200, buildCompatMatrix({ harnesses, profiles }));
+      return true;
+    }
+
     if (pathname === '/api/harnesses' && method === 'POST') {
       const body = await readJsonBody(req);
       const harness = core.config.addCustom(body);

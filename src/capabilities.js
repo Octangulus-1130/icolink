@@ -312,6 +312,35 @@ export function summarizeProfile(profile) {
 }
 
 /**
+ * 兼容矩阵用的证据计数（4B）：
+ * - proven  = 本机 help 探测确认支持（source=probe, value=true）
+ * - declared = 预设声明支持但本机未验证（source=declared, value=true）
+ * - absent  = 预设明确声明不支持（source=declared, value=false）
+ * - unknown = 既未探测到也未声明（其余情形）
+ * 每项必落入且只落入一个桶，四者之和恒等于能力词表长度。
+ */
+export function capabilityEvidenceCounts(profile) {
+  const counts = { proven: 0, declared: 0, unknown: 0, absent: 0, total: CAPABILITY_KEYS.length };
+  const entries = profile && typeof profile === 'object' ? profile.entries : null;
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    counts.unknown = CAPABILITY_KEYS.length;
+    return counts;
+  }
+  for (const key of CAPABILITY_KEYS) {
+    const entry = entries[key];
+    if (!entry || typeof entry !== 'object') {
+      counts.unknown += 1;
+      continue;
+    }
+    if (entry.source === 'probe' && entry.value === true) counts.proven += 1;
+    else if (entry.source === 'declared' && entry.value === false) counts.absent += 1;
+    else if (entry.source === 'declared' && entry.value === true) counts.declared += 1;
+    else counts.unknown += 1;
+  }
+  return counts;
+}
+
+/**
  * 这份画像是否已经过期。
  *
  * 只要检测时记下的版本和当前版本不一致就判过期。版本拿不到时一律返回 false：

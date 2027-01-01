@@ -317,6 +317,22 @@ function syncEnvWarnings(ctx) {
     : '';
 }
 
+/** 阶段 4B：兼容矩阵里的简短诊断指引，不冒充已验证也不触发任何调用。 */
+function harnessDiagnosticHint(harness, compat) {
+  if (!harness.detected) return t('未检测到安装：安装后重新检测，或在下方选择安装目录');
+  if (harness.probeOk === false) return t('自检失败：检查 CLI 是否可执行，或重新检测');
+  if (compat.code === 'changed') return t('版本已变化：重新检测能力并运行自检（会真实调用模型）');
+  if (compat.code === 'local') return t('本地探测版本：尚未做运行时自检，可运行自检确认（会真实调用模型）');
+  if (compat.code === 'unknown') return t('未知版本：未探测到版本号，兼容性未确认');
+  if (harness.authStatus === 'missing') return t('未检测到所需凭据：填写 API Key 或检查它的本地配置');
+  if (harness.authStatus === 'conflict') return t('凭据来源不一致：检查密钥与它自己的凭据库');
+  const runtime = harness.capabilitySummary?.runtime?.status || '';
+  if (runtime === 'partial' || runtime === 'failed') {
+    return t('运行时自检未通过或只部分通过：查看能力自检说明后重试');
+  }
+  return '';
+}
+
 function renderHarnessStatus(ctx, harness) {
   const { ui, trimVersion, modelLabel, compatStatusOf, compatTitleText } = ctx;
   const available = harness.detected && harness.probeOk !== false;
@@ -325,6 +341,11 @@ function renderHarnessStatus(ctx, harness) {
     ? statusRow(ctx, t('入口脚本'), harness.resolvedEntry)
     : statusRow(ctx, t('实际命令'), harness.resolvedCommand || harness.command);
   const compat = compatStatusOf(harness);
+  const summary = harness.capabilitySummary || {};
+  const proven = Number(summary.proven ?? summary.confirmed) || 0;
+  const declared = Number(summary.declaredSupported ?? summary.declared) || 0;
+  const absent = Number(summary.absent) || 0;
+  const unknown = Number(summary.unknown) || 0;
   const rows = [
     statusRow(ctx, t('状态'), statusText, available ? 'ok' : 'warn'),
     statusRow(ctx, t('版本'), trimVersion(harness.version) || t('未检测到')),
@@ -334,8 +355,28 @@ function renderHarnessStatus(ctx, harness) {
       compatTitleText(compat),
       compat.code === 'verified' ? 'ok' : compat.code === 'changed' ? 'warn' : undefined,
     ),
+    statusRow(
+      ctx,
+      t('能力证据'),
+      t('已确认 {proven} · 声明支持 {declared} · 声明不支持 {absent} · 未验证 {unknown}', {
+        proven,
+        declared,
+        absent,
+        unknown,
+      }),
+    ),
+    statusRow(
+      ctx,
+      t('解析提示'),
+      harness.streamFormat === 'claude-json' || harness.streamFormat === 'dsh-json'
+        ? t('结构化事件解析遇到未知 JSON 事件或非 JSON 行时会降级并保留脱敏原始行（见步骤原始输出）')
+        : t('纯文本输出，不做结构化事件降级计数'),
+    ),
     location,
   ];
+  const diagnostic = harnessDiagnosticHint(harness, compat);
+  if (diagnostic)
+    rows.push(statusRow(ctx, t('诊断指引'), diagnostic, compat.code === 'changed' ? 'warn' : undefined));
   if (harness.installRoot) rows.push(statusRow(ctx, t('安装位置'), harness.installRoot));
   const missingHint = missingHintText(harness);
   if (missingHint) rows.push(statusRow(ctx, t('说明'), missingHint));

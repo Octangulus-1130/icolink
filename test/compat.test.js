@@ -11,6 +11,8 @@ import {
   latestRunRecord,
   runCompatCli,
   compatConfigForWork,
+  classifyCompatFailure,
+  summarizeCompatResults,
 } from '../scripts/compat-harnesses.mjs';
 
 test('compat 临时配置：保留自定义项/凭据，只把 workspaceRoots 换成临时 work 目录', () => {
@@ -249,4 +251,99 @@ test('P1-5 compat CLI：--json 失败时也输出纯 JSON', () => {
   const parsed = JSON.parse(out.stdout.join('\n'));
   assert.equal(parsed.ok, false);
   assert.equal(parsed.error, 'no_harnesses');
+});
+
+test('4B compat：默认不执行真实探测/调用，--plan 与 --yes 冲突拒绝执行', () => {
+  let calls = 0;
+  const discover = () => [{ id: 'codex', name: 'Codex', detected: true, version: '1.0.0' }];
+  const runOne = () => {
+    calls += 1;
+    return { id: 'codex', state: 'COMPLETED', failure: '', error: '', stderr: '' };
+  };
+  const out = [];
+  assert.equal(
+    runCompatCli(['--json'], {
+      discover,
+      runOne,
+      stdout: (line) => out.push(line),
+      stderr: () => {},
+    }),
+    0,
+  );
+  assert.equal(calls, 0, '没有 --yes 时不能调用真实 Harness');
+  assert.equal(JSON.parse(out.join('\n')).dryRun, true);
+  // 布尔门槛必须是真正的 --yes；值形态不能触发真实调用。
+  assert.equal(
+    runCompatCli(['--json', '--yes=1'], {
+      discover,
+      runOne,
+      stdout: () => {},
+      stderr: () => {},
+    }),
+    0,
+  );
+  assert.equal(calls, 0, '--yes=1 不是显式 --yes');
+  const conflict = [];
+  assert.equal(
+    runCompatCli(['--plan', '--yes', '--json'], {
+      discover,
+      runOne,
+      stdout: (line) => conflict.push(line),
+      stderr: () => {},
+    }),
+    1,
+  );
+  assert.equal(calls, 0, '--plan 与 --yes 冲突时不能偷偷真实执行');
+  const parsed = JSON.parse(conflict.join('\n'));
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.error, 'conflicting_flags');
+});
+
+test('4B compat：失败分类与 JSON 摘要稳定（含超时/鉴权/无运行记录）', () => {
+  assert.equal(classifyCompatFailure({ state: 'COMPLETED' }), '');
+  assert.equal(classifyCompatFailure({ state: 'TIMED_OUT', timedOut: true }), 'timeout');
+  assert.equal(classifyCompatFailure({ state: 'FAILED', failure: 'auth' }), 'auth');
+  assert.equal(classifyCompatFailure({ state: 'NO_RUN', failure: 'no_run' }), 'no_run');
+  assert.equal(classifyCompatFailure({ state: 'FAILED', exitCode: 2 }), 'exit_nonzero');
+  assert.equal(classifyCompatFailure(null), 'unknown');
+
+  const summary = summarizeCompatResults([
+    { id: 'a', state: 'COMPLETED' },
+    { id: 'b', state: 'FAILED', failure: 'auth', exitCode: 1 },
+    { id: 'c', state: 'TIMED_OUT', timedOut: true },
+  ]);
+  assert.equal(summary.total, 3);
+  assert.equal(summary.completed, 1);
+  assert.equal(summary.failed, 2);
+  assert.deepEqual(summary.byState, { COMPLETED: 1, FAILED: 1, TIMED_OUT: 1 });
+  assert.deepEqual(summary.byFailure, { auth: 1, timeout: 1 });
+
+  const out = [];
+  const code = runCompatCli(['--yes', '--json'], {
+    discover: () => [
+      { id: 'codex', name: 'Codex', detected: true, version: '1.0.0' },
+      { id: 'claude', name: 'Claude', detected: true, version: '2.0.0' },
+    ],
+    runOne: (harness) =>
+      harness.id === 'codex'
+        ? { id: 'codex', state: 'COMPLETED', failure: '', error: '', stderr: '' }
+        : {
+            id: 'claude',
+            state: 'TIMED_OUT',
+            timedOut: true,
+            exitCode: null,
+            failure: '',
+            error: '超时',
+            stderr: '',
+          },
+    stdout: (line) => out.push(line),
+    stderr: () => {},
+  });
+  assert.equal(code, 1);
+  const parsed = JSON.parse(out.join('\n'));
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.summary.total, 2);
+  assert.equal(parsed.summary.completed, 1);
+  assert.equal(parsed.summary.failed, 1);
+  assert.deepEqual(parsed.summary.byFailure, { timeout: 1 });
 });

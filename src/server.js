@@ -371,6 +371,8 @@ function publicHarness(harness) {
     note: harness.note,
     experimental: Boolean(harness.experimental),
     custom: Boolean(harness.custom),
+    // 输出流格式（plain / claude-json / dsh-json）：详情页据此说明解析降级提示。
+    streamFormat: ['claude-json', 'dsh-json'].includes(harness.streamFormat) ? harness.streamFormat : 'plain',
     model: harness.model || '',
     // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
     // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。

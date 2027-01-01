@@ -3025,6 +3025,30 @@ const EN = {
   '未知版本：未探测到版本号，也未做能力自检':
     'Unknown version: no version detected and no capability self-check',
   版本兼容: 'Version compatibility',
+  能力证据: 'Capability evidence',
+  '已确认 {proven} · 声明支持 {declared} · 声明不支持 {absent} · 未验证 {unknown}':
+    '{proven} proven · {declared} declared supported · {absent} declared unsupported · {unknown} unverified',
+  解析提示: 'Parser notes',
+  '结构化事件解析遇到未知 JSON 事件或非 JSON 行时会降级并保留脱敏原始行（见步骤原始输出）':
+    'Structured parsing degrades on unknown JSON events or non-JSON lines, keeps redacted raw lines, and counts them (see step raw output)',
+  '纯文本输出，不做结构化事件降级计数':
+    'Plain-text output; structured event parser degradation is not counted',
+  诊断指引: 'Diagnostics',
+  '未检测到安装：安装后重新检测，或在下方选择安装目录':
+    'Installation not detected: install the CLI and re-detect, or choose its install directory below',
+  '自检失败：检查 CLI 是否可执行，或重新检测': 'Probe failed: check that the CLI is executable, or re-detect',
+  '版本已变化：重新检测能力并运行自检（会真实调用模型）':
+    'Version changed: re-detect capabilities and run the self-check (makes one real model call)',
+  '本地探测版本：尚未做运行时自检，可运行自检确认（会真实调用模型）':
+    'Locally detected version: runtime self-check has not run; run the self-check to confirm (makes one real model call)',
+  '未知版本：未探测到版本号，兼容性未确认':
+    'Unknown version: no version was detected, so compatibility is unconfirmed',
+  '未检测到所需凭据：填写 API Key 或检查它的本地配置':
+    'No required credential detected: enter an API key or check its local configuration',
+  '凭据来源不一致：检查密钥与它自己的凭据库':
+    'Credential sources disagree: check the saved key and the CLI’s own credential store',
+  '运行时自检未通过或只部分通过：查看能力自检说明后重试':
+    'Runtime self-check failed or only partially passed: review the capability self-check details and retry',
 
   /* ── P1-2：多会话并行与跨进程取消 ─────────────────────────── */
   '停止中…': 'Stopping…',

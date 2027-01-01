@@ -9,10 +9,13 @@ import {
   PROBE_ERRORS,
   CapabilityCache,
   buildProfile,
+  capabilityEvidenceCounts,
   declaredFromPreset,
   profileIsStale,
   summarizeProfile,
 } from './capabilities.js';
+import { buildCompatMatrix } from './compat-matrix.js';
+import { adapterFromHarness } from './harness-adapters.js';
 import { HttpError, isTooBroadRoot } from './security.js';
 // 只借两个纯函数：上限归一化与策略词表。budget.js 不 import 任何模块，
 // 不会和 config 形成环。
@@ -1049,6 +1052,7 @@ export class ConfigStore {
     // P1-5：版本兼容状态只基于本地探测版本与已有能力画像/运行时自检，
     // 没有已验证版本表时不编造「已验证」。
     const compatibility = compatibilityStatus({ version: inspected.version, profile: stored });
+    const counts = capabilityEvidenceCounts(profile);
     return {
       ...inspected,
       // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
@@ -1070,6 +1074,11 @@ export class ConfigStore {
       // 会让每次轮询多背十几 KB，而用户一次只看一个详情页。
       capabilitySummary: {
         ...summarizeProfile(profile),
+        // 4B 兼容矩阵/详情页的细分证据计数：declared 保持原有口径（含声明不支持），
+        // 这里额外给出声明支持与明确不支持的拆分。
+        proven: counts.proven,
+        declaredSupported: counts.declared,
+        absent: counts.absent,
         source: profile.source,
         at: profile.at || '',
         stale: profileIsStale(profile, inspected.version),
@@ -1266,6 +1275,40 @@ export class ConfigStore {
       if (value) out[key] = value;
     }
     return Object.keys(out).length ? out : null;
+  }
+
+  /**
+   * 阶段 4B：按 id 取统一 HarnessAdapter（内置预设与自定义 Harness 都覆盖）。
+   * 只构造契约对象，不触发探测、执行或模型调用；需要真实执行时由调用方注入 deps。
+   */
+  adapterFor(id, deps = {}) {
+    const entry = this.mergeHarnesses().find(({ merged }) => merged.id === id);
+    if (!entry) return null;
+    return adapterFromHarness(entry.merged, {
+      secrets: this.data.secrets,
+      profile: this.capabilityCache.get(id),
+      ...deps,
+    });
+  }
+
+  /** 阶段 4B：列出当前全部 Harness 的 adapter（内置预设 + 自定义）。 */
+  listAdapters(deps = {}) {
+    return this.mergeHarnesses().map(({ merged }) =>
+      adapterFromHarness(merged, {
+        secrets: this.data.secrets,
+        profile: this.capabilityCache.get(merged.id),
+        ...deps,
+      }),
+    );
+  }
+
+  /**
+   * 阶段 4B：只读兼容矩阵。复用现有本地探测（版本检测）与能力画像缓存，
+   * 不跑 --help、不调用模型、不写盘，也不包含密钥或绝对路径。
+   */
+  async compatMatrix(options = {}) {
+    const harnesses = await this.listHarnessesAsync();
+    return buildCompatMatrix({ harnesses, profiles: this.capabilityProfiles(), ...options });
   }
 
   /**

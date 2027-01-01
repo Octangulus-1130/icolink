@@ -417,14 +417,22 @@ Windows 上的应用更新目前仍在运行中的进程里换目录（Electron 
 ## 真实 Harness 兼容性测试
 
 单测与 CI 不能证明第三方 CLI 升级后仍然兼容。`npm run compat` 用本机已装的
-CLI 跑一条只读小任务，验证完整链路：
+CLI 跑一条只读小任务，验证完整链路。默认只列计划；只有显式 `--yes` 才执行真实调用：
 
 ```bash
 npm run compat                         # 只列计划，不调用
+npm run compat -- --json               # 只输出计划 JSON（dryRun）
 npm run compat -- --yes                # 真实调用（可能消耗额度）
-npm run compat -- --yes --json         # 机器可读报告（进度日志走 stderr）
+npm run compat -- --yes --json         # 机器可读报告（含 summary/byFailure，进度日志走 stderr）
 npm run compat -- --only claude --timeout 120
+icolink compat matrix --json           # 只读兼容矩阵：版本/能力证据计数/解析降级/诊断指引
 ```
+
+`--plan` 与 `--yes` 同时出现会被拒绝（`conflicting_flags`），避免误触发真实额度；
+`--yes=1` 这类值形态不算显式确认。仅看 `--json` 报告就有稳定失败分类
+（`timeout` / `no_run` / `auth` / 等）与 `summary` 汇总，不依赖错误文案。
+兼容矩阵的字段、Adapter 契约与扩展矩阵步骤详见
+[`docs/harness-adapter-compat-matrix.md`](harness-adapter-compat-matrix.md)。
 
 每次运行使用临时 `ICOLINK_HOME`（复制 `config.json` 的自定义命令/覆盖项/凭据，
 但把副本里的 `settings.workspaceRoots` 收窄成本次临时工作目录，不写用户运行记录、
@@ -442,7 +450,8 @@ npm run compat -- --only claude --timeout 120
 | DeepSeek Harness | `0.2.2-rc.5` | COMPLETED | 9.6s / 15.0s | 纯净输出，无解析降级 |
 
 - 这只是本机、这几个版本、一条只读短任务的抽样结果，不是对任意 CLI 升级的持续保证；CLI 升级后请重跑 `compat` 并更新上表。
-- 未验证/待验证：Claude Code、Gemini CLI、Cursor Agent、Qwen Code、Ollama、Aider、Copilot CLI 等其它预设（本机未安装，未实跑）；流式长输出、工具块、失败诊断与取消路径仍主要由单测/既有真机记录覆盖，A2 本轮只验证短任务完整链路。
+- **阶段 4B 未执行任何真实 Harness/模型/额度调用**；以下项仍未在本机实跑，不得标成已验证：Claude Code、Gemini CLI、Cursor Agent、Qwen Code、Ollama、Aider、Copilot CLI 等其它预设（本机未安装）。主人批准额度后按 [`docs/harness-adapter-compat-matrix.md`](harness-adapter-compat-matrix.md) 的扩展矩阵步骤用 `--only` 逐项执行并回填本表。
+- 流式长输出、工具块、失败诊断与取消路径仍主要由单测/既有真机记录覆盖，A2 只验证短任务完整链路。
 - WorkBuddy 偶发「退出码 0 且零输出」（`empty_output`，可重试恢复）；产品通用空输出文案会提示“指令从 stdin 送进去的，这个 Harness 可能不读 stdin”，但对 WorkBuddy（经 stdin 输入实测正常）并不准确，属已知文案局限。
 - 成本上限/不可控项与历史参考区间口径见 README「已知限制」：只有回报 usage 的 Harness 受 Token/费用上限约束，其它标「不可控」；参考区间仅基于历史记录、不构成承诺。
 
