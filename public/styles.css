@@ -1005,6 +1005,188 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* 批次 6C：多选运行对比矩阵/折叠块/同题族（冷灰低饱和，无渐变/大卡） */
+.compare-picker-wrap {
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--surface-2);
+  max-width: 100%;
+}
+.compare-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.compare-picker-head strong {
+  font-size: var(--text-sm);
+  color: var(--content);
+}
+.compare-chips {
+  font-size: var(--text-xs);
+  color: var(--content-2);
+}
+.compare-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 4px 12px;
+  margin-top: 6px;
+  max-height: 156px;
+  overflow: auto;
+}
+.compare-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--content);
+  cursor: pointer;
+}
+.compare-pick input {
+  flex: none;
+}
+.compare-pick-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compare-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.compare-matrix-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.compare-matrix {
+  width: 100%;
+  table-layout: auto;
+}
+.compare-matrix th,
+.compare-matrix td {
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 5px 6px;
+}
+.compare-matrix thead th {
+  white-space: normal;
+  font-weight: 600;
+  color: var(--content-2);
+}
+.compare-matrix tbody th {
+  font-weight: 500;
+  color: var(--content-2);
+  white-space: nowrap;
+}
+.compare-cell {
+  font-size: var(--text-sm);
+  color: var(--content);
+}
+.compare-cell-line {
+  margin-bottom: 2px;
+}
+.compare-missing {
+  color: var(--content-3);
+}
+.compare-align-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.compare-fold {
+  margin: 4px 0;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  background: var(--surface);
+  min-width: 0;
+}
+.compare-fold > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--content);
+  overflow-wrap: anywhere;
+}
+.compare-list,
+.compare-sub-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.compare-sub-list {
+  margin: 4px 0 0;
+  color: var(--content-2);
+  font-size: var(--text-xs);
+}
+.compare-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+  min-width: 0;
+}
+.compare-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.compare-path {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.compare-tag {
+  font-size: var(--text-xs);
+  color: var(--content-2);
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.compare-family-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid var(--separator);
+  min-width: 0;
+}
+.compare-family-item:first-of-type {
+  border-top: 0;
+}
+.compare-family-title {
+  font-size: var(--text-sm);
+  color: var(--content);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.compare-sheet .sheet-body {
+  overflow-x: hidden;
+}
+@media (max-width: 640px) {
+  .compare-picker {
+    grid-template-columns: 1fr;
+  }
+  .compare-matrix th,
+  .compare-matrix td {
+    padding: 4px;
+    font-size: var(--text-xs);
+  }
+}
+
 /* 底部只在后端真的断开时出现。正常连接是默认状态，不值得长期占着
    窗口最容易被遮住的位置 —— 侧栏底边该留给内容，不留给控件。 */
 .sidebar-foot {

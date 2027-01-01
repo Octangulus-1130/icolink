@@ -721,6 +721,10 @@
                   <svg class="ico" aria-hidden="true"><use href="#i-download" /></svg
                   ><span data-i18n="导出">导出</span>
                 </button>
+                <button type="button" role="menuitem" class="btn btn-quiet" id="run-compare-btn" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg
+                  ><span data-i18n="对比运行">对比运行</span>
+                </button>
                 <button type="button" role="menuitem" class="btn btn-quiet" id="events-persist-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
                   ><span id="events-persist-label" data-i18n="开启事件落盘">开启事件落盘</span>
@@ -3933,6 +3937,64 @@
               开始导出
             </button>
           </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <!-- 批次 6C：2–4 条运行并排对比（矩阵/任务对齐/产物与结论差异/同题族）。 -->
+    <dialog
+      class="sheet sheet-wide compare-sheet"
+      id="run-compare-dialog"
+      aria-labelledby="run-compare-title"
+    >
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="run-compare-title" data-i18n="对比运行">对比运行</h2>
+            <p class="sheet-sub" id="run-compare-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-run-compare"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="compare-picker-wrap">
+            <div class="compare-picker-head">
+              <strong data-i18n="选择要对比的运行（2–4 条）">选择要对比的运行（2–4 条）</strong>
+              <span class="compare-chips" id="run-compare-chips"></span>
+            </div>
+            <div
+              class="compare-picker"
+              id="run-compare-picker"
+              role="group"
+              aria-label="选择要对比的运行"
+              data-i18n-aria="选择要对比的运行"
+            ></div>
+            <div class="compare-actions">
+              <button
+                class="btn btn-primary btn-sm"
+                id="run-compare-run-btn"
+                type="button"
+                data-i18n="开始对比"
+              >
+                开始对比
+              </button>
+            </div>
+          </div>
+          <p class="hint" id="run-compare-note" aria-live="polite"></p>
+          <div id="run-compare-body"></div>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn btn-primary" id="run-compare-done" type="button" data-i18n="完成">完成</button>
         </footer>
       </div>
     </dialog>

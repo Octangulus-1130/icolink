@@ -498,6 +498,9 @@ const EN = {
   steer_mode_invalid: 'Steering mode must be next-step.',
   steer_project_mismatch: 'A steering message must stay in the original project.',
   steer_unavailable: 'Controlled steering is not available.',
+  compare_ids_invalid: 'Provide 2–4 valid run ids (ids=a,b[,c,d]).',
+  compare_ids_too_few: 'Select at least 2 runs to compare.',
+  compare_ids_too_many: 'Compare at most 4 runs at a time.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

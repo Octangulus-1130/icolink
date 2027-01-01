@@ -149,7 +149,8 @@ function syncRunMore(ui) {
     ui.branchBtn.hidden &&
     ui.exportBtn.hidden &&
     (!ui.eventsPersistBtn || ui.eventsPersistBtn.hidden) &&
-    (!ui.compareBtn || ui.compareBtn.hidden);
+    (!ui.compareBtn || ui.compareBtn.hidden) &&
+    (!ui.runCompareBtn || ui.runCompareBtn.hidden);
   ui.runMore.hidden = moreEmpty;
   if (moreEmpty && ui.runMoreMenu) {
     ui.runMoreMenu.hidden = true;
@@ -253,6 +254,7 @@ function updateHeader(run) {
   );
   ui.branchBtn.hidden = !canBranchRun();
   if (ui.compareBtn) ui.compareBtn.hidden = !run;
+  if (ui.runCompareBtn) ui.runCompareBtn.hidden = !run;
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
   ui.exportBtn.hidden = false;

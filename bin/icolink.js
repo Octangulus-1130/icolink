@@ -37,6 +37,7 @@ const VALUE_FLAGS = new Set([
   'prompt',
   'keep',
   'days',
+  'ids',
   // MCP 客户端管理（A-402）
   'client',
   'name',
@@ -194,6 +195,7 @@ const HELP = `icolink · 本地多 Harness 协作台
                     [--limit N] [--cursor C] [--includeTrials] [--json]  只读列出/搜索历史运行
   icolink runs show <runId> [--json]        只读查看一次运行（脱敏，不回显密钥/敏感正文）
   icolink runs compare <runIdA> <runIdB> [--json]  只读对比两次运行
+  icolink runs compare --ids <a,b,c[,d]> [--matrix] [--json]  只读并排对比 2–4 次运行（矩阵/任务对齐/产物 diff/同题族）
   icolink stats [--days 30] [--from ISO] [--to ISO] [--project prj_x] [--json]
                                             只读统计（与 /api/stats 同源）
   icolink scores [--harness id] [--bucket key] [--role maker|checker|verifier|synthesizer|lead]
