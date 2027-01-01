@@ -133,13 +133,14 @@ async function cleanupTurnDraft(
   }
 }
 
-function cleanupSimpleDir(dir) {
+export function cleanupSimpleDir(dir) {
   if (typeof dir !== 'string' || !dir) return;
   try {
-    const resolved = path.resolve(dir);
-    const tempRoot = path.resolve(os.tmpdir());
-    const inside = resolved.toLowerCase().startsWith(`${tempRoot.toLowerCase()}${path.sep}`);
-    if (!inside || !/^icolink-simple-[A-Za-z0-9_-]{4,}$/.test(path.basename(resolved))) return;
+    // 与 isIsolatedSimpleCwd 同一口径：把目录与系统临时根都解析成真实路径再比较，
+    // 否则 macOS 的 /var → /private/var、Windows 8.3 短路径 TEMP 会让包含判断
+    // 恒为假而静默跳过清理，遗留空隔离目录。
+    const resolved = fs.realpathSync.native(dir);
+    if (!isIsolatedSimpleCwd(resolved)) return;
     fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   } catch {
     /* 临时目录清理尽力而为，不影响运行结果 */
