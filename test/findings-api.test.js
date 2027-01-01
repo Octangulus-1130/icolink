@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 import { Store } from '../src/store.js';
 import { startServer } from '../src/server.js';
@@ -20,20 +19,9 @@ function tmpDir(t) {
 }
 
 function tempStore(t) {
-  const file = path.join(os.tmpdir(), `icolink-findapi-${randomUUID()}.json`);
-  t.after(() => {
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      /* ignore */
-    }
-    try {
-      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
-  });
-  return new Store(file);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-findapi-store-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 }));
+  return new Store(path.join(dir, 'sessions.json'));
 }
 
 async function boot(t, core) {

@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 import {
   TASK_WORKSPACE_LIMITS,
@@ -56,20 +55,9 @@ function read(root, rel) {
 }
 
 function tempStore(t) {
-  const file = path.join(os.tmpdir(), `icolink-wsiso-store-${randomUUID()}.json`);
-  t.after(() => {
-    try {
-      fs.rmSync(file, { force: true });
-    } catch {
-      /* ignore */
-    }
-    try {
-      fs.rmSync(`${file}.runs`, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-    } catch {
-      /* ignore */
-    }
-  });
-  return new Store(file);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-wsiso-store-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  return new Store(path.join(dir, 'sessions.json'));
 }
 
 test('批次7 开关归一：只认 shared/task，默认 shared，非法回落', () => {

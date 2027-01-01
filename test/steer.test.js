@@ -13,7 +13,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 import { Orchestrator } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
@@ -32,20 +31,9 @@ function tempDir(t, prefix = 'icolink-steer-') {
 }
 
 function tempStore(t) {
-  const file = path.join(os.tmpdir(), `icolink-steer-${randomUUID()}.json`);
-  t.after(() => {
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      /* ignore */
-    }
-    try {
-      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
-  });
-  return new Store(file);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-steer-store-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  return new Store(path.join(dir, 'sessions.json'));
 }
 
 function makeHarness(id, name = id) {

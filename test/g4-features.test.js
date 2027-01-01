@@ -771,7 +771,10 @@ test('G4.2 自动直跑：隔离空临时 cwd/只读提示/不继承 fullAccess 
   assert.equal(input.imports, undefined);
   assert.equal(input.dependsOnRuns, undefined);
   assert.notEqual(input.cwd, ready.dir, '自动直跑不使用用户真实工作目录');
-  assert.equal(path.dirname(input.cwd).toLowerCase(), path.resolve(os.tmpdir()).toLowerCase());
+  assert.equal(
+    fs.realpathSync.native(path.dirname(input.cwd)).toLowerCase(),
+    fs.realpathSync.native(os.tmpdir()).toLowerCase(),
+  );
   assert.match(path.basename(input.cwd), /^icolink-simple-/);
   assert.notEqual(res.body.run?.cwd, ready.dir);
   assert.match(input.readonlyPrefix, /只读/);
