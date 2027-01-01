@@ -24,20 +24,23 @@ iColink 3.x 是一次围绕“多 Harness 协作更可解释、更可控、更�
 
 **本次门禁实测通过：**
 
-- 全量单元/集成测试：`2997 total / 2969 pass / 0 fail / 28 skip`（与基线一致）。
+- 全量单元/集成测试：`3000 total / 2972 pass / 0 fail / 28 skip`（含 round B 新增 3 个改派测试）。
 - 安全/权限/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 专项：`171 total / 164 pass / 0 fail / 7 skip`。
 - 选定浏览器 E2E（g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration）：`29/29 pass`。
 - `lint` 0 error（97 条存量 warning）、`prettier --check`、`deps:check`、`check:secrets`、`visual:check` 通过。
-- 真实 Harness（临时隔离目录）：双 Harness 并行 + 汇总 PASS（Codex + OpenCode，run `run_jnYQ2uDwZn7F`）；单 Harness 受控失败隔离 PASS（`run_mkxYT2tTLJkz`，`partial`）；真实 WorkBuddy `not_ready` 的失败表达与 UNREVIEWED 复核记录已落盘（`run_rab3KSK7-ZoB`）。
+- 真实 Harness（临时隔离目录，全部有界短调用、费用未知不编 0）：
+  - A 真实独立复核 PASS（`run_Bf9mL65FbLQi`，OpenCode maker → DSH checker，`PASS`、`independenceOk=true`）；
+  - B 真实 `relaySegments` 两跳 PASS（`run_aSgUENW2W1wj`，结构化交接两槽完成）；
+  - C 运行中动态改派 PASS（`run_03-ynHjJcGVu`，修复内存 `TaskGraph` 同步并新增 HTTP 改派路由）；
+  - D 真实杀服务进程树→重启恢复闭环 PASS（`run_mvhezfXJTMmt`，已完成步骤不重跑、0 孤儿）；
+  - E 三 Harness 全部成功 PASS（`run_TyZmutyWcFh4`，codex/opencode/dsh 在显式图三任务中全部 COMPLETED）；
+  - F steer 下一步 PASS（`run_03-ynHjJcGVu`）；失败隔离/双 Harness 并行汇总（`run_jnYQ2uDwZn7F`、`run_mkxYT2tTLJkz`）与 WorkBuddy `not_ready` 失败表达（`run_rab3KSK7-ZoB`）亦已真实记录。
 - 性能基线：离线微基准脚本 `scripts/bench-3x.mjs` 可复跑，结果见 `docs/evidence/3x-performance-2027-01-02.json`（不设硬阈值）。
 
-**已知限制 / 尚未用真实 Harness 证明（如实说明）：**
+**已知限制（如实说明）：**
 
-- **真实独立复核 verdict**：本轮真实运行中 Codex maker 两次无输出超时、WorkBuddy 复核 `not_ready`，未能获得真实 `PASS`/`REQUEST_CHANGES` 与 findings；策略/解析/UNREVIEWED 行为由单测与 E2E 覆盖。真实独立复核仍为 BLOCKED。
-- **真实 `relaySegments` 完整两跳**：本轮首棒 Codex 超时，第二棒未执行；结构化契约字段已落盘并有单测/E2E 覆盖，但本轮未完成真实两跳。
-- **执行中动态改派、真实进程中断重启恢复闭环、三 Harness 全部成功**：未在本轮真实环境证明；恢复单测/备份恢复演练为受控证据。
-- **可选真实场景**：角色化圆桌真实多轮、真实 `steer` 下一步、真实 `task` 隔离文件冲突/合并本轮未消耗额外额度实跑，仅有单测/E2E/受控证据。
-- **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；其他预设未安装未实跑；WorkBuddy 在本机出现 `not_ready` 与历史空输出偶发，需视本机登录/凭据状态排查。
+- **可选真实场景**：角色化圆桌 `roundtableRoles` 真实多轮与真实 `workspaceIsolation:task` 文件冲突/合并未消耗额外额度实跑，仅有单测/E2E/受控证据（两类能力本身已实现并有回归覆盖）。
+- **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；Codex 上游流式网络偶发 `Reconnecting...`/超时（重试/恢复后可成功），WorkBuddy 需本机登录（未登录时如实报 `not_ready`），DSH 需选择模型（未选模型回落 deepseek-official 可能 401）；其他预设未安装未实跑。
 - **签名/公证现状（未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），公开分发仍需正式 OV/EV 证书或 Azure Trusted Signing；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证，macOS 真机未实测。
 - **其他既有边界**：960px 等窄桌面右栏依赖 90% 最小缩放与滚动/平移；`workspaceIsolation: task` 不是 OS 沙箱且不自动删除隔离目录；审批/团队多用户/云托管不在本版本范围。
 

@@ -2,7 +2,7 @@
 
 - 分支/提交：`feature/icolink-3x-upgrade` @ `352fbc1`（2027-01-02 补充门禁基于 `1574c30` + round B 修复（随后已本地提交，未 push）；`package.json` 保持 `2.5.0`，未 bump、未 commit/push/tag/Release）。
 - 结构化证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)（2027-01-02 补充真实 Harness 攻坚）、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)。
-- 门禁结论：**质量/安全/性能/构建准备通过；2027-01-02 补充门禁后，真实独立复核（A）、`relaySegments` 两跳（B）、运行中动态改派（C）、真实服务进程中断→重启恢复闭环（D）与真实 steer 下一步（F）已 PASS；三 Harness 全部成功（E）仍因外部 Codex 网络/流不稳定与 WorkBuddy 临时环境未登录而 BLOCKED，可选真实圆桌角色化/task 隔离冲突未跑。** 是否进入 3.0.0 发布见第 6 节结论（需主人接受 E 的外部环境限制或待其恢复后补跑）。
+- 门禁结论：**质量/安全/性能/构建准备通过；真实 Harness 门禁 A（独立复核）、B（`relaySegments` 两跳）、C（运行中动态改派）、D（真实服务进程中断→重启恢复闭环）、E（三 Harness 全部成功，`run_TyZmutyWcFh4`）与 F（steer 下一步）均已真实 PASS**（E 在 round B 后的补充攻坚中随 Codex 网络恢复而通过，见第 7.6 节）；仅可选真实圆桌角色化/task 隔离冲突合并未跑（单测/E2E/受控证据），以及 WorkBuddy 本机临时环境未登录（不影响三 Harness 通过）。进入 3.0.0 发布见第 6 节结论（待主人确认版本与发布动作）。
 
 ## 1. 环境与隔离
 
@@ -106,7 +106,7 @@
 | B 真实 `relaySegments` 两跳 | `run_aSgUENW2W1wj` | COMPLETED/ok 14342ms；两槽契约字段均落盘非空（role 5/5、objective 46/20、deliverable 13/4、boundaries 25/16、handoffContract 26/15）；opencode COMPLETED 7695ms len 229（tokens unknown），dsh COMPLETED 6047ms len 3 / 8044 tokens measured / cost unknown；第一棒结构化交接摘要 45 字、证据 3、待办 2、风险 2，四段标记识别为真 | **PASS** |
 | C 运行中动态改派（真实 HTTP API） | parent `run_03-ynHjJcGVu` | 审批等待期间 `POST /api/runs/:id/nodes/t2/reassign {harnessId:dsh}` 返回 200，t2 由 codex 改派 dsh；实际执行 step `stp_EQXb4Cg2b5tH` harness=dsh COMPLETED 2345ms len 3 / 7516 tokens measured / cost unknown；审计 `node.reassigned {nodeId:t2,harnessId:dsh,hasNote:true}` 且不含备注正文 | **PASS（含产品修复）** |
 | D 真实进程中断→重启恢复 | parent `run_03-ynHjJcGVu` → child `run_mvhezfXJTMmt` | t1 审批完成、t2(dsh) 完成、t3(opencode) 运行中；`taskkill /T /F` 仅杀本次子服务进程树（server 373836 + 5 后代，杀后存活 0/孤儿 0）；新进程启动后原运行被孤儿收尾为 FAILED；`GET /api/recovery` 返回 `action=manual`、`needsConfirmation=true`、reuse 2 / interrupted 1（t3）；无 force `POST` 返回 409 `recovery_needs_confirmation`；`{force:true}` 返回 201 子运行；子运行 COMPLETED/ok，仅重跑 t3（opencode COMPLETED 3589ms len 3），t1/t2 未重跑；父运行 `recovery.state=resumed`；关闭第二服务树后存活 0/孤儿 0 | **PASS** |
-| E 三 Harness 全部成功 | `run_5IsyNTiDbgP7`、`run_Bf9mL65FbLQi` | 两次真实三 Harness 协作尝试：opencode+dsh 成功（含 A 的真实 PASS），但 Codex 分别出现重连超时/断流失败/45s 零输出超时；WorkBuddy 临时环境未登录；DSH 在模型覆盖后成功 | **BLOCKED（外部环境；未写成通过）** |
+| E 三 Harness 全部成功 | `run_TyZmutyWcFh4`（round B 后补充，见 7.6） | 显式图 3 个独立任务（t_codex/t_opencode/t_dsh，`maxAttempts=1`，`synthesize=false`）：codex COMPLETED 10024ms len 7 / 480 tokens measured；opencode COMPLETED 4531ms len 3 / tokens unknown；dsh COMPLETED 4453ms len 3 / 7373 tokens measured；全部 cost unknown（不编 0）；run COMPLETED/ok，3/3 任务 COMPLETED | **PASS**（round B 时因外网/登录 BLOCKED：`run_5IsyNTiDbgP7`、`run_Bf9mL65FbLQi`；已补跑解决） |
 | F 可选：真实 steer 下一步 | parent `run_03-ynHjJcGVu` | 审批等待期向 t2 排队 `steer`（201，target=t2，queued，17 字），t2 开始时自动应用：steerLog `applied` 且 `appliedStepId=stp_EQXb4Cg2b5tH`，审计 `steer.queued` + `steer.applied`（只记 ID/目标/字符数/步骤 ID，不含正文）；t2 实际输出匹配插话提示（响应命中为真，正文不落证据） | **PASS（steer）**；真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（额度控制），仅单测/E2E/受控证据 |
 
 ### 7.3 产品修复（C 场景根因）
@@ -133,5 +133,16 @@
 ### 7.5 round B 门禁结论
 
 - **已真实通过**：A 独立复核 PASS（opencode→dsh）、B `relaySegments` 两跳结构化交接 COMPLETED/ok、C 运行中改派真实按新执行者运行且审计正确（产品修复 + 回归）、D 真实杀服务进程树后重启恢复（需确认 409 → force 续跑、已完成不重跑、0 孤儿）、F steer 下一步真实生效。
-- **仍 BLOCKED / 未跑**：E 三 Harness 全部成功（外部 Codex 网络/流不稳定 + WorkBuddy 临时环境无登录；非产品误判或启动 bug）；可选 F 的真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（仅单测/E2E/受控证据）。
-- **发布建议**：质量/安全/性能/静态门禁全绿，A–D 与 steer 真实闭环已补齐；E 属外部 Harness 可用性限制且有明确真实根因与失败分类。若主人接受“三 Harness 全部成功需 Codex 网络与 WorkBuddy 登录均可用时再补跑”这一已知限制，可进入 3.0.0 发布准备最终步骤；否则先在 Codex/WorkBuddy 恢复后补跑 E。版本号仍 `2.5.0`，本轮未 commit/push/tag/Release。
+- **round B 时仍 BLOCKED / 未跑**：E 三 Harness 全部成功（外部 Codex 网络/流不稳定 + WorkBuddy 临时环境无登录；非产品误判或启动 bug）——**已在 7.6 补充攻坚中 PASS**；可选 F 的真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（仅单测/E2E/受控证据）。
+- **发布建议**：质量/安全/性能/静态门禁全绿，A–E 与 steer 真实闭环均已补齐（E 见 7.6）；可选真实圆桌/task 隔离冲突合并仅受控/单测/E2E 证据。可进入 3.0.0 发布准备最终步骤（版本号仍 `2.5.0`，未 push/tag/Release，待主人确认后 bump/构建/合并推送/发布）。
+
+### 7.6 E 三 Harness 全部成功补充攻坚（round B 后，2027-01-02）
+
+- 背景：round B 中 E 因 Codex 上游网络/流不稳定与 WorkBuddy 临时环境未登录而 BLOCKED；为完成门禁，待 Codex 网络恢复后在同样的临时隔离 `ICOLINK_HOME`（`%TEMP%/icolink-gate-e-*-home`）与独立空临时工作区（`%TEMP%/icolink-gate-e-*-ws`）补跑；临时配置 `workspaceRoots=[临时工作区]`、`planner.llm.enabled=off`、`secrets={}`、`overrides.dsh.model=deepseek-flash`（非敏感模型名）、`empiricalScoring.enabled=false`、`sandbox.mode=off`、`autoResume=false`；未读写真实 `~/.icolink` 或真实 Harness 配置，结束后已清理临时目录。
+- **探测**：Codex 单 Harness 短任务 broadcast `run_VcjF8p6QlQSs` COMPLETED/ok（输出含 `Reconnecting... 1/5`、`2/5` 后成功 `OK`），确认上游网络恢复。
+- **E 真实运行** `run_TyZmutyWcFh4`（lead 显式图，3 个独立任务 `t_codex`/`t_opencode`/`t_dsh`，`maxAttempts=1`，`synthesize=false`）：
+  - codex `stp_b7KOdMpZowkO` COMPLETED 10024ms / outputLength 7 / 480 tokens measured / cost unknown；
+  - opencode `stp_SBcWW4YX6_Y3` COMPLETED 4531ms / outputLength 3 / tokens unknown / cost unknown；
+  - dsh `stp__RYA1p_FMLcA` COMPLETED 4453ms / outputLength 3 / 7373 tokens measured / cost unknown；
+  - run **COMPLETED / ok**，3/3 任务 COMPLETED；费用 unknown 保持 unknown（不编 0）。
+- **判定**：**E 三 Harness 全部成功 PASS**。WorkBuddy 临时环境仍需登录（本机 CLI 返回 `Authentication required`，`not_ready` 分类正确），不影响三 Harness（Codex/OpenCode/DSH）全部成功；可选真实圆桌角色化/task 隔离冲突合并仍未跑（仅单测/E2E/受控证据）。证据已写入 `docs/evidence/3x-gate-2027-01-02-b.json`（E 场景 follow-up、callBudget 19 次有界短调用含本轮 4 次：1 次探测 + 3 个任务）。

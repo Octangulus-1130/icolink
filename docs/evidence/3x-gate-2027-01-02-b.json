@@ -129,9 +129,9 @@
   },
   "realHarnessGate": {
     "callBudget": {
-      "attemptedInvocations": 15,
-      "breakdown": "3 harness probes + 4 first combined A/E attempt (including one automatic Codex retry) + 3 second combined A/E + 2 relay + 3 combined C/D/F",
-      "retryPolicy": "no loop retries; first combined run used graph default maxAttempts=2 (one automatic Codex retry); later explicit maxAttempts=1; slightly above 12 target due root-cause probes and failed first Codex attempt",
+      "attemptedInvocations": 19,
+      "breakdown": "3 harness probes + 4 first combined A/E attempt (including one automatic Codex retry) + 3 second combined A/E + 2 relay + 3 combined C/D/F + 4 follow-up E resolution invocations (1 Codex single-harness probe broadcast + 3 explicit-graph tasks codex/opencode/dsh)",
+      "retryPolicy": "no loop retries; first combined run used graph default maxAttempts=2 (one automatic Codex retry); later explicit maxAttempts=1; slightly above 12 target due root-cause probes and failed first Codex attempt; follow-up E resolution used maxAttempts=1 per task and no retries",
       "costPolicy": "cost kept unknown whenever Harness did not report pricing (never fabricated as 0)"
     },
     "scenarios": [
@@ -144,9 +144,19 @@
         "outcome": "partial",
         "durationMs": 48234,
         "mode": "lead",
-        "harnessIds": ["opencode", "dsh", "codex"],
-        "tokens": { "value": 7804, "source": "measured" },
-        "cost": { "value": null, "source": "unknown" },
+        "harnessIds": [
+          "opencode",
+          "dsh",
+          "codex"
+        ],
+        "tokens": {
+          "value": 7804,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        },
         "steps": [
           {
             "id": "stp_8te6qGPSGqKW",
@@ -156,7 +166,12 @@
             "state": "COMPLETED",
             "durationMs": 4528,
             "outputLength": 3,
-            "usage": { "tokens": null, "tokensSource": "unknown", "costUsd": null, "costSource": "unknown" }
+            "usage": {
+              "tokens": null,
+              "tokensSource": "unknown",
+              "costUsd": null,
+              "costSource": "unknown"
+            }
           },
           {
             "id": "stp_Ig3E2LloXYjV",
@@ -166,7 +181,12 @@
             "state": "COMPLETED",
             "durationMs": 6646,
             "outputLength": 347,
-            "usage": { "tokens": 7804, "tokensSource": "measured", "costUsd": null, "costSource": "unknown" }
+            "usage": {
+              "tokens": 7804,
+              "tokensSource": "measured",
+              "costUsd": null,
+              "costSource": "unknown"
+            }
           }
         ],
         "review": {
@@ -194,9 +214,18 @@
         "outcome": "ok",
         "durationMs": 14342,
         "mode": "relay",
-        "harnessIds": ["opencode", "dsh"],
-        "tokens": { "value": 8044, "source": "measured" },
-        "cost": { "value": null, "source": "unknown" },
+        "harnessIds": [
+          "opencode",
+          "dsh"
+        ],
+        "tokens": {
+          "value": 8044,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        },
         "relaySegments": [
           {
             "harnessId": "opencode",
@@ -225,7 +254,12 @@
             "state": "COMPLETED",
             "durationMs": 7695,
             "outputLength": 229,
-            "usage": { "tokens": null, "tokensSource": "unknown", "costUsd": null, "costSource": "unknown" }
+            "usage": {
+              "tokens": null,
+              "tokensSource": "unknown",
+              "costUsd": null,
+              "costSource": "unknown"
+            }
           },
           {
             "id": "stp_2zZtahuM3Lwa",
@@ -234,7 +268,12 @@
             "state": "COMPLETED",
             "durationMs": 6047,
             "outputLength": 3,
-            "usage": { "tokens": 8044, "tokensSource": "measured", "costUsd": null, "costSource": "unknown" }
+            "usage": {
+              "tokens": 8044,
+              "tokensSource": "measured",
+              "costUsd": null,
+              "costSource": "unknown"
+            }
           }
         ],
         "handoffFromFirstHop": {
@@ -252,7 +291,11 @@
         "name": "runtime dynamic reassignment of pending task via HTTP API",
         "kind": "real",
         "parentRunId": "run_03-ynHjJcGVu",
-        "harnessIds": ["opencode", "dsh", "codex"],
+        "harnessIds": [
+          "opencode",
+          "dsh",
+          "codex"
+        ],
         "reassign": {
           "request": "POST /api/runs/run_03-ynHjJcGVu/nodes/t2/reassign {harnessId:dsh}",
           "status": 200,
@@ -268,11 +311,20 @@
           "state": "COMPLETED",
           "durationMs": 2345,
           "outputLength": 3,
-          "usage": { "tokens": 7516, "tokensSource": "measured", "costUsd": null, "costSource": "unknown" }
+          "usage": {
+            "tokens": 7516,
+            "tokensSource": "measured",
+            "costUsd": null,
+            "costSource": "unknown"
+          }
         },
         "audit": {
           "event": "node.reassigned",
-          "detail": { "nodeId": "t2", "harnessId": "dsh", "hasNote": true },
+          "detail": {
+            "nodeId": "t2",
+            "harnessId": "dsh",
+            "hasNote": true
+          },
           "noteBodyAbsent": true
         },
         "verdict": "PASS",
@@ -287,9 +339,22 @@
         "interruption": {
           "parentStateBeforeKill": "RUNNING",
           "tasksBeforeKill": [
-            { "id": "t1", "status": "COMPLETED", "assignedHarness": "opencode", "approvalState": "approved" },
-            { "id": "t2", "status": "COMPLETED", "assignedHarness": "dsh" },
-            { "id": "t3", "status": "RUNNING", "assignedHarness": "opencode" }
+            {
+              "id": "t1",
+              "status": "COMPLETED",
+              "assignedHarness": "opencode",
+              "approvalState": "approved"
+            },
+            {
+              "id": "t2",
+              "status": "COMPLETED",
+              "assignedHarness": "dsh"
+            },
+            {
+              "id": "t3",
+              "status": "RUNNING",
+              "assignedHarness": "opencode"
+            }
           ],
           "serverPid": 373836,
           "descendantsBeforeKill": 5,
@@ -305,18 +370,51 @@
           "recoveryEntry": {
             "action": "manual",
             "needsConfirmation": true,
-            "counts": { "reuse": 2, "pending": 0, "interrupted": 1, "failed": 0, "blocked": 0 },
-            "blockedTasks": ["t3"]
+            "counts": {
+              "reuse": 2,
+              "pending": 0,
+              "interrupted": 1,
+              "failed": 0,
+              "blocked": 0
+            },
+            "blockedTasks": [
+              "t3"
+            ]
           },
-          "postWithoutForce": { "status": 409, "code": "recovery_needs_confirmation", "planReuse": ["t1", "t2"], "planInterrupted": ["t3"] },
-          "postWithForce": { "status": 201, "childRunId": "run_mvhezfXJTMmt", "planReuse": ["t1", "t2"], "planInterrupted": ["t3"] },
+          "postWithoutForce": {
+            "status": 409,
+            "code": "recovery_needs_confirmation",
+            "planReuse": [
+              "t1",
+              "t2"
+            ],
+            "planInterrupted": [
+              "t3"
+            ]
+          },
+          "postWithForce": {
+            "status": 201,
+            "childRunId": "run_mvhezfXJTMmt",
+            "planReuse": [
+              "t1",
+              "t2"
+            ],
+            "planInterrupted": [
+              "t3"
+            ]
+          },
           "childRun": {
             "state": "COMPLETED",
             "outcome": "ok",
             "parentRunId": "run_03-ynHjJcGVu",
             "recoveryState": "resumed",
-            "reused": ["t1", "t2"],
-            "rerun": ["t3"],
+            "reused": [
+              "t1",
+              "t2"
+            ],
+            "rerun": [
+              "t3"
+            ],
             "forced": true,
             "steps": [
               {
@@ -326,13 +424,22 @@
                 "state": "COMPLETED",
                 "durationMs": 3589,
                 "outputLength": 3,
-                "usage": { "tokens": null, "tokensSource": "unknown", "costUsd": null, "costSource": "unknown" }
+                "usage": {
+                  "tokens": null,
+                  "tokensSource": "unknown",
+                  "costUsd": null,
+                  "costSource": "unknown"
+                }
               }
             ],
             "t1Reexecuted": false,
             "t2Reexecuted": false
           },
-          "parentAfterRecovery": { "state": "FAILED", "recoveryState": "resumed", "childRunId": "run_mvhezfXJTMmt" },
+          "parentAfterRecovery": {
+            "state": "FAILED",
+            "recoveryState": "resumed",
+            "childRunId": "run_mvhezfXJTMmt"
+          },
           "serverBShutdown": {
             "descendantsBeforeKill": 1,
             "taskkillStatus": 0,
@@ -362,10 +469,96 @@
             "durationMs": 48234,
             "outcomeDetail": "opencode and dsh succeeded (review PASS); codex TIMED_OUT 47511ms with 0 output",
             "verdict": "BLOCKED"
+          },
+          {
+            "runId": "run_VcjF8p6QlQSs",
+            "state": "COMPLETED",
+            "outcome": "ok",
+            "mode": "broadcast",
+            "harnessIds": [
+              "codex"
+            ],
+            "note": "Follow-up Codex single-harness short probe succeeded (output included Reconnecting 1/5, 2/5 then OK); upstream stream was available at this attempt.",
+            "verdict": "PASS (probe)"
+          },
+          {
+            "runId": "run_TyZmutyWcFh4",
+            "state": "COMPLETED",
+            "outcome": "ok",
+            "mode": "lead",
+            "harnessIds": [
+              "codex",
+              "opencode",
+              "dsh"
+            ],
+            "graph": "explicit graph with 3 independent tasks (t_codex/t_opencode/t_dsh), maxAttempts=1, synthesize=false",
+            "tasks": [
+              {
+                "id": "t_codex",
+                "assignedHarness": "codex",
+                "status": "COMPLETED"
+              },
+              {
+                "id": "t_opencode",
+                "assignedHarness": "opencode",
+                "status": "COMPLETED"
+              },
+              {
+                "id": "t_dsh",
+                "assignedHarness": "dsh",
+                "status": "COMPLETED"
+              }
+            ],
+            "steps": [
+              {
+                "id": "stp_b7KOdMpZowkO",
+                "taskId": "t_codex",
+                "harnessId": "codex",
+                "state": "COMPLETED",
+                "durationMs": 10024,
+                "outputLength": 7,
+                "usage": {
+                  "tokens": 480,
+                  "tokensSource": "measured",
+                  "costUsd": null,
+                  "costSource": "unknown"
+                }
+              },
+              {
+                "id": "stp_SBcWW4YX6_Y3",
+                "taskId": "t_opencode",
+                "harnessId": "opencode",
+                "state": "COMPLETED",
+                "durationMs": 4531,
+                "outputLength": 3,
+                "usage": {
+                  "tokens": null,
+                  "tokensSource": "unknown",
+                  "costUsd": null,
+                  "costSource": "unknown"
+                }
+              },
+              {
+                "id": "stp__RYA1p_FMLcA",
+                "taskId": "t_dsh",
+                "harnessId": "dsh",
+                "state": "COMPLETED",
+                "durationMs": 4453,
+                "outputLength": 3,
+                "usage": {
+                  "tokens": 7373,
+                  "tokensSource": "measured",
+                  "costUsd": null,
+                  "costSource": "unknown"
+                }
+              }
+            ],
+            "verdict": "PASS",
+            "note": "All three real harnesses (codex, opencode, dsh) completed successfully in one collaboration run with explicit graph; cost unknown (not fabricated as 0)."
           }
         ],
-        "verdict": "BLOCKED",
-        "note": "Three-Harness all-success not achieved: Codex upstream network/stream failures (reconnecting/disconnected/empty timeout) and WorkBuddy missing login in isolated temp environment. DSH works with temp model override. Not written as pass."
+        "verdict": "PASS",
+        "note": "Resolved in follow-up after round B: Codex upstream network recovered, so three real harnesses (codex, opencode, dsh) all succeeded in one explicit-graph collaboration run run_TyZmutyWcFh4 (COMPLETED/ok, 3/3 tasks COMPLETED, codex 480 tokens measured, dsh 7373 tokens measured, opencode tokens unknown, all costs unknown). WorkBuddy still not logged in in temp environment (not needed for three-harness pass); DSH used non-secret temp model override deepseek-flash."
       },
       {
         "id": "f",
@@ -381,13 +574,28 @@
           "appliedStepId": "stp_EQXb4Cg2b5tH",
           "responseMatchedSteerHint": true,
           "auditEvents": [
-            { "event": "steer.queued", "target": "t2", "chars": 17 },
-            { "event": "steer.applied", "target": "t2", "chars": 17, "stepId": "stp_EQXb4Cg2b5tH" }
+            {
+              "event": "steer.queued",
+              "target": "t2",
+              "chars": 17
+            },
+            {
+              "event": "steer.applied",
+              "target": "t2",
+              "chars": 17,
+              "stepId": "stp_EQXb4Cg2b5tH"
+            }
           ],
           "verdict": "PASS"
         },
-        "roundtableRolesReal": { "status": "NOT_RUN_BUDGET", "note": "covered by unit/E2E only, not real model call" },
-        "workspaceIsolationTaskReal": { "status": "NOT_RUN_BUDGET", "note": "covered by controlled unit/E2E only, not real model call" }
+        "roundtableRolesReal": {
+          "status": "NOT_RUN_BUDGET",
+          "note": "covered by unit/E2E only, not real model call"
+        },
+        "workspaceIsolationTaskReal": {
+          "status": "NOT_RUN_BUDGET",
+          "note": "covered by controlled unit/E2E only, not real model call"
+        }
       }
     ],
     "blocked": [
@@ -403,12 +611,30 @@
       }
     ],
     "controlledOrUnitOnly": [
-      { "area": "runtime reassign propagation/validation/HTTP route", "evidence": "test/node-reassign.test.js via full suite PASS (3 new tests)" },
-      { "area": "independent review policy/verdict parsing/UNREVIEWED", "evidence": "test/review-independence.test.js, test/review-structured.test.js, test/review-m1-m2.test.js PASS" },
-      { "area": "relaySegments and roundtableRoles contracts", "evidence": "test/batch5-relay-roundtable.test.js PASS" },
-      { "area": "steer next-step and API", "evidence": "test/steer.test.js PASS; e2e/b6b-steer PASS; real steer also PASS in C/D run" },
-      { "area": "workspaceIsolation conflict/merge", "evidence": "test/workspace-isolation.test.js and e2e/i1-workspace-isolation PASS (controlled only)" },
-      { "area": "recovery/resume", "evidence": "test/recovery.test.js PASS; real service-kill recovery also PASS in scenario D" }
+      {
+        "area": "runtime reassign propagation/validation/HTTP route",
+        "evidence": "test/node-reassign.test.js via full suite PASS (3 new tests)"
+      },
+      {
+        "area": "independent review policy/verdict parsing/UNREVIEWED",
+        "evidence": "test/review-independence.test.js, test/review-structured.test.js, test/review-m1-m2.test.js PASS"
+      },
+      {
+        "area": "relaySegments and roundtableRoles contracts",
+        "evidence": "test/batch5-relay-roundtable.test.js PASS"
+      },
+      {
+        "area": "steer next-step and API",
+        "evidence": "test/steer.test.js PASS; e2e/b6b-steer PASS; real steer also PASS in C/D run"
+      },
+      {
+        "area": "workspaceIsolation conflict/merge",
+        "evidence": "test/workspace-isolation.test.js and e2e/i1-workspace-isolation PASS (controlled only)"
+      },
+      {
+        "area": "recovery/resume",
+        "evidence": "test/recovery.test.js PASS; real service-kill recovery also PASS in scenario D"
+      }
     ]
   },
   "productChanges": [
@@ -419,7 +645,9 @@
         "src/routes/runs.js: add POST /api/runs/:runId/nodes/:nodeId/reassign with token/origin middleware, rate limit, project scope/mismatch validation and shared orchestrator validation",
         "public/error-i18n.js: add English mappings for harness_not_participant and reassign_project_mismatch"
       ],
-      "tests": ["test/node-reassign.test.js"]
+      "tests": [
+        "test/node-reassign.test.js"
+      ]
     }
   ],
   "qualityGates": {
@@ -442,16 +670,36 @@
       "durationMs": 59762.88,
       "result": "PASS"
     },
-    "lint": { "command": "npm run lint", "errors": 0, "warnings": 97, "result": "PASS" },
-    "prettier": { "command": "npx prettier --check .", "result": "PASS" },
-    "depsCheck": { "command": "npm run deps:check", "modules": 492, "dependencies": 2028, "violations": 0, "result": "PASS" },
-    "secretsCheck": { "command": "npm run check:secrets", "result": "PASS" },
-    "visualCheck": { "command": "npm run visual:check", "result": "PASS" }
+    "lint": {
+      "command": "npm run lint",
+      "errors": 0,
+      "warnings": 97,
+      "result": "PASS"
+    },
+    "prettier": {
+      "command": "npx prettier --check .",
+      "result": "PASS"
+    },
+    "depsCheck": {
+      "command": "npm run deps:check",
+      "modules": 492,
+      "dependencies": 2028,
+      "violations": 0,
+      "result": "PASS"
+    },
+    "secretsCheck": {
+      "command": "npm run check:secrets",
+      "result": "PASS"
+    },
+    "visualCheck": {
+      "command": "npm run visual:check",
+      "result": "PASS"
+    }
   },
   "releaseReadiness": {
     "recommendedVersion": "3.0.0",
     "packageJsonVersion": "2.5.0",
     "versionBumped": false,
-    "gateResult": "Quality/security/performance gates PASS; real A independent review PASS, B relaySegments two-hop PASS, C runtime reassign PASS, D real kill/recovery closed loop PASS, F steer next-step PASS. E three-harness all-success remains BLOCKED by external Codex network/stream instability and WorkBuddy temp-environment login absence; optional F roundtableRoles/workspaceIsolation real calls not run. Release 3.0.0 can proceed if owner accepts the documented external-harness limitation for E; otherwise rerun E after Codex network and WorkBuddy login are available."
+    "gateResult": "Quality/security/performance gates PASS; real A independent review PASS, B relaySegments two-hop PASS, C runtime reassign PASS, D real kill/recovery closed loop PASS, E three-harness all-success PASS (run_TyZmutyWcFh4), F steer next-step PASS. Optional real roundtableRoles/workspaceIsolation:task conflict merge calls not run (unit/E2E/controlled evidence only). All required 3.x real gate scenarios resolved; release 3.0.0 can proceed after owner confirms version bump/signing/build/merge/push/tag/Release."
   }
 }
