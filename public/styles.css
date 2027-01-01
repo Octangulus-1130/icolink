@@ -9434,6 +9434,44 @@ div.evidence-row {
 .scoring-explore-body .field {
   min-width: 0;
 }
+/* 批次 8B：校准概览（折叠区，冷灰低饱和；窄屏不溢出）。 */
+.score-calibration {
+  margin-top: 12px;
+}
+.score-calibration-note {
+  margin: 0 0 6px;
+}
+.score-cal-summary,
+.score-cal-line {
+  margin: 4px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.score-cal-list {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+  font-size: 12px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .score-dim {
+    grid-template-columns: 80px 1fr 96px;
+  }
+  .score-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scores-filters .field-inline {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .score-calibration {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+}
 @media (max-width: 640px) {
   .scoring-explore-body .field-row {
     flex-direction: column;

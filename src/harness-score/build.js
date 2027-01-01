@@ -249,7 +249,7 @@ function compositeDim(parts, subWeights, axisMeta) {
 }
 
 // eslint-disable-next-line complexity -- 单 Harness 逐维组装与综合分计算集中一处，便于核对口径。
-function scoreHarnessAtLevel(harnessId, harnessData, cohort, { policy, profiles, levelPermission }) {
+export function scoreHarnessAtLevel(harnessId, harnessData, cohort, { policy, profiles, levelPermission }) {
   const p0 = priorFor(profiles, harnessId, levelPermission.taskType || UNTYPED);
   const usePrior = levelPermission.taskType ? p0 : 0.5;
   const alpha = policy.alphas;

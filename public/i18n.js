@@ -1073,6 +1073,94 @@ const EN = {
     'The aggregate ledger is behind recent runs; results may be incomplete.',
   '样本已超出历史保留范围，分数来自聚合账本。':
     'Samples exceed history retention; scores come from the aggregate ledger.',
+  /* ── 校准概览（批次 8B，只读观察） ─────────────────── */
+  '校准概览（只读）': 'Calibration overview (read-only)',
+  '只读观察，不会自动改权重、先验或策略。':
+    'Read-only observation; weights, priors, and policy are not changed automatically.',
+  '正在加载校准概览…': 'Loading calibration overview…',
+  '只读观察，不会自动改权重、先验或策略；不新增模型调用或额度消耗。':
+    'Read-only observation; weights, priors, and policy are not changed automatically, and no model calls or quota are consumed.',
+  '样本充足度：暂无样本（未知不估算）。': 'Sample sufficiency: no samples yet (unknown is never estimated).',
+  '样本充足度：{withSamples}/{total} 个 Harness 有样本；置信档 较稳定 {stable} / 初步 {preliminary} / 样本不足 {insufficient}；质量覆盖 {quality}；独立复核覆盖 {review}；平均覆盖维度 {dims}/6。':
+    'Sample sufficiency: {withSamples}/{total} harnesses have samples; confidence stable {stable} / preliminary {preliminary} / insufficient {insufficient}; quality coverage {quality}; independent review coverage {review}; average dimension coverage {dims}/6.',
+  '{harness}：综合 {score} · {confidence} · 有效样本 {nEff} · 覆盖维度 {observed}/6{missing}':
+    '{harness}: overall {score} · {confidence} · effective samples {nEff} · dimension coverage {observed}/6{missing}',
+  '；缺失 {dims}': '; missing {dims}',
+  '先验 vs 实证（只读观察）：': 'Prior vs empirical (read-only):',
+  '{label} 先验权重 {p}/实证权重 {e}': '{label} prior weight {p} / empirical weight {e}',
+  '{harness}：{dims} · {note}': '{harness}: {dims} · {note}',
+  '初步样本下实证权重偏高，注意小样本放大风险（仅观察，不调权）。':
+    'Empirical weight is high for preliminary samples; watch small-sample amplification (observation only; no weight change).',
+  '样本不足，暂不评估权重偏差。': 'Insufficient samples; weight deviation is not evaluated for now.',
+  '初步样本，建议继续观察，不据此调权。':
+    'Preliminary samples; keep observing and do not adjust weights from this.',
+  '样本较充足，暂未见明显小样本放大。':
+    'Samples look sufficient; no obvious small-sample amplification observed.',
+  '探索采样：暂无派活审计样本，未发现探索样本。':
+    'Exploration sampling: no assignment audit samples yet; no exploration samples found.',
+  '探索采样：配置探索率 {rate}，未发现探索样本。':
+    'Exploration sampling: configured rate {rate}; no exploration samples found.',
+  '探索采样：派活 {total} 次，其中探索 {n} 次（{ratio}）；结果 成功 {success} / 失败 {failed} / 被复核拒绝 {rejected} / 待验证 {pending}。':
+    'Exploration sampling: {total} assignment(s), {n} exploratory ({ratio}); outcomes success {success} / failed {failed} / review-rejected {rejected} / pending verification {pending}.',
+  '同桶探索对照：{n} 个桶达到最低样本门槛（仅观察，存在选择偏差，不构成因果）。':
+    'Same-bucket exploration comparison: {n} bucket(s) meet the minimum sample bar (observation only; selection bias; not causal).',
+  '对照：探索或同桶样本不足（每桶至少 {min} 条），暂不比较。':
+    'Comparison: exploration or same-bucket samples are insufficient (at least {min} per bucket); no comparison yet.',
+  '选择偏差警示：探索非随机分配，差异不构成因果，请勿据此调权。':
+    'Selection-bias warning: exploration is not random, differences are not causal, and weights must not be adjusted from this.',
+  '留出对照：正式运行 {formal} 次，trial 留出运行 {trial} 次；trial 仍不进入正式评分。':
+    'Holdout comparison: {formal} formal run(s), {trial} trial holdout run(s); trials still do not enter formal scoring.',
+  '成功率：正式 {formalRate} vs trial {trialRate}（样本量不同，仅参考）。':
+    'Success rate: formal {formalRate} vs trial {trialRate} (different sample sizes; reference only).',
+  '留出对照：无留出样本。运行 trial 基准需由你显式发起并可能消耗真实额度，本页不会自动创建。':
+    'Holdout comparison: no holdout samples. Running a trial baseline requires your explicit action and may consume real quota; this page never creates one automatically.',
+  '费用未知：暂无费用观测（未知不按 0 计）；学校 API 不返回计价，成本结论需谨慎。':
+    'Cost unknown: no cost observations yet (unknown is not treated as 0); the school API does not return pricing, so interpret cost conclusions with caution.',
+  '费用未知占比 {rate}（实测 {measured} / 估算 {estimated} / 未知 {unknown}）；效率维度仅耗时 {durationOnly}/{efficiency} 个 Harness。学校 API 不返回计价，成本结论需谨慎。':
+    'Cost unknown ratio {rate} (measured {measured} / estimated {estimated} / unknown {unknown}); efficiency duration-only for {durationOnly}/{efficiency} harnesses. The school API does not return pricing, so interpret cost conclusions with caution.',
+  '建议/注意': 'Advice / notes',
+  '评分展示已关闭；校准仅汇总历史观测。':
+    'Score display is off; calibration only summarizes historical observations.',
+  '旧记录缺少新字段，按未知处理，不估算。':
+    'Legacy records lack new fields; treated as unknown, never estimated.',
+  '存在版本漂移的历史样本，已按权重折扣处理。':
+    'Historical samples with version drift were discounted by weight.',
+  '聚合账本已过期或读取失败；校准基于可读历史运行派生。':
+    'The aggregate ledger is stale or unreadable; calibration derives from readable run history.',
+  '聚合账本落后于最近运行，历史与账本可能不一致。':
+    'The aggregate ledger is behind recent runs; history and ledger may disagree.',
+  '部分 Harness 已在设置中排除，不参与校准统计。':
+    'Some harnesses are excluded in settings and are not counted in calibration.',
+  '未发现探索样本（探索采样可能未开启或尚未命中）。':
+    'No exploration samples found (exploration sampling may be off or not hit yet).',
+  '选择偏差警示：探索样本非随机分配，对照差异不构成因果。':
+    'Selection-bias warning: exploration samples are not randomly assigned; comparison differences are not causal.',
+  '观察探索比例与配置偏差较大，受样本量与任务结构影响。':
+    'Observed exploration ratio differs from configuration, shaped by sample size and task mix.',
+  '无留出样本；trial 基准需你显式发起并可能消耗额度。':
+    'No holdout samples; a trial baseline requires your explicit action and may consume quota.',
+  '费用未知不按 0 计；学校 API 不返回计价，成本结论需谨慎。':
+    'Unknown cost is not treated as 0; the school API does not return pricing, so interpret cost with caution.',
+  '历史记录读取不完整，只统计可读运行。':
+    'History could not be read in full; only readable runs were counted.',
+  '只读观察：不会自动修改权重、先验、theta 或探索率。':
+    'Read-only observation: weights, priors, theta, and exploration rate are not changed automatically.',
+  '旧记录缺字段按未知处理，不估算；补齐新字段后再纳入评估。':
+    'Legacy fields are treated as unknown and never estimated; fill in new fields before evaluation.',
+  '如计划评估探索效果，需由你显式启用探索采样；本页不会自动开启。':
+    'To evaluate exploration, enable exploration sampling explicitly yourself; this page never turns it on automatically.',
+  '探索或同桶对照样本不足，暂不解读差异。':
+    'Exploration or same-bucket comparison samples are insufficient; differences are not interpreted.',
+  '如需留出对照，请由你显式发起 trial 基准运行（可能消耗真实额度）。':
+    'For a holdout comparison, start a trial baseline explicitly yourself (it may consume real quota).',
+  '成本/效率结论需谨慎，费用未知不当 0。':
+    'Interpret cost/efficiency conclusions with caution; unknown cost is not 0.',
+  '样本不足：继续积累正式运行样本后再评估权重与先验。':
+    'Insufficient samples: keep collecting formal runs before evaluating weights and priors.',
+  '部分 Harness 样本不足，排名仅作参考，不要据此自动调权。':
+    'Some harnesses have insufficient samples; rankings are reference-only and must not trigger automatic weight changes.',
+  '初步样本下实证权重偏高，建议继续观察，暂不调整权重。':
+    'Empirical weight is high for preliminary samples; keep observing and do not adjust weights yet.',
   /* ── 审计（A-410） ─────────────────────────────────── */
   统计与审计: 'Stats and audit',
   审计: 'Audit',

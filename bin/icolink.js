@@ -204,6 +204,9 @@ const HELP = `icolink · 本地多 Harness 协作台
                                             只读 Harness 实证评分卡（仅展示，不影响派活）
   icolink scores explain <harness> [--bucket key] [--role ...] [--days N] [--json]
                                             只读评分解释（维度公式/先验与实证权重/样本摘要）
+  icolink scores calibration|calibrate [--harness id] [--bucket key] [--role ...] [--mode ...]
+                 [--days N] [--from ISO] [--to ISO] [--project prj_x] [--json]
+                                            只读校准/评估报告（样本充足度/先验vs实证/探索/留出/费用未知）
   icolink knowledge search --run <runId>|--project <prj_x>|--workspace <目录>|--thread <runId>
                     [--query 词] [--type ...] [--stage draft|confirmed]
                     [--verification ...] [--from ISO] [--to ISO] [--limit N] [--json]

@@ -275,6 +275,8 @@ export const ui = {
   scoresDays: document.getElementById('scores-days'),
   scoresNote: document.getElementById('scores-note'),
   scoresBody: document.getElementById('scores-body'),
+  scoresCalibration: document.getElementById('scores-calibration'),
+  scoresCalibrationBody: document.getElementById('scores-calibration-body'),
   scoresExplain: document.getElementById('scores-explain'),
   scoresExplainTitle: document.getElementById('scores-explain-title'),
   scoresExplainBody: document.getElementById('scores-explain-body'),

@@ -5,6 +5,7 @@
 
 import { DEFAULT_EMPIRICAL_SCORING, parseSelection, parseBucketKey, sanitizeHarnessId } from './policy.js';
 import { buildScorecard } from './build.js';
+import { buildCalibration } from './calibration.js';
 import { extractRunContributions } from './extract.js';
 import { resolveRange } from '../stats.js';
 
@@ -140,18 +141,7 @@ function historyWithCoverage(core) {
   };
 }
 
-// eslint-disable-next-line complexity -- 服务层评分卡装配：读取历史/账本新鲜度/画像版本并在同处调用构建器。
-export function scorecardForCore(core, query, { now = Date.now() } = {}) {
-  const { runs, coverage } = historyWithCoverage(core);
-  const empiricalScoring = core?.config?.settings?.empiricalScoring || DEFAULT_EMPIRICAL_SCORING;
-  const profiles = (() => {
-    try {
-      return core?.config?.capabilityProfiles?.() || {};
-    } catch {
-      return {};
-    }
-  })();
-  const versions = capabilityVersions(core);
+function ledgerDataForCore(core, runs, versions) {
   let ledgerData = null;
   try {
     if (core?.scoreLedger && typeof core.scoreLedger.read === 'function') {
@@ -178,6 +168,21 @@ export function scorecardForCore(core, query, { now = Date.now() } = {}) {
   } catch {
     ledgerData = null;
   }
+  return ledgerData;
+}
+
+export function scorecardForCore(core, query, { now = Date.now() } = {}) {
+  const { runs, coverage } = historyWithCoverage(core);
+  const empiricalScoring = core?.config?.settings?.empiricalScoring || DEFAULT_EMPIRICAL_SCORING;
+  const profiles = (() => {
+    try {
+      return core?.config?.capabilityProfiles?.() || {};
+    } catch {
+      return {};
+    }
+  })();
+  const versions = capabilityVersions(core);
+  let ledgerData = ledgerDataForCore(core, runs, versions);
   if (query.source === 'auto' && !ledgerData) ledgerData = null;
   return buildScorecard(runs, {
     now,
@@ -192,6 +197,39 @@ export function scorecardForCore(core, query, { now = Date.now() } = {}) {
     harnessId: query.harnessId,
     includeTrials: query.includeTrials,
     source: query.source,
+    empiricalScoring,
+    capabilityProfiles: profiles,
+    coverage,
+    ledgerData,
+  });
+}
+
+/** 批次 8B：只读校准/评估报告（与评分卡共用历史/账本/策略/画像读取与参数校验）。 */
+export function calibrationForCore(core, query, { now = Date.now() } = {}) {
+  const { runs, coverage } = historyWithCoverage(core);
+  const empiricalScoring = core?.config?.settings?.empiricalScoring || DEFAULT_EMPIRICAL_SCORING;
+  const profiles = (() => {
+    try {
+      return core?.config?.capabilityProfiles?.() || {};
+    } catch {
+      return {};
+    }
+  })();
+  const versions = capabilityVersions(core);
+  const ledgerData = ledgerDataForCore(core, runs, versions);
+  return buildCalibration(runs, {
+    now,
+    projectId: query.projectId || '',
+    days: query.days ?? 30,
+    from: query.from || '',
+    to: query.to || '',
+    bucket: query.bucket || '',
+    role: query.role || '',
+    mode: query.mode || '',
+    taskType: query.taskType || '',
+    harnessId: query.harnessId || '',
+    includeTrials: false,
+    source: query.source || 'auto',
     empiricalScoring,
     capabilityProfiles: profiles,
     coverage,
