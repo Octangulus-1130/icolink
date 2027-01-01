@@ -1,6 +1,8 @@
-# iColink 3.0.0 发布说明（草稿）
+# iColink 3.0.0 发布说明
 
-> 状态：**草稿，待主人确认**。当前 `package.json` 仍为 `2.5.0`；在主人确认前不提升版本号、不 commit/push、不打 tag、不发布 Release。本文件仅准备发布会话文案与升级注意事项。
+2027-01-02
+
+iColink 3.0.0 是 3.x 正式版：围绕“多 Harness 协作更可解释、更可控、更可评估”完成工作台与协作升级，并补齐真实 Harness 门禁与发布校验。
 
 ## 本次升级面向用户的主要变化
 
@@ -22,12 +24,12 @@ iColink 3.x 是一次围绕“多 Harness 协作更可解释、更可控、更�
 
 ## 已验证与已知限制
 
-**本次门禁实测通过：**
+**本次发布前门禁实测通过：**
 
-- 全量单元/集成测试：`3000 total / 2972 pass / 0 fail / 28 skip`（含 round B 新增 3 个改派测试）。
-- 安全/权限/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 专项：`171 total / 164 pass / 0 fail / 7 skip`。
-- 选定浏览器 E2E（g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration）：`29/29 pass`。
-- `lint` 0 error（97 条存量 warning）、`prettier --check`、`deps:check`、`check:secrets`、`visual:check` 通过。
+- 全量单元/集成测试：`node scripts/test-run.mjs` → `3000 total / 2972 pass / 0 fail / 28 skip`。
+- 安全/权限/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 专项（20 个测试文件）：`171 total / 164 pass / 0 fail / 7 skip`。
+- 选定浏览器 E2E（g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration）：`29 total / 29 pass / 0 fail / 0 skip`。
+- `lint` 0 error（97 条存量 warning）、`prettier --check`、`deps:check`（0 违规，492 modules / 2028 dependencies）、`check:secrets`、`visual:check` 通过。
 - 真实 Harness（临时隔离目录，全部有界短调用、费用未知不编 0）：
   - A 真实独立复核 PASS（`run_Bf9mL65FbLQi`，OpenCode maker → DSH checker，`PASS`、`independenceOk=true`）；
   - B 真实 `relaySegments` 两跳 PASS（`run_aSgUENW2W1wj`，结构化交接两槽完成）；
@@ -40,14 +42,23 @@ iColink 3.x 是一次围绕“多 Harness 协作更可解释、更可控、更�
 **已知限制（如实说明）：**
 
 - **可选真实场景**：角色化圆桌 `roundtableRoles` 真实多轮与真实 `workspaceIsolation:task` 文件冲突/合并未消耗额外额度实跑，仅有单测/E2E/受控证据（两类能力本身已实现并有回归覆盖）。
-- **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；Codex 上游流式网络偶发 `Reconnecting...`/超时（重试/恢复后可成功），WorkBuddy 需本机登录（未登录时如实报 `not_ready`），DSH 需选择模型（未选模型回落 deepseek-official 可能 401）；其他预设未安装未实跑。
-- **签名/公证现状（未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），公开分发仍需正式 OV/EV 证书或 Azure Trusted Signing；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证，macOS 真机未实测。
+- **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；Codex 上游流式网络偶发 `Reconnecting...`/超时（重试/恢复后可成功），WorkBuddy 需本机登录（未登录时如实报 `not_ready`；临时隔离环境无登录态），DSH 需选择模型（未选模型回落 deepseek-official 可能 401）；其他预设未安装未实跑。
+- **签名/公证现状（未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），自签名不受公共信任（`Get-AuthenticodeSignature` 显示 `UnknownError`），公开分发仍需正式 OV/EV 证书或 Azure Trusted Signing；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证，macOS 真机未实测；本机 Windows 环境未构建 macOS 产物（仓库提供 `mac-arm64.yml` 与 `ci.yml` 的 macOS 构建工作流，产物同样为 ad-hoc 签名）。
 - **其他既有边界**：960px 等窄桌面右栏依赖 90% 最小缩放与滚动/平移；`workspaceIsolation: task` 不是 OS 沙箱且不自动删除隔离目录；审批/团队多用户/云托管不在本版本范围。
 
 ## 升级注意事项
 
-1. **版本与数据**：本版本为 `3.0.0`（**待主人确认后才 bump `package.json`/`package-lock.json` 并打 tag/发 Release**）。旧 `~/.icolink` 数据保持兼容；v1 配置评分派活里被写死的 `off` 会在应用正常启动时一次性迁移为 `assist` 并落盘，显式保存的 `off` 不会被改写。
+1. **版本与数据**：本版本为 `3.0.0`（`package.json` / `package-lock.json` 已升至 `3.0.0`，tag 为 `v3.0.0`）。旧 `~/.icolink` 数据保持兼容；v1 配置评分派活里被写死的 `off` 会在应用正常启动时一次性迁移为 `assist` 并落盘，显式保存的 `off` 不会被改写。
 2. **默认行为变化**：评分派活默认 `assist`（只作低权重辅助，可在设置切回 `off`）；其他默认行为（`workspaceIsolation: shared`、探索率 0、事件落盘关闭、沙箱 off、自动恢复关闭）保持不变。
 3. **备份**：升级前建议在应用内或 CLI 执行备份（`icolink backup`），保留旧版本数据与发布资产；本版本不会自动删除旧运行或工作区文件。
 4. **费用显示**：学校 API 等不返回计价的 Harness 会显示“费用未知（API 未返回计价）”，这是预期行为，不是错误；预算仍可按 Token/时长控制。
-5. **发布前检查**：请按 `docs/3x-gate-report.md` 第 6 节与 `docs/operations.md` 执行版本确认、打包（`package:update`/`package:portable`/`package:installer`）、签名（Windows 正式证书 / 更新清单私钥；macOS Developer ID+公证）、`scripts/verify-release.mjs` 校验与 GitHub Release 上传；不要覆盖旧 `2.5.0` 发布资产。
+5. **自动更新**：自动更新只接受带 Ed25519 清单签名（`SHA256SUMS.txt.sig`）且 update ZIP 哈希与包内版本一致的新版本；macOS 打包版不自动替换 `.app`，请下载对应 macOS 包核对摘要后手动更新。
+
+## 发布资产
+
+- `icolink-3.0.0-update.zip`（应用内自动更新包）
+- `icolink-3.0.0-setup-x64.exe`（Windows x64 安装包）
+- `icolink-3.0.0-portable-win-x64.zip`（Windows x64 便携包）
+- `SHA256SUMS.txt`、`SHA256SUMS.txt.sig`（SHA-256 清单与 Ed25519 分离签名）
+
+发布前使用 `node scripts/verify-release.mjs --dir dist/3.0.0 --version 3.0.0` 校验全部资产的哈希与清单签名（实测通过：3 个资产哈希一致，`SHA256SUMS.txt.sig` Ed25519 签名校验通过）；旧 `2.5.0` 发布资产与 Release 保持不变。

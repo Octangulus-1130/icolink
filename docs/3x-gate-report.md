@@ -1,8 +1,8 @@
 # iColink 3.x 发布门禁报告（2027-01-02）
 
-- 分支/提交：`feature/icolink-3x-upgrade` @ `352fbc1`（2027-01-02 补充门禁基于 `1574c30` + round B 修复（随后已本地提交，未 push）；`package.json` 保持 `2.5.0`，未 bump、未 commit/push/tag/Release）。
+- 分支/提交：`feature/icolink-3x-upgrade` @ `6a11c1f`（门禁补齐与 round B 修复已本地提交）；3.0.0 发布时已 bump `package.json`/`package-lock.json` 至 `3.0.0`，合并至 `main` 并发布 tag `v3.0.0`（GitHub Release：https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 ）。
 - 结构化证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)（2027-01-02 补充真实 Harness 攻坚）、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)。
-- 门禁结论：**质量/安全/性能/构建准备通过；真实 Harness 门禁 A（独立复核）、B（`relaySegments` 两跳）、C（运行中动态改派）、D（真实服务进程中断→重启恢复闭环）、E（三 Harness 全部成功，`run_TyZmutyWcFh4`）与 F（steer 下一步）均已真实 PASS**（E 在 round B 后的补充攻坚中随 Codex 网络恢复而通过，见第 7.6 节）；仅可选真实圆桌角色化/task 隔离冲突合并未跑（单测/E2E/受控证据），以及 WorkBuddy 本机临时环境未登录（不影响三 Harness 通过）。进入 3.0.0 发布见第 6 节结论（待主人确认版本与发布动作）。
+- 门禁结论：**质量/安全/性能/构建准备通过；真实 Harness 门禁 A（独立复核）、B（`relaySegments` 两跳）、C（运行中动态改派）、D（真实服务进程中断→重启恢复闭环）、E（三 Harness 全部成功，`run_TyZmutyWcFh4`）与 F（steer 下一步）均已真实 PASS**（E 在 round B 后的补充攻坚中随 Codex 网络恢复而通过，见第 7.6 节）；仅可选真实圆桌角色化/task 隔离冲突合并未跑（单测/E2E/受控证据），以及 WorkBuddy 本机临时环境未登录（不影响三 Harness 通过）。进入 3.0.0 发布见第 6 节结论；主人已批准发布，`v3.0.0` 已按 3.0.0 正式发布（版本、构建与签名现状见第 6 节）。
 
 ## 1. 环境与隔离
 
@@ -71,18 +71,15 @@
 5. **三 Harness 全部成功**：本轮未尝试；workbuddy 再次 `not_ready`。
 6. **可选 e 的真实圆桌角色化 / 真实 steer 下一步 / 真实 workspaceIsolation task 冲突合并**：为额度纪律未执行，仅有受控/单测/E2E 证据。
 
-## 6. 门禁结论与发布准备
+## 6. 门禁结论与 3.0.0 发布结果
 
-- **门禁结论**：质量、安全、性能、打包前静态检查与全量回归全部通过；真实 Harness 方面，双 Harness 并行+汇总与失败隔离已真实通过，但**真实独立复核、relaySegments 完整两跳、执行中改派、真实恢复仍 BLOCKED**。因此：
-  - **不建议在未解决/未接受上述限制前直接宣布“完整门禁通过”或无条件发布 3.0.0**；
-  - 可由主人选择：先排查本机 Codex 无输出超时与 WorkBuddy 未就绪后补跑 c/b，或**显式接受这些已知限制**后以限制说明发布。
-- **发布准备已完成（仅准备，未执行任何发布动作）**：CHANGELOG 未发布 3.x 条目、升级报告最终状态、`docs/release-notes-3.0.0-draft.md` 已更新；版本号建议 `3.0.0`，`package.json` 仍为 `2.5.0` 待主人确认后 bump。
-- **发布时剩余步骤（待主人确认/执行）**：
-  1. 确认 `3.0.0` 版本号并同步更新 `package.json`、`package-lock.json`（及必要的版本文案）；
-  2. `npm.cmd run build` / `npm.cmd run package:update` / `npm.cmd run package:portable` / `npm.cmd run package:installer`（或 `.github/workflows/release-verify.yml` 手动工作流）生成新资产；不要覆盖旧 2.5.0 dist 资产，需先备份/新建发布目录；
-  3. 签名：Windows 当前仅自签名测试证书、无正式 OV/EV 证书；macOS 仅 ad-hoc、无 Developer ID/公证；更新清单 `SHA256SUMS.txt.sig` 需用发布私钥 `scripts/sign-update.mjs` 签名（私钥在仓库外并已单独备份）；
-  4. `node scripts/verify-release.mjs --dir <发布目录>`（未签名试用才可 `--skip-signature`）核对必需资产/哈希/签名；macOS 另跑 `--mac <arch>`；
-  5. GitHub Release/CI：推送分支/合并、打 tag、上传 `update.zip`、安装包/便携包、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`（所有发布动作均留给主人明确执行）。
+- **门禁结论（最终）**：质量、安全、性能、打包前静态检查与全量回归全部通过；真实 Harness 场景 A–E 与 steer 下一步已真实 PASS（由第 7 节 round B 与 7.6 节补充攻坚覆盖第 4/5 节的首轮 BLOCKED 记录）；仅可选真实圆桌角色化（`roundtableRoles`）与真实 `workspaceIsolation:task` 文件冲突/合并未跑（仅单测/E2E/受控证据），WorkBuddy 临时隔离环境需登录（不影响三 Harness 通过），Codex 网络偶发重连/超时（恢复后同一链路成功）。
+- **3.0.0 已正式发布（2027-01-02，主人明确批准）**：
+  - `package.json` / `package-lock.json` 已升至 `3.0.0`，CHANGELOG 已定稿 3.0.0 条目，正式发布说明见 [`docs/release-notes-3.0.0.md`](release-notes-3.0.0.md)。
+  - 发布前门禁真实复跑：全量单测 **3000 total / 2972 pass / 0 fail / 28 skip**；选定 E2E **29 total / 29 pass / 0 fail / 0 skip**；`lint` 0 error / 97 存量 warning；`prettier --check`、`deps:check`（0 违规，492 modules / 2028 deps）、`check:secrets`、`visual:check` 通过。
+  - 发布资产（新目录 `dist/3.0.0/`；旧 2.5.0 资产原样归档至 `dist/2.5.0-archive/`，未覆盖）：`icolink-3.0.0-update.zip`、`icolink-3.0.0-portable-win-x64.zip`、`icolink-3.0.0-setup-x64.exe`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`（Ed25519，使用既有发布私钥）。`node scripts/verify-release.mjs --dir dist/3.0.0 --version 3.0.0` 通过（3 个资产哈希一致、清单签名校验通过）。
+  - 签名/公证现状：Windows 安装包使用自签名测试证书 `CN=icolink beta (self-signed)`（无正式 OV/EV 证书，不受公共信任，`Get-AuthenticodeSignature` 为 `UnknownError`）；macOS 仅 ad-hoc 签名、无 Developer ID 与公证，本机 Windows 未构建 macOS 产物（仓库提供 `mac-arm64.yml` 与 `ci.yml` macOS 构建工作流，产物同样仅 ad-hoc 签名）。
+  - 已合并至 `main` 并推送，打 annotated tag `v3.0.0` 并创建 GitHub Release：https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 （旧 2.5.0 Release 与资产未改动）。
 
 ## 7. 2027-01-02 补充真实 Harness 攻坚（round B）
 
@@ -134,7 +131,7 @@
 
 - **已真实通过**：A 独立复核 PASS（opencode→dsh）、B `relaySegments` 两跳结构化交接 COMPLETED/ok、C 运行中改派真实按新执行者运行且审计正确（产品修复 + 回归）、D 真实杀服务进程树后重启恢复（需确认 409 → force 续跑、已完成不重跑、0 孤儿）、F steer 下一步真实生效。
 - **round B 时仍 BLOCKED / 未跑**：E 三 Harness 全部成功（外部 Codex 网络/流不稳定 + WorkBuddy 临时环境无登录；非产品误判或启动 bug）——**已在 7.6 补充攻坚中 PASS**；可选 F 的真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（仅单测/E2E/受控证据）。
-- **发布建议**：质量/安全/性能/静态门禁全绿，A–E 与 steer 真实闭环均已补齐（E 见 7.6）；可选真实圆桌/task 隔离冲突合并仅受控/单测/E2E 证据。可进入 3.0.0 发布准备最终步骤（版本号仍 `2.5.0`，未 push/tag/Release，待主人确认后 bump/构建/合并推送/发布）。
+- **发布建议**：质量/安全/性能/静态门禁全绿，A–E 与 steer 真实闭环均已补齐（E 见 7.6）；可选真实圆桌/task 隔离冲突合并仅受控/单测/E2E 证据。已按主人批准完成 3.0.0 正式发布（`v3.0.0`，见第 6 节）。
 
 ### 7.6 E 三 Harness 全部成功补充攻坚（round B 后，2027-01-02）
 

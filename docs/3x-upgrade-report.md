@@ -1,7 +1,7 @@
 # iColink 3.x 升级交付报告（验收反馈修复版 + 2027-01-02 门禁补齐）
 
-- 分支：`feature/icolink-3x-upgrade`（基线 `39465aa`，改动本地提交未推送）
-- 约束：未 push / 未打 tag / 未改版本号 / 未发布 Release；未修改 `main`、`D:/Apps/icolink` 或 `~/.icolink` 真实数据（旧配置的 v1→v2 评分默认迁移在应用下次正常启动时生效）
+- 分支：`feature/icolink-3x-upgrade`（基线 `39465aa`）；3.0.0 发布时已合并至 `main` 并发布 tag `v3.0.0`（https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 ）
+- 约束与发布状态：开发/门禁期间未修改 `D:/Apps/icolink` 或 `~/.icolink` 真实数据（旧配置的 v1→v2 评分默认迁移在应用下次正常启动时生效）；2027-01-02 经主人明确批准执行 3.0.0 正式发布：`package.json`/`package-lock.json` 升至 `3.0.0`，构建并签名 Windows 发布资产、`verify-release` 通过，合并推送 `main`、打 annotated tag `v3.0.0` 并创建 GitHub Release（签名现状：Windows 自签名测试证书、macOS 仅 ad-hoc 且未在本机构建）
 - 基线报告：[`3x-B00-baseline.md`](3x-B00-baseline.md)
 - 真实 Harness 证据：[`3x-real-harness-acceptance-2027-01-01.md`](3x-real-harness-acceptance-2027-01-01.md)、[`3x-gate-report.md`](3x-gate-report.md)
 - 2027-01-02 门禁证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)（round B 真实 Harness 攻坚）、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)
@@ -198,8 +198,8 @@ npm test -- test/permission.test.js test/security.test.js test/security-b1-b3.te
 ### 未解决 / 发布门禁结论
 
 - **round B 更新**：真实独立复核、`relaySegments` 两跳、运行中改派、真实服务进程中断恢复闭环、steer 下一步与三 Harness 全部成功（补充攻坚 `run_TyZmutyWcFh4`，见 7.6 节）均已真实 PASS；仅可选的 F 真实圆桌角色化/task 隔离冲突合并未跑（仅单测/E2E/受控证据，额度控制），以及 WorkBuddy 本机临时环境未登录（不影响三 Harness 通过）。
-- 质量/安全/性能/静态与全量/选定 E2E 门禁全部通过；**3.x 必需真实门禁场景 A–E 及 steer 全部通过**，可进入 3.0.0 发布最终步骤（待主人确认版本与发布动作）。
-- 版本号建议 `3.0.0`；`package.json` 保持 `2.5.0`，未 commit/push/tag/Release；发布步骤与草稿见 `docs/release-notes-3.0.0-draft.md` 与 `docs/3x-gate-report.md`。
+- 质量/安全/性能/静态与全量/选定 E2E 门禁全部通过；**3.x 必需真实门禁场景 A–E 及 steer 全部通过**；主人已批准并完成 3.0.0 正式发布（见下）。
+- 版本号已定为 `3.0.0`（`package.json`/`package-lock.json` 已 bump）；正式发布说明见 `docs/release-notes-3.0.0.md`，发布结果与资产校验见 `docs/3x-gate-report.md` 第 6 节；已合并推送 `main`、打 annotated tag `v3.0.0` 并发布 GitHub Release（https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 ），旧 2.5.0 资产与 Release 未动。
 - 960px 等窄桌面右栏仍依赖现有可读缩放最小值 90% + 平移/纵向滚动策略（基线取舍）；单节点画布居中显示为既有行为。
 
 ## 修改文件清单
