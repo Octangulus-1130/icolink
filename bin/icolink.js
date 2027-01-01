@@ -23,6 +23,8 @@ import { commandStats } from './commands/stats.js';
 import { commandScores } from './commands/scores.js';
 import { commandKnowledge } from './commands/knowledge.js';
 import { commandDiagnostics } from './commands/diagnostics.js';
+import { commandCompat } from './commands/compat.js';
+import { commandEval } from './commands/eval.js';
 import { waitForRun } from './wait-run.js';
 
 const VALUE_FLAGS = new Set([
@@ -37,6 +39,7 @@ const VALUE_FLAGS = new Set([
   'prompt',
   'keep',
   'days',
+  'ids',
   // MCP 客户端管理（A-402）
   'client',
   'name',
@@ -124,6 +127,7 @@ const VALUE_FLAGS = new Set([
   'budget',
   'filter',
   'workflow',
+  'input',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -131,6 +135,9 @@ const HELP = `icolink · 本地多 Harness 协作台
 用法
   icolink app [--dev]                       以桌面应用方式启动（默认）
   icolink list [--json]                     列出本机 Harness 及安装状态
+  icolink compat matrix [--json]            只读兼容矩阵：版本/能力证据计数/解析降级/诊断指引
+  icolink eval list [--json]                只读列出本地评测实验室固化任务集（合成数据，不执行模型）
+  icolink eval report --input <fixture.json> [--json]  读取离线结果 fixture 生成可复现基准报告（不联网/不写运行）
   icolink doctor [--json]                   体检：数据目录、配置、Harness、备份、磁盘、触发器
   icolink run "<指令>" --with claude,codex  直接用命令行发起一次协作
                         [--mode broadcast|roundtable|relay|lead]
@@ -194,6 +201,7 @@ const HELP = `icolink · 本地多 Harness 协作台
                     [--limit N] [--cursor C] [--includeTrials] [--json]  只读列出/搜索历史运行
   icolink runs show <runId> [--json]        只读查看一次运行（脱敏，不回显密钥/敏感正文）
   icolink runs compare <runIdA> <runIdB> [--json]  只读对比两次运行
+  icolink runs compare --ids <a,b,c[,d]> [--matrix] [--json]  只读并排对比 2–4 次运行（矩阵/任务对齐/产物 diff/同题族）
   icolink stats [--days 30] [--from ISO] [--to ISO] [--project prj_x] [--json]
                                             只读统计（与 /api/stats 同源）
   icolink scores [--harness id] [--bucket key] [--role maker|checker|verifier|synthesizer|lead]
@@ -202,6 +210,9 @@ const HELP = `icolink · 本地多 Harness 协作台
                                             只读 Harness 实证评分卡（仅展示，不影响派活）
   icolink scores explain <harness> [--bucket key] [--role ...] [--days N] [--json]
                                             只读评分解释（维度公式/先验与实证权重/样本摘要）
+  icolink scores calibration|calibrate [--harness id] [--bucket key] [--role ...] [--mode ...]
+                 [--days N] [--from ISO] [--to ISO] [--project prj_x] [--json]
+                                            只读校准/评估报告（样本充足度/先验vs实证/探索/留出/费用未知）
   icolink knowledge search --run <runId>|--project <prj_x>|--workspace <目录>|--thread <runId>
                     [--query 词] [--type ...] [--stage draft|confirmed]
                     [--verification ...] [--from ISO] [--to ISO] [--limit N] [--json]
@@ -262,6 +273,8 @@ async function main() {
   }
   if (command === 'app') return commandApp(argv, { parseArgs });
   if (command === 'list') return commandList(argv, { parseArgs });
+  if (command === 'compat') return commandCompat(argv, { parseArgs });
+  if (command === 'eval') return commandEval(argv, { parseArgs });
   if (command === 'doctor') return commandDoctor(argv, { parseArgs });
   if (command === 'run') return commandRun(argv, { parseArgs });
   if (command === 'branch') return commandBranch(argv, { parseArgs });

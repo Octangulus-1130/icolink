@@ -5,7 +5,8 @@
  * 设置 `empiricalScoring` 白名单清洗。评分引擎、账本、API/CLI 都从这里读同一份
  * 定义，避免「接口显示一套、内部算另一套」。
  *
- * 批次 1 固定 `assignInfluence: 'off'`：评分只做只读展示，不影响派活。
+ * 评分默认以 `assignInfluence: 'assist'` 低权重辅助派活：只使用可信下界，
+ * 低置信度不加分；用户仍可显式设为 `off` 完全关闭影响。
  */
 
 import { createHash } from 'node:crypto';
@@ -99,11 +100,13 @@ export const RATIO_DIMS = Object.freeze(
 /** 默认设置与可接受范围。 */
 export const DEFAULT_EMPIRICAL_SCORING = Object.freeze({
   enabled: true,
-  assignInfluence: 'off',
+  assignInfluence: 'assist',
   halfLifeDays: 30,
   thetaPrior: 4,
   resetAt: '',
   excludeHarnesses: [],
+  // 批次 8A：探索采样概率，默认 0（关闭）；仅在低样本、非首选、非高风险任务时生效。
+  explorationRate: 0,
 });
 
 export const HALF_LIFE_MIN = 7;
@@ -111,6 +114,15 @@ export const HALF_LIFE_MAX = 180;
 export const THETA_MIN = 0.5;
 export const THETA_MAX = 12;
 export const MAX_EXCLUDED_HARNESSES = 24;
+export const EXPLORATION_RATE_MIN = 0;
+export const EXPLORATION_RATE_MAX = 0.5;
+
+/** 探索率只接受 0..0.5 的有限数值；任何非法/缺失值都回默认 0（关闭），不夹到上限。 */
+export function normalizeExplorationRate(raw) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  if (raw < EXPLORATION_RATE_MIN || raw > EXPLORATION_RATE_MAX) return 0;
+  return Math.round(raw * 10000) / 10000;
+}
 
 export const UNTYPED = '未标注';
 export const ROLES = Object.freeze(['maker', 'checker', 'verifier', 'synthesizer', 'lead']);
@@ -286,7 +298,7 @@ export function parseSelection({ bucket = '', role = '', mode = '', taskType = '
   return { ok: true, selection: out };
 }
 
-/** 严格清洗 `empiricalScoring` 设置；未知键丢弃，assignInfluence 固定 off。 */
+/** 严格清洗 `empiricalScoring` 设置；未知键丢弃，assignInfluence 只保留 assist/off（默认 assist）。 */
 export function sanitizeEmpiricalScoring(raw) {
   const base = { ...DEFAULT_EMPIRICAL_SCORING, excludeHarnesses: [] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
@@ -317,12 +329,13 @@ export function sanitizeEmpiricalScoring(raw) {
   }
   return {
     enabled,
-    // 批次 1 固定只读展示：无论输入写什么都归 off，不会改变派活。
-    assignInfluence: 'off',
+    // 默认低权重辅助派活；只有显式 off 才关闭评分对派活的影响。
+    assignInfluence: raw.assignInfluence === 'off' ? 'off' : 'assist',
     halfLifeDays,
     thetaPrior,
     resetAt,
     excludeHarnesses,
+    explorationRate: normalizeExplorationRate(raw.explorationRate),
   };
 }
 
@@ -355,7 +368,8 @@ export function buildPolicy(settings = DEFAULT_EMPIRICAL_SCORING) {
       collab_handoff: theta,
     },
     versionDriftWeight: 0.3,
-    assignInfluence: 'off',
+    assignInfluence: clean.assignInfluence,
+    explorationRate: clean.explorationRate,
     excludeHarnesses: [...clean.excludeHarnesses],
     formulas: {
       reliability:

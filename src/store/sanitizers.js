@@ -14,6 +14,9 @@ import { sanitizeNoteParts } from '../note-parts.js';
 import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { sanitizeAssignmentAudit } from '../task-graph/assignment-audit.js';
+import { sanitizeStepRole } from '../roles.js';
 import { normalizeAskUserSpec } from '../ask-user.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeCitationList } from '../citations.js';
@@ -24,8 +27,20 @@ import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
+import { sanitizeSteerLog } from './steer-shape.js';
+import { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation } from './workspace-shape.js';
+export { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation };
+export { sanitizeSteerLog };
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeRunLineage } from './lineage.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from '../collab-inputs.js';
+import { sanitizeSliceSummary } from '../context-slice.js';
 export { sanitizeRunLineage };
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
@@ -205,6 +220,7 @@ export function sanitizeStoredRun(item) {
     workflow: workflow.workflow,
     workflowSnapshot: workflow.workflowSnapshot,
     userDecision: sanitizeUserDecision(item.userDecision),
+    findingDecisions: sanitizeFindingDecisions(item.findingDecisions),
     decisionGate: sanitizeDecisionGate(item.decisionGate),
     ...(Array.isArray(item.steerLog) ? { steerLog: sanitizeSteerLog(item.steerLog) } : {}),
     approvals: sanitizeApprovals(item.approvals, {
@@ -284,11 +300,21 @@ export function sanitizeStoredRun(item) {
     rounds: normalizeRounds(item.rounds),
     synthesize: Boolean(item.synthesize),
     synthesizerId: typeof item.synthesizerId === 'string' ? redact(item.synthesizerId).slice(0, 40) : null,
+    // 批次 5：接力分工契约 / 圆桌角色化评审（旧记录没有这两个字段就不补）。
+    ...(Array.isArray(item.relaySegments) && item.relaySegments.length
+      ? { relaySegments: sanitizeStoredRelaySegments(item.relaySegments) }
+      : {}),
+    ...(Array.isArray(item.roundtableRoles) && item.roundtableRoles.length
+      ? { roundtableRoles: sanitizeStoredRoundtableRoles(item.roundtableRoles) }
+      : {}),
     timeoutMs: safeTimeout(item.timeoutMs),
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
     budget: sanitizeBudget(item.budget),
     planFallback: item.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    // 批次 7：运行级工作区隔离开关与合并报告（旧记录无字段 -> shared / null）。
+    workspaceIsolation: sanitizeWorkspaceIsolation(item.workspaceIsolation),
+    mergeReport: sanitizeMergeReport(item.mergeReport),
     graph: sanitizeTaskGraph(item.graph),
     // 设计图（A-404）：读取时也要走同一套清洗，否则「存了一次、重启就没了」。
     design: sanitizeDesignGraph(item.design),
@@ -1088,30 +1114,6 @@ export function sanitizeAskUsers(raw, { terminal = false } = {}) {
   return out;
 }
 
-/** Phase 4：节点插话日志（steerLog）有界白名单清洗。 */
-export function sanitizeSteerLog(raw) {
-  const list = Array.isArray(raw) ? raw.slice(-20) : [];
-  const out = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const textValue = typeof item.text === 'string' ? redact(item.text).trim().slice(0, 2000) : '';
-    if (!textValue) continue;
-    const target = typeof item.nodeId === 'string' ? item.nodeId.slice(0, 40) : '';
-    const at = typeof item.at === 'string' ? item.at.slice(0, 40) : '';
-    out.push({
-      id: typeof item.id === 'string' && item.id ? item.id.slice(0, 40) : `steer_${out.length + 1}`,
-      at,
-      nodeId: target,
-      text: textValue,
-      status: ['queued', 'applied', 'expired', 'cancelled'].includes(item.status) ? item.status : 'queued',
-      ...(typeof item.appliedAt === 'string' && item.appliedAt
-        ? { appliedAt: item.appliedAt.slice(0, 40) }
-        : {}),
-    });
-  }
-  return out;
-}
-
 export function clearOrphanApprovals(run) {
   if (!run || typeof run !== 'object') return false;
   let changed = false;
@@ -1238,7 +1240,25 @@ export function sanitizeTaskGraph(raw) {
         ...(typeof task.taskType === 'string' && task.taskType.trim()
           ? { taskType: redact(task.taskType.trim()).slice(0, 40) }
           : {}),
+        // 批次 6A：任务级上下文预算覆盖（有界；旧任务没有该字段）。
+        ...(Number.isFinite(Number(task.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
+          ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
+          : {}),
+        // 批次 7：隔离判定声明 + 任务工作区记录（公开安全形状，无绝对 dir）。
+        ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+        ...(typeof task.kind === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.kind.trim())
+          ? { kind: text(task.kind, 20).toLowerCase() }
+          : {}),
+        ...(typeof task.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
+          ? { role: text(task.role, 20).toLowerCase() }
+          : {}),
+        ...(typeof task.riskLevel === 'string' && /^(low|medium|high)$/i.test(task.riskLevel.trim())
+          ? { riskLevel: text(task.riskLevel, 12).toLowerCase() }
+          : {}),
+        workspace: sanitizeTaskWorkspace(task.workspace),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
+        // 批次 8A：有界派活审计（最多 32 条；只含 ID/代码/计数/有界分数，不含正文）。
+        assignmentAudit: sanitizeAssignmentAudit(task.assignmentAudit),
         outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
         // 把「跳过了」和「做完了」分开显示。
@@ -1368,14 +1388,16 @@ export function sanitizeContextStats(raw) {
         })
         .filter(Boolean)
     : [];
+  const slice = raw.slice ? sanitizeSliceSummary(raw.slice) : null;
   return {
     budgetChars: clampInt(raw.budgetChars, 0, 1_000_000, 0),
     usedChars: clampInt(raw.usedChars, 0, 1_000_000, 0),
     blocks: clampInt(raw.blocks, 0, 64, 0),
-    budgetSource: ['harness', 'settings', 'default'].includes(raw.budgetSource)
+    budgetSource: ['harness', 'settings', 'task', 'default'].includes(raw.budgetSource)
       ? raw.budgetSource
       : 'default',
     actions,
+    ...(slice ? { slice } : {}),
   };
 }
 
@@ -1501,7 +1523,7 @@ function sanitizeStoredStep(step) {
     harnessId: text(step.harnessId, 40),
     name: text(step.name, 60),
     monogram: text(step.monogram, 2),
-    role: text(step.role, 20) || 'member',
+    role: sanitizeStepRole(step.role),
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: text(step.label, 60),
@@ -1543,5 +1565,19 @@ function sanitizeStoredStep(step) {
       ? { supersededBy: text(step.supersededBy, 40) }
       : {}),
     ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
+    // 批次 5：圆桌角色化评审的角色快照与结构化 finding/vote（旧步骤没有就不补）。
+    ...(step.roundtableRole && typeof step.roundtableRole === 'object'
+      ? (() => {
+          const spec = sanitizeRoundtableRoleSpec(step.roundtableRole);
+          return spec ? { roundtableRole: spec } : {};
+        })()
+      : {}),
+    ...(Array.isArray(step.roleFindings) ? { roleFindings: sanitizeRoleFindings(step.roleFindings) } : {}),
+    ...(typeof step.roleVote === 'string' && step.roleVote
+      ? (() => {
+          const vote = sanitizeRoleVote(step.roleVote);
+          return vote ? { roleVote: vote } : {};
+        })()
+      : {}),
   };
 }

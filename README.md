@@ -36,7 +36,13 @@ node bin/icolink.js doctor   # 体检：数据、Harness、备份、磁盘、触
 node bin/icolink.js backup   # 备份 ~/.icolink（含配置与运行记录）
 node bin/icolink.js run "梳理这个模块的耦合点" --with claude,codex --mode broadcast
 node bin/icolink.js mcp      # 以 MCP server 方式启动，供其他 Agent 调用
+node bin/icolink.js eval list --json                       # 本地评测实验室：固化合成任务集（只读）
+node bin/icolink.js eval report --input docs/evals/example-fixture.json --json  # 离线可复现基准报告
 ```
+
+本地评测实验室（阶段 4C）只读离线、不调用模型/真实 Harness、不消耗额度：任务集格式、指标与
+对比口径（含费用未知不编 0、样本不足 `insufficient_data`）、示例 fixture/报告、战略止损线与
+真实评测的额度批准流程见 [`docs/eval-lab.md`](docs/eval-lab.md)。
 
 icolink 只有桌面一种形态：界面由 Electron 窗口加载本地服务渲染，服务只监听 `127.0.0.1` 上的一个临时端口，退出应用（托盘菜单「退出 icolink」）后释放；窗口收进托盘或最小化时服务仍在跑，正在执行的协作不会中断。没有网页版，也没有可用的固定地址。
 

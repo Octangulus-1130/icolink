@@ -97,7 +97,7 @@ test('G1 复杂规划：计划→两模型并行→独立复核→总结 产出 
   assert.ok(pos.get(review.id).y > pos.get(execs[0].id).y, '复核在并行执行下方');
   assert.ok(pos.get(summary.id).y > pos.get(review.id).y, '总结在复核下方（最末层）');
   const widthSpan =
-    Math.max(...view.nodes.map((node) => node.position.x + 172)) -
+    Math.max(...view.nodes.map((node) => node.position.x + 184)) -
     Math.min(...view.nodes.map((node) => node.position.x));
   assert.ok(widthSpan <= 372, `默认右栏可 0.9+ 可读缩放下应能容纳并行宽度：${widthSpan}`);
 });

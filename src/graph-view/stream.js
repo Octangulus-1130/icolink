@@ -146,6 +146,16 @@ function trimRun(slim, level) {
     };
   }
   if (slim.synthesis) slim.synthesis = trimStep(slim.synthesis, level);
+  if (Array.isArray(slim.steerLog)) {
+    // 批次 6B：插话队列随快照传输也受预算约束（正文按级别截短、条数有界）。
+    slim.steerLog = slim.steerLog
+      .slice(level >= 2 ? -3 : -6)
+      .map((item) =>
+        item && typeof item === 'object'
+          ? { ...item, text: text(item.text || '', level >= 2 ? 160 : 400) }
+          : item,
+      );
+  }
   if (level >= 1) {
     slim.workflow = null;
     slim.workflowSnapshot = null;
@@ -263,6 +273,10 @@ export function slimRunForStream(run) {
     }
     if (Array.isArray(slim.events) && slim.events.length) {
       slim.events = [];
+      continue;
+    }
+    if (Array.isArray(slim.steerLog) && slim.steerLog.length) {
+      slim.steerLog = [];
       continue;
     }
     if (slim.workflow) {

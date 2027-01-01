@@ -76,3 +76,44 @@ test('U01 planView：字段缺失或整份计划为空时不抛错', () => {
   assert.deepEqual(empty.summary.harnessIds, []);
   assert.equal(empty.summary.subflows, 0);
 });
+
+test('批次5 planView：自动分配建议与理由原样转成行，便于预演展开查看依据', () => {
+  const view = planView({
+    mode: 'lead',
+    harnessIds: ['workbuddy', 'dsh'],
+    tasks: [
+      {
+        id: 'a',
+        title: '自动任务',
+        harness: '',
+        dependencies: [],
+        join: null,
+        when: null,
+        assignment: {
+          status: 'suggested',
+          suggestedHarness: 'workbuddy',
+          reasons: ['本机已实测确认它支持这项任务需要的全部能力', '另有 1 个候选，按分数排序'],
+          warning: '',
+        },
+      },
+      {
+        id: 'b',
+        title: '无画像任务',
+        harness: '',
+        dependencies: [],
+        join: null,
+        when: null,
+        assignment: { status: 'needs_harness', suggestedHarness: '', reasons: [], warning: 'no_profile' },
+      },
+    ],
+  });
+  const suggested = view.tasks.find((row) => row.id === 'a');
+  assert.equal(suggested.autoAssign, true);
+  assert.equal(suggested.assignment.status, 'suggested');
+  assert.equal(suggested.assignment.suggestedHarness, 'workbuddy');
+  assert.equal(suggested.assignment.reasons[0], '本机已实测确认它支持这项任务需要的全部能力');
+  const missing = view.tasks.find((row) => row.id === 'b');
+  assert.equal(missing.assignment.status, 'needs_harness');
+  assert.equal(missing.assignment.warning, 'no_profile');
+  assert.equal(view.summary.autoSuggested, 1);
+});

@@ -19,6 +19,8 @@ import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
 import { SPILL_LIMITS, createSpillWriter } from './output-spill.js';
+import { normalizeHarnessResult } from './harness-adapter.js';
+import { nonNegativeNumberOrNull } from './measure.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -843,39 +845,48 @@ export function executeHarness({
     // eslint-disable-next-line complexity -- 合并三条 usage 来源并触发一次预算判定，集中在一处避免重复上报。
     const mergeUsage = (info) => {
       if (!info || typeof info !== 'object') return;
-      const numericOrNaN = (value) => {
-        if (typeof value === 'number') return value;
-        if (typeof value === 'string' && value.trim() !== '') return Number(value);
-        return NaN;
-      };
       const before = `${usage.tokens}|${usage.costUsd}|${usage.source}|${usage.costSource}|${usage.note}|${usage.costNote}`;
-      const tokens = numericOrNaN(info.tokens);
-      if (Number.isFinite(tokens) && tokens >= 0) {
+      const tokenSource =
+        info.source === 'measured' || info.source === 'estimated'
+          ? info.source
+          : info.source === 'unknown'
+            ? 'unknown'
+            : '';
+      const tokens = nonNegativeNumberOrNull(info.tokens, 1e12);
+      if (Number.isFinite(tokens) && tokens !== null && tokenSource !== 'unknown') {
         usage.tokens = Math.round(tokens);
-        const source = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
-        usage.source = source;
+        usage.source = tokenSource || 'measured';
         if (typeof info.note === 'string' && info.note) usage.note = info.note.slice(0, 160);
       }
-      const cost = numericOrNaN(info.costUsd);
-      if (Number.isFinite(cost) && cost >= 0) {
-        usage.costUsd = Number(cost.toFixed(6));
-        // 费用与 Token 可以有不同的三态口径（例如 Aider：Token 实测、费用估算）。
-        const costSource = ['measured', 'estimated'].includes(info.costSource)
+      const cost = nonNegativeNumberOrNull(info.costUsd, 1e6);
+      // 费用与 Token 可以有不同的三态口径（例如 Aider：Token 实测、费用估算）。
+      // 显式 costSource: 'unknown' 不会被回退成 measured；缺失费用时保持 null/unknown。
+      const explicitCostSource =
+        info.costSource === 'measured' || info.costSource === 'estimated'
           ? info.costSource
-          : ['measured', 'estimated'].includes(info.source)
-            ? info.source
-            : 'measured';
+          : info.costSource === 'unknown'
+            ? 'unknown'
+            : '';
+      const fallbackCostSource = info.source === 'measured' || info.source === 'estimated' ? info.source : '';
+      const costSource =
+        explicitCostSource === 'unknown'
+          ? 'unknown'
+          : explicitCostSource || fallbackCostSource || (cost !== null ? 'measured' : 'unknown');
+      const costNoteRaw =
+        typeof info.costNote === 'string' && info.costNote
+          ? info.costNote
+          : typeof info.note === 'string'
+            ? info.note
+            : '';
+      if (cost !== null && costSource !== 'unknown') {
+        usage.costUsd = Number(cost.toFixed(6));
         usage.costSource = costSource;
         if (usage.source === 'unknown') usage.source = costSource;
         // 费用单独用费用口径的注记：真实回报 $0 与旧版仅 Token 的误报 $0
         // 靠 note 区分，不再共用一个 token 注记（P1-3a）。
-        const costNote =
-          typeof info.costNote === 'string' && info.costNote
-            ? info.costNote
-            : typeof info.note === 'string'
-              ? info.note
-              : '';
-        if (costNote) usage.costNote = costNote.slice(0, 160);
+        if (costNoteRaw) usage.costNote = costNoteRaw.slice(0, 160);
+      } else if (usage.costUsd === null && typeof info.costNote === 'string' && info.costNote) {
+        usage.costNote = info.costNote.slice(0, 160);
       }
       const after = `${usage.tokens}|${usage.costUsd}|${usage.source}|${usage.costSource}|${usage.note}|${usage.costNote}`;
       if (after === before || after === lastUsageGuardKey) return;
@@ -1263,38 +1274,40 @@ export function executeHarness({
               ...(spillInfo.spillError ? { spillError: spillInfo.spillError } : {}),
             }
           : null;
-      resolve({
-        state,
-        exitCode: typeof exitCode === 'number' ? exitCode : null,
-        reason,
-        output: output.slice(0, softLimitChars),
-        // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
-        // 编排层据此收集知识条目与引用，不改变用户看到的正文。
-        knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
-        // P0-1 / P0-2：脱敏后、展示过滤前的原文与 stderr；由编排层写进独立 sidecar，
-        // 不进运行记录与公开快照。
-        raw: rawOutCapture.value,
-        stderr: rawErrCapture.value,
-        rawTruncated: rawOutCapture.truncated || outputLimitKind !== '' || softOverflow,
-        stderrTruncated: rawErrCapture.truncated,
-        filtering: filteringSummary(),
-        outputLimit,
-        // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
-        thinking: thinking.slice(0, softLimitChars),
-        error: error || '',
-        durationMs: Date.now() - startedAt,
-        truncated,
-        stdinMode: invocation?.stdioPrompt ?? false,
-        shim: invocation?.shim ?? false,
-        // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
-        // 否则界面只能显示「不知道」。
-        sandbox: sandboxInfo,
-        // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
-        limits: limitsInfo,
-        // Harness 回报的用量（DSH --json / WorkBuddy result / Codex & Aider 输出页脚）；
-        // 没回报时字段为 null，费用另有独立三态口径。
-        usage: { ...usage },
-      });
+      resolve(
+        normalizeHarnessResult({
+          state,
+          exitCode: typeof exitCode === 'number' ? exitCode : null,
+          reason,
+          output: output.slice(0, softLimitChars),
+          // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
+          // 编排层据此收集知识条目与引用，不改变用户看到的正文。
+          knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
+          // P0-1 / P0-2：脱敏后、展示过滤前的原文与 stderr；由编排层写进独立 sidecar，
+          // 不进运行记录与公开快照。
+          raw: rawOutCapture.value,
+          stderr: rawErrCapture.value,
+          rawTruncated: rawOutCapture.truncated || outputLimitKind !== '' || softOverflow,
+          stderrTruncated: rawErrCapture.truncated,
+          filtering: filteringSummary(),
+          outputLimit,
+          // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
+          thinking: thinking.slice(0, softLimitChars),
+          error: error || '',
+          durationMs: Date.now() - startedAt,
+          truncated,
+          stdinMode: invocation?.stdioPrompt ?? false,
+          shim: invocation?.shim ?? false,
+          // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
+          // 否则界面只能显示「不知道」。
+          sandbox: sandboxInfo,
+          // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
+          limits: limitsInfo,
+          // Harness 回报的用量（DSH --json / WorkBuddy result / Codex & Aider 输出页脚）；
+          // 没回报时字段为 null，费用另有独立三态口径。
+          usage: { ...usage },
+        }),
+      );
     };
 
     /**

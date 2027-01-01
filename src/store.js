@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { HOME_DATA_DIR, MAX_ROUNDS, clampInt, newId, normalizeRounds, nowIso, redact } from './util.js';
 import { sanitizeNoteParts } from './note-parts.js';
+import { sanitizeStepRole } from './roles.js';
 import { redactBoundedText, redactValue } from './redact-value.js';
 import { summarizeTitle } from './title.js';
 import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
@@ -41,6 +42,8 @@ import {
   sanitizeAskUsers,
   clearOrphanApprovals,
   sanitizeSteerLog,
+  sanitizeWorkspaceIsolation,
+  sanitizeMergeReport,
 } from './store/sanitizers.js';
 import { sanitizeRunFollowup } from './store/followup-shape.js';
 import { normalizeStepUsage } from './usage-normalize.js';
@@ -48,6 +51,14 @@ import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThre
 import { sanitizeThreadRefs } from './thread-refs.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
+import { sanitizeFindingDecisions } from './task-graph/findings.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from './collab-inputs.js';
 import { EventSpillWriter, eventsEnabledForRun, sanitizeEventsSettings } from './event-spill.js';
 
 const persistFlag = (value) => (typeof value === 'boolean' ? value : null);
@@ -547,6 +558,7 @@ export class Store {
       ...lineage,
       steerLog: sanitizeSteerLog(run.steerLog),
       userDecision: sanitizeUserDecision(run.userDecision),
+      findingDecisions: sanitizeFindingDecisions(run.findingDecisions),
       decisionGate: sanitizeDecisionGate(run.decisionGate),
       approvals: sanitizeApprovals(run.approvals, {
         terminal: isTerminal(run.state),
@@ -584,9 +596,17 @@ export class Store {
       rounds: normalizeRounds(run.rounds),
       synthesize: Boolean(run.synthesize),
       synthesizerId: typeof run.synthesizerId === 'string' ? text(run.synthesizerId, 40) : null,
+      ...(Array.isArray(run.relaySegments) && run.relaySegments.length
+        ? { relaySegments: sanitizeStoredRelaySegments(run.relaySegments) }
+        : {}),
+      ...(Array.isArray(run.roundtableRoles) && run.roundtableRoles.length
+        ? { roundtableRoles: sanitizeStoredRoundtableRoles(run.roundtableRoles) }
+        : {}),
       timeoutMs: safeTimeout(run.timeoutMs),
       timeoutExplicit: run.timeoutExplicit === true && safeTimeout(run.timeoutMs) > 0,
       planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      workspaceIsolation: sanitizeWorkspaceIsolation(run.workspaceIsolation),
+      mergeReport: sanitizeMergeReport(run.mergeReport),
       parentRunId: typeof run.parentRunId === 'string' && run.parentRunId ? text(run.parentRunId, 40) : null,
       resumedFrom: sanitizeResume(run.resumedFrom),
       branchOf: sanitizeBranch(run.branchOf),
@@ -730,6 +750,7 @@ export class Store {
       ...lineage,
       ...(input.steerLog ? { steerLog: sanitizeSteerLog(input.steerLog) } : {}),
       userDecision: sanitizeUserDecision(input.userDecision),
+      findingDecisions: sanitizeFindingDecisions(input.findingDecisions),
       ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
       approvals: sanitizeApprovals(input.approvals, { terminal: false }),
       reworkRunId: null,
@@ -779,6 +800,12 @@ export class Store {
       rounds: normalizeRounds(input.rounds),
       synthesize: Boolean(input.synthesize),
       synthesizerId: input.synthesizerId || null,
+      ...(Array.isArray(input.relaySegments) && input.relaySegments.length
+        ? { relaySegments: sanitizeStoredRelaySegments(input.relaySegments) }
+        : {}),
+      ...(Array.isArray(input.roundtableRoles) && input.roundtableRoles.length
+        ? { roundtableRoles: sanitizeStoredRoundtableRoles(input.roundtableRoles) }
+        : {}),
       // 0 表示「这次没指定」，由每个 Harness 自己的配置决定；非 0 才是用户点名的上限。
       timeoutMs: safeTimeout(input.timeoutMs),
       timeoutExplicit: input.timeoutExplicit === true && safeTimeout(input.timeoutMs) > 0,
@@ -786,6 +813,9 @@ export class Store {
       // `broadcast`（退回旧行为，把原任务发给所有人）。放在 run 上而不是
       // 全局设置里：它表达的是「这一次我认不认退化」。
       planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      // 批次 7：工作区隔离（默认 shared；仅 task 模式对写文件 maker 任务启用）。
+      workspaceIsolation: sanitizeWorkspaceIsolation(input.workspaceIsolation),
+      mergeReport: sanitizeMergeReport(input.mergeReport),
       // 任务图与质量报告：跑完还能回答「怎么拆的、派给了谁、哪步没过」。
       graph: sanitizeTaskGraph(input.graph),
       // 设计图（A-404）：模板运行时把节点类型/条件/分支/文件/坐标一起存下来，
@@ -1519,6 +1549,9 @@ export class Store {
       run.workflowSnapshot = workflow.workflowSnapshot;
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
+    if (patch.findingDecisions !== undefined) {
+      run.findingDecisions = sanitizeFindingDecisions(patch.findingDecisions);
+    }
     if (patch.followup !== undefined) run.followup = sanitizeRunFollowup(patch.followup);
     if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
     if (patch.steerLog !== undefined) run.steerLog = sanitizeSteerLog(patch.steerLog);
@@ -1553,6 +1586,10 @@ export class Store {
     // 预算快照每步刷新一次：界面要在任务还在跑的时候就能看到用得怎么样，
     // 而不是等结束。清洗在这里做，避免任意对象被写进会话文件。
     if (patch.budget !== undefined) run.budget = sanitizeBudget(patch.budget);
+    if (patch.workspaceIsolation !== undefined) {
+      run.workspaceIsolation = sanitizeWorkspaceIsolation(patch.workspaceIsolation);
+    }
+    if (patch.mergeReport !== undefined) run.mergeReport = sanitizeMergeReport(patch.mergeReport);
     if (patch.graph !== undefined) run.graph = sanitizeTaskGraph(patch.graph);
     if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
     if (patch.sources !== undefined) run.sources = sanitizeSources(patch.sources);
@@ -1571,7 +1608,7 @@ export class Store {
       harnessId: data.harnessId,
       name: data.name,
       monogram: data.monogram,
-      role: data.role || 'member',
+      role: sanitizeStepRole(data.role, 'member'),
       round: clampInt(data.round, 1, MAX_ROUNDS, 1),
       label: data.label || '',
       // 任务图里对应的任务（O-201）。主管模式才有值；广播/接力留空。
@@ -1669,6 +1706,10 @@ export class Store {
       'usage',
       // H1.3：模型实时活动摘要（有界脱敏：kind/summary/commandCount/thoughtMs/waitReason）。
       'activity',
+      // 批次 5：圆桌角色化评审的角色快照与结构化 finding/vote。
+      'roundtableRole',
+      'roleFindings',
+      'roleVote',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
@@ -1678,7 +1719,15 @@ export class Store {
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
       else if (key === 'usage') step[key] = normalizeStepUsage(patch[key]);
       else if (key === 'activity') step[key] = sanitizeActivitySnapshot(patch[key]);
-      else if (key === 'retryOf' || key === 'supersededBy') step[key] = String(patch[key] || '').slice(0, 40);
+      else if (key === 'roundtableRole') {
+        const spec = sanitizeRoundtableRoleSpec(patch[key]);
+        if (spec) step[key] = spec;
+      } else if (key === 'roleFindings') step[key] = sanitizeRoleFindings(patch[key]);
+      else if (key === 'roleVote') {
+        const vote = sanitizeRoleVote(patch[key]);
+        if (vote) step[key] = vote;
+      } else if (key === 'retryOf' || key === 'supersededBy')
+        step[key] = String(patch[key] || '').slice(0, 40);
       else step[key] = patch[key];
     }
     const rawMeta = sanitizeStepRawMeta(patch);
@@ -1796,6 +1845,29 @@ export class Store {
       (run.steps || []).find((item) => item.id === stepId) ||
       (run.synthesis && run.synthesis.id === stepId ? run.synthesis : null);
     this.#notify('onToolCall', run, step, info && typeof info === 'object' ? info : {});
+  }
+
+  /**
+   * 批次 6A：追加一条带代码的事件（assignment.decided / review.finding 等）。
+   *
+   * 与状态迁移事件共用同一个 200 条窗口与可选落盘通道；只接收调用方已收敛的
+   * 代码/ID/计数，不在这里塞自由正文。返回入队后的事件（含 seq/at）。
+   */
+  recordRunEvent(runId, event = {}) {
+    const run = this.runs.get(runId);
+    if (!run || !event || typeof event !== 'object' || Array.isArray(event)) return null;
+    const base = {
+      kind: 'run',
+      id: '',
+      name: '',
+      harnessId: '',
+      from: null,
+      state: '',
+      reason: '',
+      ...event,
+    };
+    if (!base.at) base.at = nowIso();
+    return this.#pushEvent(run, base);
   }
 
   /**

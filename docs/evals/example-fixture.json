@@ -1,0 +1,3272 @@
+{
+  "schema": 1,
+  "synthetic": true,
+  "taskSetVersion": "1.0",
+  "description": "?????????????????????????????? Harness ???",
+  "results": [
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2200,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 800,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.004,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 1800,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 800,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.004,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2600,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3200,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.028,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2337,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.006,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 1895,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.006,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2710,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3280,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.03,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2474,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 1990,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "code-review-null-guard",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2820,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3360,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.032,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2300,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.006,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 1870,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 920,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.006,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2690,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3350,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.029,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2437,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1040,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.008,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 1965,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1040,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.008,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2800,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3430,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.031,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2574,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 930,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2060,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 930,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "bugfix-boundary-off-by-one",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2910,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3510,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.033,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2400,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1040,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.008,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 1940,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1040,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.008,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2780,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3500,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.03,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2537,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1160,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.01,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2035,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1160,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.01,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2890,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3580,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.032,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2674,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 940,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2130,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 940,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "independent-review-cache-claim",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3000,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3660,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.034,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2500,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1160,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.01,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2010,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1160,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.01,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2870,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3650,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.031,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2637,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1280,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.012,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2105,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1280,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.012,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2980,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3730,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.033,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2774,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 950,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2200,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 950,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "evidence-citation-control",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3090,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3810,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.035,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2600,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1280,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.012,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2080,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1280,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.012,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2960,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3800,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.032,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2737,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1400,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.014,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2175,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1400,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.014,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3070,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3880,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.034,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2874,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 960,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2270,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 960,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "multi-step-planning-migration",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3180,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3960,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.036,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2700,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1400,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.014,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2150,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1400,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.014,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3050,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 3950,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.033,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2837,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1520,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.016,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2245,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1520,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.016,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3160,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4030,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.035,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2974,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 970,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2340,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 970,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "consensus-architecture-tradeoff",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3270,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4110,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.037,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2800,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1520,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.016,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2220,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1520,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.016,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3140,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4100,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.034,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2937,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1640,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.018,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2315,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1640,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.018,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3250,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4180,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.036,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 3074,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 980,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2410,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 980,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "consensus-incident-root-cause",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3360,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4260,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.038,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "baseline",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2900,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1640,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.018,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "alpha",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2290,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1640,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.018,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3230,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4250,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.035,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 3037,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REQUEST_CHANGES",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 1760,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.02,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "revise"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "beta",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 2385,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 2,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 1
+      },
+      "citations": {
+        "required": 4,
+        "provided": 3,
+        "supported": 3
+      },
+      "usage": {
+        "tokens": {
+          "value": 1760,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.02,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3340,
+      "quality": {
+        "verdict": "ok"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4330,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.037,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "baseline",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 3174,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 990,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "single_model",
+      "harness": "school-api",
+      "routing": "scored",
+      "state": "FAILED",
+      "outcome": "failed",
+      "durationMs": 2480,
+      "quality": {
+        "verdict": "defective"
+      },
+      "reviews": [
+        {
+          "status": "REJECT",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 0,
+        "open": 2,
+        "reopened": 1,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 2
+      },
+      "citations": {
+        "required": 4,
+        "provided": 2,
+        "supported": 1
+      },
+      "usage": {
+        "tokens": {
+          "value": 990,
+          "source": "measured"
+        },
+        "cost": {
+          "value": null,
+          "source": "unknown"
+        }
+      },
+      "budget": {
+        "status": "exceeded"
+      },
+      "finalVerdict": "reject"
+    },
+    {
+      "taskId": "cost-budget-triage",
+      "mode": "consensus",
+      "harness": "multi",
+      "harnessVersion": "2.0",
+      "routing": "scored",
+      "state": "COMPLETED",
+      "outcome": "ok",
+      "durationMs": 3450,
+      "quality": {
+        "verdict": "attention"
+      },
+      "reviews": [
+        {
+          "status": "PASS",
+          "independenceOk": true
+        }
+      ],
+      "findings": {
+        "fixed": 3,
+        "open": 0,
+        "reopened": 0,
+        "acceptedRisk": 0,
+        "waived": 0,
+        "missed": 0
+      },
+      "citations": {
+        "required": 4,
+        "provided": 4,
+        "supported": 4
+      },
+      "usage": {
+        "tokens": {
+          "value": 4410,
+          "source": "measured"
+        },
+        "cost": {
+          "value": 0.039,
+          "source": "measured"
+        }
+      },
+      "budget": {
+        "status": "within"
+      },
+      "finalVerdict": "accept_with_notes"
+    }
+  ]
+}

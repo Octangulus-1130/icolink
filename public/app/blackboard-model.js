@@ -341,6 +341,8 @@ export function buildFindingSummary({ knowledge = null, graphView = null, output
         id: `${node.id}:${graphFindings.length}`,
         text: sanitizeText(item.text, 140),
         source: node.title || node.id,
+        status: item.status || '',
+        category: item.category || '',
       });
     }
   }
@@ -356,6 +358,7 @@ export function buildFindingSummary({ knowledge = null, graphView = null, output
       id: entry.id,
       text: entry.content.slice(0, 120),
       source: entry.sourceHarness || entry.sourceTask || '',
+      status: entry.status || '',
     })),
     ...graphFindings,
   ].slice(0, 4);

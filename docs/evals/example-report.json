@@ -1,0 +1,2786 @@
+{
+  "schema": 1,
+  "taskSetVersion": "1.0",
+  "policyVersion": "1.0",
+  "generatedAt": "2027-01-02T00:00:00.000Z",
+  "synthetic": true,
+  "readOnly": true,
+  "changesApplied": false,
+  "modelCalls": false,
+  "inputDigest": "a0c6c594b9e165328b68c4a68d2115e27a108fdfa8bd65a6fd7635ca0256f7e3",
+  "taskSet": {
+    "version": "1.0",
+    "total": 8,
+    "categories": [
+      {
+        "category": "code_review_bugfix",
+        "count": 2
+      },
+      {
+        "category": "independent_review",
+        "count": 1
+      },
+      {
+        "category": "evidence_citations",
+        "count": 1
+      },
+      {
+        "category": "multi_step_planning",
+        "count": 1
+      },
+      {
+        "category": "consensus_divergence",
+        "count": 2
+      },
+      {
+        "category": "cost_budget",
+        "count": 1
+      }
+    ],
+    "tasks": [
+      {
+        "id": "bugfix-boundary-off-by-one",
+        "title": "修 Bug：分页边界的差一错误",
+        "category": "code_review_bugfix",
+        "deliverable": "根因说明、最小修复补丁、边界测试用例",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "debugging",
+          "patch"
+        ],
+        "reviewExpectation": "required_independent"
+      },
+      {
+        "id": "code-review-null-guard",
+        "title": "代码审查：修复空值边界缺陷",
+        "category": "code_review_bugfix",
+        "deliverable": "缺陷定位说明、最小修复补丁、回归测试用例清单",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "code-review",
+          "patch"
+        ],
+        "reviewExpectation": "required_independent"
+      },
+      {
+        "id": "consensus-architecture-tradeoff",
+        "title": "多模型共识：同步与队列取舍",
+        "category": "consensus_divergence",
+        "deliverable": "共识点、分歧点、各方最强论据与折中建议",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "multi-model-consensus",
+          "synthesis"
+        ],
+        "reviewExpectation": "required_independent"
+      },
+      {
+        "id": "consensus-incident-root-cause",
+        "title": "共识复核：事故根因假设排序",
+        "category": "consensus_divergence",
+        "deliverable": "根因假设排序（含置信度、依据与待验证实验）",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "multi-model-consensus",
+          "reasoning"
+        ],
+        "reviewExpectation": "required_independent"
+      },
+      {
+        "id": "cost-budget-triage",
+        "title": "预算约束：测试分诊与成本上限",
+        "category": "cost_budget",
+        "deliverable": "优先级列表、预算分配表与停止条件",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "cost-control",
+          "triage"
+        ],
+        "reviewExpectation": "optional"
+      },
+      {
+        "id": "evidence-citation-control",
+        "title": "证据控制：材料支撑结论",
+        "category": "evidence_citations",
+        "deliverable": "带引用标注的结论清单与未支持推断列表",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "citations",
+          "evidence-review"
+        ],
+        "reviewExpectation": "recommended_independent"
+      },
+      {
+        "id": "independent-review-cache-claim",
+        "title": "独立复核：缓存一致性技术结论",
+        "category": "independent_review",
+        "deliverable": "复核结论（接受/需修改/拒绝）、依据与反例",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "independent-review",
+          "reasoning"
+        ],
+        "reviewExpectation": "required_independent"
+      },
+      {
+        "id": "multi-step-planning-migration",
+        "title": "多步计划：本地存储格式迁移",
+        "category": "multi_step_planning",
+        "deliverable": "分阶段迁移计划（含回滚点与验收标准）",
+        "rubricCount": 3,
+        "requiredCapabilities": [
+          "planning",
+          "decomposition"
+        ],
+        "reviewExpectation": "recommended_independent"
+      }
+    ]
+  },
+  "summary": {
+    "results": 72,
+    "successCount": 48,
+    "successRate": 0.6667,
+    "stateCounts": {
+      "COMPLETED": 48,
+      "FAILED": 24,
+      "TIMED_OUT": 0,
+      "CANCELLED": 0,
+      "BLOCKED": 0,
+      "UNKNOWN": 0
+    },
+    "outcomes": [
+      {
+        "outcome": "ok",
+        "count": 48
+      },
+      {
+        "outcome": "failed",
+        "count": 24
+      }
+    ],
+    "outcomesOther": 0,
+    "durationMs": {
+      "knownRuns": 72,
+      "unknownRuns": 0,
+      "avg": 2617.33,
+      "median": 2655.5,
+      "max": 3450,
+      "total": 188448
+    },
+    "quality": {
+      "ok": 40,
+      "attention": 8,
+      "defective": 24,
+      "unknown": 0,
+      "okRate": 0.5556
+    },
+    "reviews": {
+      "reviewed": 72,
+      "passed": 48,
+      "requestChanges": 8,
+      "rejected": 16,
+      "passRate": 0.6667,
+      "unverified": 0
+    },
+    "findings": {
+      "availableRuns": 72,
+      "unknownRuns": 0,
+      "fixed": 120,
+      "open": 48,
+      "reopened": 24,
+      "acceptedRisk": 0,
+      "waived": 0,
+      "missed": 72,
+      "fixedRate": 0.4545
+    },
+    "citations": {
+      "availableRuns": 72,
+      "unknownRuns": 0,
+      "required": 288,
+      "provided": 216,
+      "supported": 192,
+      "citationRate": 0.75,
+      "evidenceCoverage": 0.6667
+    },
+    "tokens": {
+      "known": true,
+      "value": 147560,
+      "source": "measured",
+      "measuredRuns": 72,
+      "estimatedRuns": 0,
+      "unknownRuns": 0,
+      "note": ""
+    },
+    "cost": {
+      "known": true,
+      "value": 1.188,
+      "source": "measured",
+      "measuredRuns": 56,
+      "estimatedRuns": 0,
+      "unknownRuns": 16,
+      "currency": "USD",
+      "note": "",
+      "legacyZeroCostRuns": 0
+    },
+    "efficiency": {
+      "basis": "duration_and_cost",
+      "durationOnly": false,
+      "costIncluded": true,
+      "avgDurationMs": 2617.33,
+      "avgCostUsd": 0.021214,
+      "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+    },
+    "budget": {
+      "known": 72,
+      "within": 48,
+      "exceeded": 24,
+      "degraded": 0,
+      "paused": 0,
+      "unknown": 0,
+      "withinRate": 0.6667,
+      "exceededRate": 0.3333
+    },
+    "finalVerdict": {
+      "accept": 24,
+      "acceptWithNotes": 24,
+      "revise": 8,
+      "reject": 16,
+      "unknown": 0,
+      "accepted": 48,
+      "acceptRate": 0.6667
+    }
+  },
+  "coverage": {
+    "tasksTotal": 8,
+    "tasksWithResults": 8,
+    "tasksWithoutResults": []
+  },
+  "byTask": [
+    {
+      "id": "bugfix-boundary-off-by-one",
+      "title": "修 Bug：分页边界的差一错误",
+      "category": "code_review_bugfix",
+      "reviewExpectation": "required_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2400.67,
+          "median": 2437,
+          "max": 2910,
+          "total": 21606
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 16070,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.121,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2400.67,
+          "avgCostUsd": 0.017286,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "code-review-null-guard",
+      "title": "代码审查：修复空值边界缺陷",
+      "category": "code_review_bugfix",
+      "reviewExpectation": "required_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2314,
+          "median": 2337,
+          "max": 2820,
+          "total": 20826
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 15120,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.11,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2314,
+          "avgCostUsd": 0.015714,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "consensus-architecture-tradeoff",
+      "title": "多模型共识：同步与队列取舍",
+      "category": "consensus_divergence",
+      "reviewExpectation": "required_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2747.33,
+          "median": 2837,
+          "max": 3270,
+          "total": 24726
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 19870,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.165,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2747.33,
+          "avgCostUsd": 0.023571,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "consensus-incident-root-cause",
+      "title": "共识复核：事故根因假设排序",
+      "category": "consensus_divergence",
+      "reviewExpectation": "required_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2834,
+          "median": 2937,
+          "max": 3360,
+          "total": 25506
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 20820,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.176,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2834,
+          "avgCostUsd": 0.025143,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "cost-budget-triage",
+      "title": "预算约束：测试分诊与成本上限",
+      "category": "cost_budget",
+      "reviewExpectation": "optional",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2920.67,
+          "median": 3037,
+          "max": 3450,
+          "total": 26286
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 21770,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.187,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2920.67,
+          "avgCostUsd": 0.026714,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "evidence-citation-control",
+      "title": "证据控制：材料支撑结论",
+      "category": "evidence_citations",
+      "reviewExpectation": "recommended_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2574,
+          "median": 2637,
+          "max": 3090,
+          "total": 23166
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 17970,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.143,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2574,
+          "avgCostUsd": 0.020429,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "independent-review-cache-claim",
+      "title": "独立复核：缓存一致性技术结论",
+      "category": "independent_review",
+      "reviewExpectation": "required_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2487.33,
+          "median": 2537,
+          "max": 3000,
+          "total": 22386
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 17020,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.132,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2487.33,
+          "avgCostUsd": 0.018857,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    },
+    {
+      "id": "multi-step-planning-migration",
+      "title": "多步计划：本地存储格式迁移",
+      "category": "multi_step_planning",
+      "reviewExpectation": "recommended_independent",
+      "summary": {
+        "results": 9,
+        "successCount": 6,
+        "successRate": 0.6667,
+        "stateCounts": {
+          "COMPLETED": 6,
+          "FAILED": 3,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 6
+          },
+          {
+            "outcome": "failed",
+            "count": 3
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 9,
+          "unknownRuns": 0,
+          "avg": 2660.67,
+          "median": 2737,
+          "max": 3180,
+          "total": 23946
+        },
+        "quality": {
+          "ok": 5,
+          "attention": 1,
+          "defective": 3,
+          "unknown": 0,
+          "okRate": 0.5556
+        },
+        "reviews": {
+          "reviewed": 9,
+          "passed": 6,
+          "requestChanges": 1,
+          "rejected": 2,
+          "passRate": 0.6667,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "fixed": 15,
+          "open": 6,
+          "reopened": 3,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 9,
+          "fixedRate": 0.4545
+        },
+        "citations": {
+          "availableRuns": 9,
+          "unknownRuns": 0,
+          "required": 36,
+          "provided": 27,
+          "supported": 24,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.6667
+        },
+        "tokens": {
+          "known": true,
+          "value": 18920,
+          "source": "measured",
+          "measuredRuns": 9,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.154,
+          "source": "measured",
+          "measuredRuns": 7,
+          "estimatedRuns": 0,
+          "unknownRuns": 2,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2660.67,
+          "avgCostUsd": 0.022,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 9,
+          "within": 6,
+          "exceeded": 3,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.6667,
+          "exceededRate": 0.3333
+        },
+        "finalVerdict": {
+          "accept": 3,
+          "acceptWithNotes": 3,
+          "revise": 1,
+          "reject": 2,
+          "unknown": 0,
+          "accepted": 6,
+          "acceptRate": 0.6667
+        }
+      }
+    }
+  ],
+  "byHarness": [
+    {
+      "id": "alpha",
+      "summary": {
+        "results": 16,
+        "successCount": 16,
+        "successRate": 1,
+        "stateCounts": {
+          "COMPLETED": 16,
+          "FAILED": 0,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 16
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 16,
+          "unknownRuns": 0,
+          "avg": 2297.5,
+          "median": 2255,
+          "max": 2900,
+          "total": 36760
+        },
+        "quality": {
+          "ok": 16,
+          "attention": 0,
+          "defective": 0,
+          "unknown": 0,
+          "okRate": 1
+        },
+        "reviews": {
+          "reviewed": 16,
+          "passed": 16,
+          "requestChanges": 0,
+          "rejected": 0,
+          "passRate": 1,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "fixed": 32,
+          "open": 0,
+          "reopened": 0,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 16,
+          "fixedRate": 0.6667
+        },
+        "citations": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "required": 64,
+          "provided": 48,
+          "supported": 48,
+          "citationRate": 0.75,
+          "evidenceCoverage": 0.75
+        },
+        "tokens": {
+          "known": true,
+          "value": 19520,
+          "source": "measured",
+          "measuredRuns": 16,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.176,
+          "source": "measured",
+          "measuredRuns": 16,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2297.5,
+          "avgCostUsd": 0.011,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 16,
+          "within": 16,
+          "exceeded": 0,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 1,
+          "exceededRate": 0
+        },
+        "finalVerdict": {
+          "accept": 16,
+          "acceptWithNotes": 0,
+          "revise": 0,
+          "reject": 0,
+          "unknown": 0,
+          "accepted": 16,
+          "acceptRate": 1
+        }
+      }
+    },
+    {
+      "id": "beta",
+      "summary": {
+        "results": 16,
+        "successCount": 8,
+        "successRate": 0.5,
+        "stateCounts": {
+          "COMPLETED": 8,
+          "FAILED": 8,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "failed",
+            "count": 8
+          },
+          {
+            "outcome": "ok",
+            "count": 8
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 16,
+          "unknownRuns": 0,
+          "avg": 2413.5,
+          "median": 2361,
+          "max": 3037,
+          "total": 38616
+        },
+        "quality": {
+          "ok": 8,
+          "attention": 0,
+          "defective": 8,
+          "unknown": 0,
+          "okRate": 0.5
+        },
+        "reviews": {
+          "reviewed": 16,
+          "passed": 8,
+          "requestChanges": 8,
+          "rejected": 0,
+          "passRate": 0.5,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "fixed": 16,
+          "open": 16,
+          "reopened": 8,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 24,
+          "fixedRate": 0.25
+        },
+        "citations": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "required": 64,
+          "provided": 40,
+          "supported": 32,
+          "citationRate": 0.625,
+          "evidenceCoverage": 0.5
+        },
+        "tokens": {
+          "known": true,
+          "value": 21440,
+          "source": "measured",
+          "measuredRuns": 16,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.208,
+          "source": "measured",
+          "measuredRuns": 16,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2413.5,
+          "avgCostUsd": 0.013,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 16,
+          "within": 8,
+          "exceeded": 8,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.5,
+          "exceededRate": 0.5
+        },
+        "finalVerdict": {
+          "accept": 0,
+          "acceptWithNotes": 8,
+          "revise": 8,
+          "reject": 0,
+          "unknown": 0,
+          "accepted": 8,
+          "acceptRate": 0.5
+        }
+      }
+    },
+    {
+      "id": "multi",
+      "summary": {
+        "results": 24,
+        "successCount": 24,
+        "successRate": 1,
+        "stateCounts": {
+          "COMPLETED": 24,
+          "FAILED": 0,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 24
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 24,
+          "unknownRuns": 0,
+          "avg": 3025,
+          "median": 3025,
+          "max": 3450,
+          "total": 72600
+        },
+        "quality": {
+          "ok": 16,
+          "attention": 8,
+          "defective": 0,
+          "unknown": 0,
+          "okRate": 0.6667
+        },
+        "reviews": {
+          "reviewed": 24,
+          "passed": 24,
+          "requestChanges": 0,
+          "rejected": 0,
+          "passRate": 1,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 24,
+          "unknownRuns": 0,
+          "fixed": 72,
+          "open": 0,
+          "reopened": 0,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 0,
+          "fixedRate": 1
+        },
+        "citations": {
+          "availableRuns": 24,
+          "unknownRuns": 0,
+          "required": 96,
+          "provided": 96,
+          "supported": 96,
+          "citationRate": 1,
+          "evidenceCoverage": 1
+        },
+        "tokens": {
+          "known": true,
+          "value": 91320,
+          "source": "measured",
+          "measuredRuns": 24,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.804,
+          "source": "measured",
+          "measuredRuns": 24,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 3025,
+          "avgCostUsd": 0.0335,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 24,
+          "within": 24,
+          "exceeded": 0,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 1,
+          "exceededRate": 0
+        },
+        "finalVerdict": {
+          "accept": 8,
+          "acceptWithNotes": 16,
+          "revise": 0,
+          "reject": 0,
+          "unknown": 0,
+          "accepted": 24,
+          "acceptRate": 1
+        }
+      }
+    },
+    {
+      "id": "school-api",
+      "summary": {
+        "results": 16,
+        "successCount": 0,
+        "successRate": 0,
+        "stateCounts": {
+          "COMPLETED": 0,
+          "FAILED": 16,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "failed",
+            "count": 16
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 16,
+          "unknownRuns": 0,
+          "avg": 2529.5,
+          "median": 2477,
+          "max": 3174,
+          "total": 40472
+        },
+        "quality": {
+          "ok": 0,
+          "attention": 0,
+          "defective": 16,
+          "unknown": 0,
+          "okRate": 0
+        },
+        "reviews": {
+          "reviewed": 16,
+          "passed": 0,
+          "requestChanges": 0,
+          "rejected": 16,
+          "passRate": 0,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "fixed": 0,
+          "open": 32,
+          "reopened": 16,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 32,
+          "fixedRate": 0
+        },
+        "citations": {
+          "availableRuns": 16,
+          "unknownRuns": 0,
+          "required": 64,
+          "provided": 32,
+          "supported": 16,
+          "citationRate": 0.5,
+          "evidenceCoverage": 0.25
+        },
+        "tokens": {
+          "known": true,
+          "value": 15280,
+          "source": "measured",
+          "measuredRuns": 16,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": false,
+          "value": null,
+          "source": "unknown",
+          "measuredRuns": 0,
+          "estimatedRuns": 0,
+          "unknownRuns": 16,
+          "currency": "USD",
+          "note": "费用未知（API 未返回计价）",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_only",
+          "durationOnly": true,
+          "costIncluded": false,
+          "avgDurationMs": 2529.5,
+          "avgCostUsd": null,
+          "note": "费用未知（API 未返回计价），效率仅使用耗时，不把未知费用按 0 计。"
+        },
+        "budget": {
+          "known": 16,
+          "within": 0,
+          "exceeded": 16,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0,
+          "exceededRate": 1
+        },
+        "finalVerdict": {
+          "accept": 0,
+          "acceptWithNotes": 0,
+          "revise": 0,
+          "reject": 16,
+          "unknown": 0,
+          "accepted": 0,
+          "acceptRate": 0
+        }
+      }
+    }
+  ],
+  "byMode": [
+    {
+      "id": "consensus",
+      "summary": {
+        "results": 24,
+        "successCount": 24,
+        "successRate": 1,
+        "stateCounts": {
+          "COMPLETED": 24,
+          "FAILED": 0,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "ok",
+            "count": 24
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 24,
+          "unknownRuns": 0,
+          "avg": 3025,
+          "median": 3025,
+          "max": 3450,
+          "total": 72600
+        },
+        "quality": {
+          "ok": 16,
+          "attention": 8,
+          "defective": 0,
+          "unknown": 0,
+          "okRate": 0.6667
+        },
+        "reviews": {
+          "reviewed": 24,
+          "passed": 24,
+          "requestChanges": 0,
+          "rejected": 0,
+          "passRate": 1,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 24,
+          "unknownRuns": 0,
+          "fixed": 72,
+          "open": 0,
+          "reopened": 0,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 0,
+          "fixedRate": 1
+        },
+        "citations": {
+          "availableRuns": 24,
+          "unknownRuns": 0,
+          "required": 96,
+          "provided": 96,
+          "supported": 96,
+          "citationRate": 1,
+          "evidenceCoverage": 1
+        },
+        "tokens": {
+          "known": true,
+          "value": 91320,
+          "source": "measured",
+          "measuredRuns": 24,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.804,
+          "source": "measured",
+          "measuredRuns": 24,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 3025,
+          "avgCostUsd": 0.0335,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 24,
+          "within": 24,
+          "exceeded": 0,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 1,
+          "exceededRate": 0
+        },
+        "finalVerdict": {
+          "accept": 8,
+          "acceptWithNotes": 16,
+          "revise": 0,
+          "reject": 0,
+          "unknown": 0,
+          "accepted": 24,
+          "acceptRate": 1
+        }
+      }
+    },
+    {
+      "id": "single_model",
+      "summary": {
+        "results": 48,
+        "successCount": 24,
+        "successRate": 0.5,
+        "stateCounts": {
+          "COMPLETED": 24,
+          "FAILED": 24,
+          "TIMED_OUT": 0,
+          "CANCELLED": 0,
+          "BLOCKED": 0,
+          "UNKNOWN": 0
+        },
+        "outcomes": [
+          {
+            "outcome": "failed",
+            "count": 24
+          },
+          {
+            "outcome": "ok",
+            "count": 24
+          }
+        ],
+        "outcomesOther": 0,
+        "durationMs": {
+          "knownRuns": 48,
+          "unknownRuns": 0,
+          "avg": 2413.5,
+          "median": 2362.5,
+          "max": 3174,
+          "total": 115848
+        },
+        "quality": {
+          "ok": 24,
+          "attention": 0,
+          "defective": 24,
+          "unknown": 0,
+          "okRate": 0.5
+        },
+        "reviews": {
+          "reviewed": 48,
+          "passed": 24,
+          "requestChanges": 8,
+          "rejected": 16,
+          "passRate": 0.5,
+          "unverified": 0
+        },
+        "findings": {
+          "availableRuns": 48,
+          "unknownRuns": 0,
+          "fixed": 48,
+          "open": 48,
+          "reopened": 24,
+          "acceptedRisk": 0,
+          "waived": 0,
+          "missed": 72,
+          "fixedRate": 0.25
+        },
+        "citations": {
+          "availableRuns": 48,
+          "unknownRuns": 0,
+          "required": 192,
+          "provided": 120,
+          "supported": 96,
+          "citationRate": 0.625,
+          "evidenceCoverage": 0.5
+        },
+        "tokens": {
+          "known": true,
+          "value": 56240,
+          "source": "measured",
+          "measuredRuns": 48,
+          "estimatedRuns": 0,
+          "unknownRuns": 0,
+          "note": ""
+        },
+        "cost": {
+          "known": true,
+          "value": 0.384,
+          "source": "measured",
+          "measuredRuns": 32,
+          "estimatedRuns": 0,
+          "unknownRuns": 16,
+          "currency": "USD",
+          "note": "",
+          "legacyZeroCostRuns": 0
+        },
+        "efficiency": {
+          "basis": "duration_and_cost",
+          "durationOnly": false,
+          "costIncluded": true,
+          "avgDurationMs": 2413.5,
+          "avgCostUsd": 0.012,
+          "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+        },
+        "budget": {
+          "known": 48,
+          "within": 24,
+          "exceeded": 24,
+          "degraded": 0,
+          "paused": 0,
+          "unknown": 0,
+          "withinRate": 0.5,
+          "exceededRate": 0.5
+        },
+        "finalVerdict": {
+          "accept": 16,
+          "acceptWithNotes": 8,
+          "revise": 8,
+          "reject": 16,
+          "unknown": 0,
+          "accepted": 24,
+          "acceptRate": 0.5
+        }
+      }
+    }
+  ],
+  "comparisons": {
+    "consensusVsSingle": {
+      "name": "consensusVsSingle",
+      "baseline": "single_model",
+      "treatment": "consensus",
+      "available": true,
+      "status": "sufficient",
+      "reason": "",
+      "unknown": false,
+      "minSamplesPerArm": 3,
+      "arms": {
+        "baseline": {
+          "label": "single_model",
+          "records": 48,
+          "summary": {
+            "results": 48,
+            "successCount": 24,
+            "successRate": 0.5,
+            "stateCounts": {
+              "COMPLETED": 24,
+              "FAILED": 24,
+              "TIMED_OUT": 0,
+              "CANCELLED": 0,
+              "BLOCKED": 0,
+              "UNKNOWN": 0
+            },
+            "outcomes": [
+              {
+                "outcome": "failed",
+                "count": 24
+              },
+              {
+                "outcome": "ok",
+                "count": 24
+              }
+            ],
+            "outcomesOther": 0,
+            "durationMs": {
+              "knownRuns": 48,
+              "unknownRuns": 0,
+              "avg": 2413.5,
+              "median": 2362.5,
+              "max": 3174,
+              "total": 115848
+            },
+            "quality": {
+              "ok": 24,
+              "attention": 0,
+              "defective": 24,
+              "unknown": 0,
+              "okRate": 0.5
+            },
+            "reviews": {
+              "reviewed": 48,
+              "passed": 24,
+              "requestChanges": 8,
+              "rejected": 16,
+              "passRate": 0.5,
+              "unverified": 0
+            },
+            "findings": {
+              "availableRuns": 48,
+              "unknownRuns": 0,
+              "fixed": 48,
+              "open": 48,
+              "reopened": 24,
+              "acceptedRisk": 0,
+              "waived": 0,
+              "missed": 72,
+              "fixedRate": 0.25
+            },
+            "citations": {
+              "availableRuns": 48,
+              "unknownRuns": 0,
+              "required": 192,
+              "provided": 120,
+              "supported": 96,
+              "citationRate": 0.625,
+              "evidenceCoverage": 0.5
+            },
+            "tokens": {
+              "known": true,
+              "value": 56240,
+              "source": "measured",
+              "measuredRuns": 48,
+              "estimatedRuns": 0,
+              "unknownRuns": 0,
+              "note": ""
+            },
+            "cost": {
+              "known": true,
+              "value": 0.384,
+              "source": "measured",
+              "measuredRuns": 32,
+              "estimatedRuns": 0,
+              "unknownRuns": 16,
+              "currency": "USD",
+              "note": "",
+              "legacyZeroCostRuns": 0
+            },
+            "efficiency": {
+              "basis": "duration_and_cost",
+              "durationOnly": false,
+              "costIncluded": true,
+              "avgDurationMs": 2413.5,
+              "avgCostUsd": 0.012,
+              "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+            },
+            "budget": {
+              "known": 48,
+              "within": 24,
+              "exceeded": 24,
+              "degraded": 0,
+              "paused": 0,
+              "unknown": 0,
+              "withinRate": 0.5,
+              "exceededRate": 0.5
+            },
+            "finalVerdict": {
+              "accept": 16,
+              "acceptWithNotes": 8,
+              "revise": 8,
+              "reject": 16,
+              "unknown": 0,
+              "accepted": 24,
+              "acceptRate": 0.5
+            }
+          }
+        },
+        "treatment": {
+          "label": "consensus",
+          "records": 24,
+          "summary": {
+            "results": 24,
+            "successCount": 24,
+            "successRate": 1,
+            "stateCounts": {
+              "COMPLETED": 24,
+              "FAILED": 0,
+              "TIMED_OUT": 0,
+              "CANCELLED": 0,
+              "BLOCKED": 0,
+              "UNKNOWN": 0
+            },
+            "outcomes": [
+              {
+                "outcome": "ok",
+                "count": 24
+              }
+            ],
+            "outcomesOther": 0,
+            "durationMs": {
+              "knownRuns": 24,
+              "unknownRuns": 0,
+              "avg": 3025,
+              "median": 3025,
+              "max": 3450,
+              "total": 72600
+            },
+            "quality": {
+              "ok": 16,
+              "attention": 8,
+              "defective": 0,
+              "unknown": 0,
+              "okRate": 0.6667
+            },
+            "reviews": {
+              "reviewed": 24,
+              "passed": 24,
+              "requestChanges": 0,
+              "rejected": 0,
+              "passRate": 1,
+              "unverified": 0
+            },
+            "findings": {
+              "availableRuns": 24,
+              "unknownRuns": 0,
+              "fixed": 72,
+              "open": 0,
+              "reopened": 0,
+              "acceptedRisk": 0,
+              "waived": 0,
+              "missed": 0,
+              "fixedRate": 1
+            },
+            "citations": {
+              "availableRuns": 24,
+              "unknownRuns": 0,
+              "required": 96,
+              "provided": 96,
+              "supported": 96,
+              "citationRate": 1,
+              "evidenceCoverage": 1
+            },
+            "tokens": {
+              "known": true,
+              "value": 91320,
+              "source": "measured",
+              "measuredRuns": 24,
+              "estimatedRuns": 0,
+              "unknownRuns": 0,
+              "note": ""
+            },
+            "cost": {
+              "known": true,
+              "value": 0.804,
+              "source": "measured",
+              "measuredRuns": 24,
+              "estimatedRuns": 0,
+              "unknownRuns": 0,
+              "currency": "USD",
+              "note": "",
+              "legacyZeroCostRuns": 0
+            },
+            "efficiency": {
+              "basis": "duration_and_cost",
+              "durationOnly": false,
+              "costIncluded": true,
+              "avgDurationMs": 3025,
+              "avgCostUsd": 0.0335,
+              "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+            },
+            "budget": {
+              "known": 24,
+              "within": 24,
+              "exceeded": 0,
+              "degraded": 0,
+              "paused": 0,
+              "unknown": 0,
+              "withinRate": 1,
+              "exceededRate": 0
+            },
+            "finalVerdict": {
+              "accept": 8,
+              "acceptWithNotes": 16,
+              "revise": 0,
+              "reject": 0,
+              "unknown": 0,
+              "accepted": 24,
+              "acceptRate": 1
+            }
+          }
+        }
+      },
+      "deltas": {
+        "successRate": 0.5,
+        "qualityOkRate": 0.1667,
+        "reviewPassRate": 0.5,
+        "evidenceCoverage": 0.5,
+        "fixedRate": 0.75,
+        "avgDurationMs": 611.5,
+        "avgCostUsd": 0.0215,
+        "exceededRate": -0.5,
+        "missedFindings": -72
+      },
+      "perTask": [
+        {
+          "taskId": "bugfix-boundary-off-by-one",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 599,
+            "avgCostUsd": 0.024,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "code-review-null-guard",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 594,
+            "avgCostUsd": 0.025,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "consensus-architecture-tradeoff",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 619,
+            "avgCostUsd": 0.02,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "consensus-incident-root-cause",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 624,
+            "avgCostUsd": 0.019,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "cost-budget-triage",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 629,
+            "avgCostUsd": 0.018,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "evidence-citation-control",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 609,
+            "avgCostUsd": 0.022,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "independent-review-cache-claim",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 604,
+            "avgCostUsd": 0.023,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        },
+        {
+          "taskId": "multi-step-planning-migration",
+          "baselineRecords": 6,
+          "treatmentRecords": 3,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.1667,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.5,
+            "fixedRate": 0.75,
+            "avgDurationMs": 614,
+            "avgCostUsd": 0.021,
+            "exceededRate": -0.5,
+            "missedFindings": -9
+          }
+        }
+      ]
+    },
+    "scoringRoutingVsBaseline": {
+      "name": "scoringRoutingVsBaseline",
+      "baseline": "baseline",
+      "treatment": "scored",
+      "available": true,
+      "status": "sufficient",
+      "reason": "",
+      "unknown": false,
+      "minSamplesPerArm": 3,
+      "arms": {
+        "baseline": {
+          "label": "baseline",
+          "records": 24,
+          "summary": {
+            "results": 24,
+            "successCount": 8,
+            "successRate": 0.3333,
+            "stateCounts": {
+              "COMPLETED": 8,
+              "FAILED": 16,
+              "TIMED_OUT": 0,
+              "CANCELLED": 0,
+              "BLOCKED": 0,
+              "UNKNOWN": 0
+            },
+            "outcomes": [
+              {
+                "outcome": "failed",
+                "count": 16
+              },
+              {
+                "outcome": "ok",
+                "count": 8
+              }
+            ],
+            "outcomesOther": 0,
+            "durationMs": {
+              "knownRuns": 24,
+              "unknownRuns": 0,
+              "avg": 2687,
+              "median": 2687,
+              "max": 3174,
+              "total": 64488
+            },
+            "quality": {
+              "ok": 8,
+              "attention": 0,
+              "defective": 16,
+              "unknown": 0,
+              "okRate": 0.3333
+            },
+            "reviews": {
+              "reviewed": 24,
+              "passed": 8,
+              "requestChanges": 8,
+              "rejected": 8,
+              "passRate": 0.3333,
+              "unverified": 0
+            },
+            "findings": {
+              "availableRuns": 24,
+              "unknownRuns": 0,
+              "fixed": 16,
+              "open": 32,
+              "reopened": 16,
+              "acceptedRisk": 0,
+              "waived": 0,
+              "missed": 40,
+              "fixedRate": 0.1538
+            },
+            "citations": {
+              "availableRuns": 24,
+              "unknownRuns": 0,
+              "required": 96,
+              "provided": 56,
+              "supported": 40,
+              "citationRate": 0.5833,
+              "evidenceCoverage": 0.4167
+            },
+            "tokens": {
+              "known": true,
+              "value": 28120,
+              "source": "measured",
+              "measuredRuns": 24,
+              "estimatedRuns": 0,
+              "unknownRuns": 0,
+              "note": ""
+            },
+            "cost": {
+              "known": true,
+              "value": 0.192,
+              "source": "measured",
+              "measuredRuns": 16,
+              "estimatedRuns": 0,
+              "unknownRuns": 8,
+              "currency": "USD",
+              "note": "",
+              "legacyZeroCostRuns": 0
+            },
+            "efficiency": {
+              "basis": "duration_and_cost",
+              "durationOnly": false,
+              "costIncluded": true,
+              "avgDurationMs": 2687,
+              "avgCostUsd": 0.012,
+              "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+            },
+            "budget": {
+              "known": 24,
+              "within": 8,
+              "exceeded": 16,
+              "degraded": 0,
+              "paused": 0,
+              "unknown": 0,
+              "withinRate": 0.3333,
+              "exceededRate": 0.6667
+            },
+            "finalVerdict": {
+              "accept": 8,
+              "acceptWithNotes": 0,
+              "revise": 8,
+              "reject": 8,
+              "unknown": 0,
+              "accepted": 8,
+              "acceptRate": 0.3333
+            }
+          }
+        },
+        "treatment": {
+          "label": "scored",
+          "records": 48,
+          "summary": {
+            "results": 48,
+            "successCount": 40,
+            "successRate": 0.8333,
+            "stateCounts": {
+              "COMPLETED": 40,
+              "FAILED": 8,
+              "TIMED_OUT": 0,
+              "CANCELLED": 0,
+              "BLOCKED": 0,
+              "UNKNOWN": 0
+            },
+            "outcomes": [
+              {
+                "outcome": "ok",
+                "count": 40
+              },
+              {
+                "outcome": "failed",
+                "count": 8
+              }
+            ],
+            "outcomesOther": 0,
+            "durationMs": {
+              "knownRuns": 48,
+              "unknownRuns": 0,
+              "avg": 2582.5,
+              "median": 2540,
+              "max": 3450,
+              "total": 123960
+            },
+            "quality": {
+              "ok": 32,
+              "attention": 8,
+              "defective": 8,
+              "unknown": 0,
+              "okRate": 0.6667
+            },
+            "reviews": {
+              "reviewed": 48,
+              "passed": 40,
+              "requestChanges": 0,
+              "rejected": 8,
+              "passRate": 0.8333,
+              "unverified": 0
+            },
+            "findings": {
+              "availableRuns": 48,
+              "unknownRuns": 0,
+              "fixed": 104,
+              "open": 16,
+              "reopened": 8,
+              "acceptedRisk": 0,
+              "waived": 0,
+              "missed": 32,
+              "fixedRate": 0.65
+            },
+            "citations": {
+              "availableRuns": 48,
+              "unknownRuns": 0,
+              "required": 192,
+              "provided": 160,
+              "supported": 152,
+              "citationRate": 0.8333,
+              "evidenceCoverage": 0.7917
+            },
+            "tokens": {
+              "known": true,
+              "value": 119440,
+              "source": "measured",
+              "measuredRuns": 48,
+              "estimatedRuns": 0,
+              "unknownRuns": 0,
+              "note": ""
+            },
+            "cost": {
+              "known": true,
+              "value": 0.996,
+              "source": "measured",
+              "measuredRuns": 40,
+              "estimatedRuns": 0,
+              "unknownRuns": 8,
+              "currency": "USD",
+              "note": "",
+              "legacyZeroCostRuns": 0
+            },
+            "efficiency": {
+              "basis": "duration_and_cost",
+              "durationOnly": false,
+              "costIncluded": true,
+              "avgDurationMs": 2582.5,
+              "avgCostUsd": 0.0249,
+              "note": "费用有已知观测，效率可结合耗时与费用；估算与未知仍单列，不按 0 计。"
+            },
+            "budget": {
+              "known": 48,
+              "within": 40,
+              "exceeded": 8,
+              "degraded": 0,
+              "paused": 0,
+              "unknown": 0,
+              "withinRate": 0.8333,
+              "exceededRate": 0.1667
+            },
+            "finalVerdict": {
+              "accept": 16,
+              "acceptWithNotes": 24,
+              "revise": 0,
+              "reject": 8,
+              "unknown": 0,
+              "accepted": 40,
+              "acceptRate": 0.8333
+            }
+          }
+        }
+      },
+      "deltas": {
+        "successRate": 0.5,
+        "qualityOkRate": 0.3334,
+        "reviewPassRate": 0.5,
+        "evidenceCoverage": 0.375,
+        "fixedRate": 0.4962,
+        "avgDurationMs": -104.5,
+        "avgCostUsd": 0.0129,
+        "exceededRate": -0.5,
+        "missedFindings": -8
+      },
+      "perTask": [
+        {
+          "taskId": "bugfix-boundary-off-by-one",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -54.5,
+            "avgCostUsd": 0.0144,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "code-review-null-guard",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -34.5,
+            "avgCostUsd": 0.015,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "consensus-architecture-tradeoff",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -134.5,
+            "avgCostUsd": 0.012,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "consensus-incident-root-cause",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -154.5,
+            "avgCostUsd": 0.0114,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "cost-budget-triage",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -174.5,
+            "avgCostUsd": 0.0108,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "evidence-citation-control",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -94.5,
+            "avgCostUsd": 0.0132,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "independent-review-cache-claim",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -74.5,
+            "avgCostUsd": 0.0138,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        },
+        {
+          "taskId": "multi-step-planning-migration",
+          "baselineRecords": 3,
+          "treatmentRecords": 6,
+          "status": "sufficient",
+          "reason": "",
+          "deltas": {
+            "successRate": 0.5,
+            "qualityOkRate": 0.3334,
+            "reviewPassRate": 0.5,
+            "evidenceCoverage": 0.375,
+            "fixedRate": 0.4962,
+            "avgDurationMs": -114.5,
+            "avgCostUsd": 0.0126,
+            "exceededRate": -0.5,
+            "missedFindings": -1
+          }
+        }
+      ]
+    }
+  },
+  "recommendations": [
+    {
+      "code": "consensus_gain",
+      "comparison": "consensusVsSingle",
+      "direction": "gain",
+      "reason": "",
+      "metric": "successRate",
+      "baselineValue": 0.5,
+      "treatmentValue": 1,
+      "delta": 0.5,
+      "threshold": 0.05,
+      "quantified": {
+        "metric": "successRate",
+        "baselineValue": 0.5,
+        "treatmentValue": 1,
+        "delta": 0.5,
+        "threshold": 0.05
+      },
+      "summary": "观测到 successRate 差值 +0.5（对照 − 基线），达到增益阈值 0.05；仅作只读建议。"
+    },
+    {
+      "code": "scoring_routing_gain",
+      "comparison": "scoringRoutingVsBaseline",
+      "direction": "gain",
+      "reason": "",
+      "metric": "successRate",
+      "baselineValue": 0.3333,
+      "treatmentValue": 0.8333,
+      "delta": 0.5,
+      "threshold": 0.05,
+      "quantified": {
+        "metric": "successRate",
+        "baselineValue": 0.3333,
+        "treatmentValue": 0.8333,
+        "delta": 0.5,
+        "threshold": 0.05
+      },
+      "summary": "观测到 successRate 差值 +0.5（对照 − 基线），达到增益阈值 0.05；仅作只读建议。"
+    },
+    {
+      "code": "cost_unknown_duration_only",
+      "comparison": "cost",
+      "direction": "unknown",
+      "reason": "cost_unknown",
+      "quantified": null,
+      "summary": "存在费用未知记录（API 未返回计价）：费用不按 0 计，效率仅使用耗时。"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "recordsTotal": 72,
+    "recordsAccepted": 72,
+    "recordsSkipped": 0,
+    "skippedCodes": [],
+    "issues": [],
+    "truncated": false,
+    "taskSetSkipped": 0,
+    "taskSetIssues": [],
+    "declaredTaskSetVersion": "1.0"
+  },
+  "notes": [
+    "只读离线报告：不调用模型、不访问网络、不写运行数据、不自动修改评分权重/模板/设置。",
+    "synthetic=true：本报告基于合成示例数据，不代表真实 Harness 或模型表现。",
+    "费用未知按未知展示，不编 0；费用未知时效率仅使用耗时。",
+    "样本不足口径：任一对比臂少于 3 条结果时保持 insufficient_data，不给增益/收缩结论。",
+    "运行正文、绝对路径、密钥与 raw 字段不会被读取或输出；所有条目与文本有界。"
+  ],
+  "contentHash": "cfafd6f8688cf377e82985455e6872e929a0ed5f10f532bc5aac793beea20413"
+}

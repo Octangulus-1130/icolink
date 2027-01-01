@@ -42,6 +42,17 @@ function taskRow(task, step) {
     waitingOn: ['lane', 'slot'].includes(step?.waitingOn) ? step.waitingOn : null,
     askUserState: typeof task.askUserState === 'string' ? task.askUserState : '',
     approvalState: typeof task.approvalState === 'string' ? task.approvalState : '',
+    // 批次 7：任务级隔离摘要（只展示数量，不展示绝对路径/长哈希）。
+    workspace:
+      task.workspace && typeof task.workspace === 'object'
+        ? {
+            changeCount: Array.isArray(task.workspace.changeSet) ? task.workspace.changeSet.length : 0,
+            conflictCount: Array.isArray(task.workspace.conflicts)
+              ? task.workspace.conflicts.filter((item) => item && item.resolved !== true).length
+              : 0,
+            skippedCount: Array.isArray(task.workspace.skipped) ? task.workspace.skipped.length : 0,
+          }
+        : null,
   };
 }
 
@@ -68,6 +79,7 @@ function stepRow(step) {
     waitingOn: ['lane', 'slot'].includes(step.waitingOn) ? step.waitingOn : null,
     askUserState: '',
     approvalState: '',
+    workspace: null,
   };
 }
 
@@ -298,6 +310,7 @@ export function taskRowsSignature(runId, rows) {
       row.waitingOn || '',
       row.askUserState || '',
       row.approvalState || '',
+      row.workspace || null,
     ]),
   ]);
 }

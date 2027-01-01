@@ -10,6 +10,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { findingStatusLabel, isOpenFindingStatus } from '../finding-status.js';
 import { explainFailure } from '../../diagnostics.js';
 import {
   STATUS_LABEL as BB_STATUS_LABEL,
@@ -51,6 +52,12 @@ export function createNodeInspector({
   root.id = 'node-inspector';
   root.hidden = true;
   root.setAttribute('aria-label', t('节点检查器'));
+
+  // 桌面宽度下把画布让出一列给检查器，避免浮层盖住下游/汇总节点；
+  // 窄屏由 CSS 回退为覆盖式全宽抽屉。
+  function syncLayoutClass(open) {
+    root.parentElement?.classList.toggle('has-node-inspector', open);
+  }
 
   const header = elem('header', 'inspector-head');
   const titleBox = elem('div', 'inspector-title-box');
@@ -110,6 +117,33 @@ export function createNodeInspector({
   const cache = new Map();
   const bbFilter = { kind: '', status: '', query: '' };
   const humanState = { busy: '', note: '', error: '' };
+  const findingState = { busy: '', error: '', overrides: new Map() };
+
+  async function runFindingAction(node, finding, action) {
+    if (findingState.busy) return;
+    const runId = current?.runId || '';
+    const taskId = String(node?.taskId || node?.id || '');
+    const findingId = String(finding?.id || '');
+    if (!runId || !taskId || !findingId) return;
+    findingState.busy = `${taskId}:${findingId}:${action}`;
+    findingState.error = '';
+    render(true);
+    try {
+      const data = await request(`/api/runs/${encodeURIComponent(runId)}/findings`, {
+        method: 'POST',
+        body: { taskId, findingId, action },
+      });
+      const rows = Array.isArray(data?.findings) ? data.findings : [];
+      const updated = rows.find((row) => row.taskId === taskId && row.id === findingId);
+      const status = updated?.status || (action === 'accept-risk' ? 'accepted-risk' : 'waived');
+      findingState.overrides.set(`${taskId}:${findingId}`, status);
+    } catch (error) {
+      findingState.error = errorText(error) || t('操作失败');
+    } finally {
+      findingState.busy = '';
+      render(true);
+    }
+  }
 
   async function runHumanAction(kind, node, action) {
     if (humanState.busy) return;
@@ -335,6 +369,37 @@ export function createNodeInspector({
           : '',
       ],
     ];
+    const usage = step?.usage && typeof step.usage === 'object' ? step.usage : null;
+    if (usage) {
+      const tokensKnown =
+        usage.tokens !== null &&
+        usage.tokens !== undefined &&
+        usage.tokensSource !== 'unknown' &&
+        Number.isFinite(Number(usage.tokens));
+      const costKnown =
+        usage.costUsd !== null &&
+        usage.costUsd !== undefined &&
+        usage.costSource !== 'unknown' &&
+        Number.isFinite(Number(usage.costUsd));
+      rows.push(
+        [
+          'Token 用量',
+          tokensKnown
+            ? `${Math.round(Number(usage.tokens)).toLocaleString('en-US')}${
+                usage.tokensSource === 'estimated' ? t('（估算）') : t('（实测）')
+              }`
+            : t('未知'),
+        ],
+        [
+          '费用',
+          costKnown
+            ? `$${Number(usage.costUsd).toFixed(4)}${
+                usage.costSource === 'estimated' ? t('（估算）') : t('（实测）')
+              }`
+            : t('未知（API 未返回计价）'),
+        ],
+      );
+    }
     const visibleRows = rows.filter(([, value]) => value !== '' && value !== null && value !== undefined);
     const children = [];
     if (visibleRows.length) children.push(kv(visibleRows));
@@ -407,6 +472,17 @@ export function createNodeInspector({
       button.addEventListener('click', () => onBudget());
       budget.append(button);
       children.push(budget);
+    }
+    const assignmentReasons = Array.isArray(node.assignmentReasons) ? node.assignmentReasons : [];
+    if (assignmentReasons.length) {
+      const why = elem('div', 'inspector-decision');
+      why.append(elem('p', 'inspector-decision-title', t('为什么选择这个执行者')));
+      const list = elem('ul', 'inspector-reasons');
+      for (const reason of assignmentReasons.slice(0, 6)) {
+        list.append(elem('li', null, t(String(reason))));
+      }
+      why.append(list);
+      children.push(why);
     }
     const tech = elem('details', 'inspector-tech');
     tech.append(
@@ -513,22 +589,156 @@ export function createNodeInspector({
     return section('产物', ...children);
   }
 
+  const SLICE_SOURCE_LABEL = {
+    task: '任务要求',
+    directDeps: '直接依赖',
+    handoffBrief: '交接摘要',
+    materialIndex: '材料清单',
+    artifacts: '产物清单',
+    threadSlice: '话题上下文',
+    previousReview: '复核意见',
+    writeGuard: '写保护提示',
+    overview: '整体目标与约束',
+    expectedOutput: '预期产出',
+    outputDigest: '输出摘要',
+    rules: '验收标准与规则',
+    commands: '命令约束',
+    sources: '来源索引',
+    source: '来源摘要',
+    knowledge: '知识交接',
+  };
+  const SLICE_REASON_LABEL = {
+    required: '必须保留',
+    direct_dependency: '直接依赖',
+    verification_priority: '验证条目优先',
+    handoff: '相关交接',
+    material_index: '材料索引（不含正文）',
+    reference_only: '只给引用路径',
+    budget_limited: '预算不足，已压缩',
+    task_original: '任务原文',
+    acceptance: '验收要求',
+    deliverable_list: '产物清单',
+    output_digest: '输出摘要',
+    acceptance_rules: '验收标准/规则',
+    command_constraints: '命令约束',
+    source_index: '来源索引',
+    source_digest: '每来源摘要',
+    task_summary: '任务摘要',
+    global_constraints: '整体约束',
+    review_feedback: '复核意见',
+    write_guard: '写保护',
+    continuation: '续跑上下文',
+    duplicate: '重复内容',
+  };
+  const SLICE_OMIT_LABEL = {
+    missing: '未提供',
+    role_independence: '保持复核独立性',
+    budget_exhausted: '预算不足',
+    count_limit: '超出条数上限',
+  };
+  const SLICE_ACTION_LABEL = {
+    summary: '已压缩为摘要',
+    truncate: '已截断',
+    reference: '改为引用文件',
+    dedupe: '重复内容已合并',
+    drop: '未放入',
+  };
+
+  function sliceSourceLabel(source) {
+    const key = String(source || '');
+    if (key.startsWith('dep:')) return t('直接依赖');
+    if (key.startsWith('source:')) return t('来源摘要');
+    return t(SLICE_SOURCE_LABEL[key] || '其他上下文');
+  }
+
+  function renderContextSlice(slice) {
+    const included = Array.isArray(slice.included) ? slice.included : [];
+    const omitted = Array.isArray(slice.omitted) ? slice.omitted : [];
+    const details = elem('details', 'context-slice-box');
+    details.id = 'inspector-context-slice';
+    const summary = elem('summary', 'context-slice-summary');
+    summary.id = 'inspector-context-slice-summary';
+    const countBits = [t('包含 {n} 项来源', { n: included.length })];
+    if (omitted.length) countBits.push(t('省略 {m} 项', { m: omitted.length }));
+    summary.textContent = `${t('这一步实际看到了什么')} · ${countBits.join(' · ')}`;
+    details.append(summary);
+    const body = elem('div', 'context-slice-body');
+    const role = slice.role ? roleLabel(slice.role) : '';
+    const metaBits = [];
+    if (role) metaBits.push(t('角色：{role}', { role }));
+    if (Number.isFinite(Number(slice.budgetChars))) {
+      metaBits.push(t('预算 {n} 字', { n: Math.round(Number(slice.budgetChars)) }));
+    }
+    if (Number.isFinite(Number(slice.usedChars))) {
+      metaBits.push(t('实际 {n} 字', { n: Math.round(Number(slice.usedChars)) }));
+    }
+    if (metaBits.length) body.append(elem('p', 'context-slice-meta', metaBits.join(' · ')));
+    if (included.length) {
+      body.append(elem('h4', 'inspector-section-title', t('看到的来源')));
+      const list = elem('ul', 'context-slice-list context-slice-included');
+      for (const item of included.slice(0, 16)) {
+        const li = elem('li', null);
+        li.dataset.sliceIncluded = String(item.source || '');
+        const bits = [
+          sliceSourceLabel(item.source),
+          t(SLICE_REASON_LABEL[item.reason] || '其他'),
+          item.action ? t(SLICE_ACTION_LABEL[item.action] || '其他') : '',
+          t('{n} 字', { n: Math.max(0, Math.round(Number(item.chars) || 0)) }),
+        ].filter(Boolean);
+        li.textContent = bits.join(' · ');
+        list.append(li);
+      }
+      body.append(list);
+    }
+    if (omitted.length) {
+      body.append(elem('h4', 'inspector-section-title', t('省略的来源')));
+      const list = elem('ul', 'context-slice-list context-slice-omitted');
+      for (const item of omitted.slice(0, 16)) {
+        const li = elem('li', null);
+        li.dataset.sliceOmitted = String(item.source || '');
+        li.textContent = `${sliceSourceLabel(item.source)} · ${t(SLICE_OMIT_LABEL[item.reason] || '已省略')}`;
+        list.append(li);
+      }
+      body.append(list);
+    }
+    details.append(body);
+    return details;
+  }
+
   function renderContext() {
     const step = currentStep();
     const children = [];
     const context = step?.context;
     if (context && typeof context === 'object') {
-      const pre = elem('pre', 'inspector-pre');
-      pre.id = 'inspector-context-text';
-      let text = '';
-      try {
-        text = JSON.stringify(context, null, 2);
-      } catch {
-        text = '';
+      const slice = context.slice && typeof context.slice === 'object' ? context.slice : null;
+      if (slice) {
+        children.push(renderContextSlice(slice));
+        const raw = elem('details', 'inspector-context-raw');
+        raw.append(elem('summary', null, t('原始上下文记录')));
+        const pre = elem('pre', 'inspector-pre');
+        pre.id = 'inspector-context-text';
+        let text = '';
+        try {
+          text = JSON.stringify(context, null, 2);
+        } catch {
+          text = '';
+        }
+        pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
+        raw.append(pre);
+        children.push(raw);
+      } else {
+        const pre = elem('pre', 'inspector-pre');
+        pre.id = 'inspector-context-text';
+        let text = '';
+        try {
+          text = JSON.stringify(context, null, 2);
+        } catch {
+          text = '';
+        }
+        pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
+        children.push(elem('p', 'field-note', t('上下文记录')));
+        children.push(pre);
       }
-      pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
-      children.push(elem('p', 'field-note', t('上下文记录')));
-      children.push(pre);
     } else {
       children.push(elem('p', 'field-note', t('没有上下文记录。')));
     }
@@ -570,16 +780,58 @@ export function createNodeInspector({
       );
       if (findings.length) {
         const list = elem('ul', 'inspector-list inspector-findings');
+        const taskId = String(node.taskId || node.id || '');
         for (const item of findings) {
-          const li = elem('li', null);
+          const li = elem('li', 'inspector-finding-row');
+          const itemId = String(item.id || '');
+          const override = itemId ? findingState.overrides.get(`${taskId}:${itemId}`) : '';
+          const status = override || String(item.status || '');
+          if (itemId) li.dataset.findingId = itemId;
+          if (status) li.dataset.findingStatus = status;
           const source = item.source === 'knowledge' ? t('知识') : item.source === 'review' ? t('复核') : '';
           const severity = severityLabel(item.severity);
-          const badgeText = [source, severity].filter(Boolean).join(' · ');
+          const statusText = findingStatusLabel(status);
+          const badgeText = [source, severity, statusText].filter(Boolean).join(' · ');
           const badge = elem('span', 'finding-badge', badgeText);
-          li.append(badge, elem('span', null, item.text || ''));
+          if (status) badge.dataset.status = status;
+          li.append(badge, elem('span', 'finding-text', item.text || ''));
+          if (
+            item.source === 'review' &&
+            itemId &&
+            isOpenFindingStatus(status) &&
+            typeof request === 'function'
+          ) {
+            const actions = elem('span', 'inspector-finding-actions');
+            const waiveBtn = elem(
+              'button',
+              'btn btn-quiet btn-sm',
+              findingState.busy === `${taskId}:${itemId}:waive` ? t('处理中…') : t('标记已处理'),
+            );
+            waiveBtn.type = 'button';
+            waiveBtn.dataset.findingAction = 'waive';
+            waiveBtn.disabled = Boolean(findingState.busy);
+            waiveBtn.addEventListener('click', () => void runFindingAction(node, item, 'waive'));
+            const riskBtn = elem(
+              'button',
+              'btn btn-quiet btn-sm',
+              findingState.busy === `${taskId}:${itemId}:accept-risk` ? t('处理中…') : t('接受风险'),
+            );
+            riskBtn.type = 'button';
+            riskBtn.dataset.findingAction = 'accept-risk';
+            riskBtn.disabled = Boolean(findingState.busy);
+            riskBtn.addEventListener('click', () => void runFindingAction(node, item, 'accept-risk'));
+            actions.append(waiveBtn, riskBtn);
+            li.append(actions);
+          }
           list.append(li);
         }
         children.push(elem('h4', 'inspector-section-title', t('发现')), list);
+        children.push(elem('p', 'field-note', t('人工标记只记录决定，不改写原复核记录。')));
+        if (findingState.error) {
+          const err = elem('p', 'inspector-finding-error', findingState.error);
+          err.setAttribute('role', 'alert');
+          children.push(err);
+        }
       }
       if (reviews.verdicts?.length) {
         children.push(
@@ -744,10 +996,12 @@ export function createNodeInspector({
   function render(force = false) {
     if (!current) {
       root.hidden = true;
+      syncLayoutClass(false);
       renderKey = '';
       return;
     }
     root.hidden = false;
+    syncLayoutClass(true);
     const bbBtn = tabButtons.get('blackboard');
     if (bbBtn) {
       const has = detail?.usable === true && blackboardHasData();
@@ -810,7 +1064,8 @@ export function createNodeInspector({
 
   function open({ runId, node, graphView, tab = 'overview' }) {
     if (!runId || !node) return;
-    const changed = current?.runId !== runId || current?.nodeId !== node.id;
+    const runChanged = current?.runId !== runId;
+    const changed = runChanged || current?.nodeId !== node.id;
     if (!current) lastFocus = document.activeElement;
     if (!changed && detail?.loading) {
       current = { ...current, node, graphView: graphView || current.graphView };
@@ -841,6 +1096,10 @@ export function createNodeInspector({
       humanState.busy = '';
       humanState.note = '';
       humanState.error = '';
+      findingState.busy = '';
+      findingState.error = '';
+      // 同一运行内切换节点后回来仍记住本次人工裁决，避免终态运行图上显示回旧状态。
+      if (runChanged) findingState.overrides.clear();
     }
     if (cached && cached.sig === sig && isTerminalStatus(node.status)) {
       detail = cached;
@@ -877,6 +1136,7 @@ export function createNodeInspector({
     renderKey = '';
     loadSeq += 1;
     root.hidden = true;
+    syncLayoutClass(false);
     const target = lastFocus;
     lastFocus = null;
     if (target && typeof target.focus === 'function' && document.contains(target)) target.focus();
@@ -890,6 +1150,7 @@ export function createNodeInspector({
     loadSeq += 1;
     cache.clear();
     root.hidden = true;
+    syncLayoutClass(false);
   }
 
   closeBtn.addEventListener('click', () => close());

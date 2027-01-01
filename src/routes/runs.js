@@ -16,9 +16,12 @@ import { projectOwnerForCwd } from '../projects.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
-import { readSanitizedRun, sanitizeUserDecision } from '../store/sanitizers.js';
+import { readSanitizedRun, sanitizeSteerLog, sanitizeUserDecision } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
+import { applyFindingDecision, projectRunFindings } from '../task-graph/findings.js';
+import { deriveRunCheckerMetrics } from '../harness-score/checker-quality.js';
+import { TIMELINE_LIMITS, buildTimeline } from '../timeline.js';
 import {
   collectThreadSettings,
   planThreadContext,
@@ -56,6 +59,8 @@ import {
   runPromptViaDraft,
 } from '../drafts/service.js';
 import { followupRun, getFollowupState } from '../followup/service.js';
+import { normalizeRelativePath, pathKey } from '../storage/workspace-guard.js';
+import { applyAcceptTaskConflict } from '../storage/task-workspace.js';
 
 const DEPRECATED_HEADERS = { 'X-Icolink-Deprecated': 'legacy-run-api' };
 const DEPRECATED_BODY = { use: 'POST /api/threads' };
@@ -76,8 +81,10 @@ const ASK_USER_ANSWER_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-user\/([A-Za-z0-9_-]{1,40})\/answer$/;
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
+const STEER_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steer$/;
+const NODE_REASSIGN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/nodes\/([A-Za-z0-9_-]{1,40})\/reassign$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework|\/conflicts)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -212,6 +219,16 @@ function auditLegacyRunApi(core, event, detail = {}) {
   }
 }
 
+function assertNoLegacyCollabInput(body) {
+  if (body?.relaySegments !== undefined || body?.roundtableRoles !== undefined) {
+    throw new HttpError(
+      400,
+      '旧 /api/run 入口把接力/圆桌编译成工作流模块，不应用 relaySegments/roundtableRoles；请改用分支或直接编排入口',
+      'collab_input_legacy_unsupported',
+    );
+  }
+}
+
 function legacyPlanBody(body, target) {
   return {
     prompt: body.prompt,
@@ -237,14 +254,28 @@ function legacyPlanBody(body, target) {
     synthesize: typeof body.synthesize === 'boolean' ? body.synthesize : undefined,
     synthesizerId: typeof body.synthesizerId === 'string' ? body.synthesizerId : undefined,
     qualityModelReview: body.qualityModelReview === true,
+    ...(body.workspaceIsolation !== undefined ? { workspaceIsolation: body.workspaceIsolation } : {}),
   };
 }
 
 async function postRun(req, res, { core, checkRate }) {
   checkRate(req);
   const body = await readJsonBody(req);
+  assertNoLegacyCollabInput(body);
   const target = resolveRunTarget(core, body);
   assertRunRefs(body);
+  if (
+    body.workspaceIsolation !== undefined &&
+    body.workspaceIsolation !== null &&
+    body.workspaceIsolation !== 'shared' &&
+    body.workspaceIsolation !== 'task'
+  ) {
+    throw new HttpError(
+      400,
+      'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+      'workspace_isolation_invalid',
+    );
+  }
   const planBody = legacyPlanBody(body, target);
   // Phase 1 确认门：旧 /api/run 无 confirm:true 只创建草稿，绝不启动 run。
   if (body.confirm !== true) {
@@ -346,6 +377,7 @@ function getThread(req, res, { core, runId }) {
 async function postTurn(req, res, { core, runId, checkRate }) {
   checkRate(req);
   const body = await readJsonBody(req);
+  assertNoLegacyCollabInput(body);
   const origin = core.store.get(runId) || readSanitizedRun(core.store, runId);
   if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
   if (origin) assertProjectScope(core, origin.projectId, origin.cwd);
@@ -639,6 +671,8 @@ async function postFork(req, res, { core, runId, checkRate }) {
     synthesizerId: body?.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
     fullAccess: body?.fullAccess === true,
     acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
+    ...(body?.relaySegments !== undefined ? { relaySegments: body.relaySegments } : {}),
+    ...(body?.roundtableRoles !== undefined ? { roundtableRoles: body.roundtableRoles } : {}),
     ...(body?.inheritRefs === false ? { inheritRefs: false } : {}),
   });
   sendJson(res, 201, { run: publicRun(run), fork: run.forkedFrom || null });
@@ -662,6 +696,8 @@ async function postBranch(req, res, { core, params }) {
     rounds: body?.rounds,
     cwd: stringOf(body?.cwd),
     note: stringOf(body?.note),
+    ...(body?.relaySegments !== undefined ? { relaySegments: body.relaySegments } : {}),
+    ...(body?.roundtableRoles !== undefined ? { roundtableRoles: body.roundtableRoles } : {}),
   });
   sendJson(res, 201, { run: publicRun(run) });
   return true;
@@ -1073,6 +1109,84 @@ async function postKnowledge(req, res, { core, runId }) {
     /* 审计写入失败不推翻已经完成的人工裁决 */
   }
   sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
+  return true;
+}
+
+// C3 finding 生命周期：只读投影（来自 graph.reviews + findingDecisions，有界脱敏）。
+function getFindings(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const projection = projectRunFindings(run);
+  sendJson(res, 200, {
+    ...projection,
+    checker: deriveRunCheckerMetrics(run),
+  });
+  return true;
+}
+
+// C3 人工 waive/accept-risk：不改写原 review 记录，只存运行级 findingDecisions 并写审计。
+async function postFindings(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const existing = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!existing) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, existing.projectId, existing.cwd);
+  const before = projectRunFindings(existing).findings.find(
+    (item) => item.taskId === stringOf(body?.taskId).trim() && item.id === stringOf(body?.findingId).trim(),
+  );
+  const result = applyFindingDecision(existing, {
+    taskId: stringOf(body?.taskId),
+    findingId: stringOf(body?.findingId),
+    action: body?.action,
+    note: stringOf(body?.note),
+  });
+  if (!result.ok) throw new HttpError(result.status, result.message, result.code);
+  const updated = core.store.updateRun(runId, { findingDecisions: result.decisions });
+  if (!updated) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  // 批次 6A：人工决策也进入 run.events/时间线（只代码/ID，审计仍由下方 finding.decision 记一次）。
+  if (typeof core.store.recordRunEvent === 'function') {
+    core.store.recordRunEvent(runId, {
+      kind: 'finding',
+      code: 'review.finding',
+      taskId: result.decision.taskId,
+      findingId: result.decision.findingId,
+      role: 'user',
+      fromStatus: before?.status || '',
+      status: result.decision.action,
+      action: 'decision',
+      origin: 'manual',
+    });
+  }
+  // 审计只记事件与状态迁移，不写备注正文或 finding 描述。
+  try {
+    const scope = { runId };
+    if (updated.projectId) scope.projectId = updated.projectId;
+    core.audit?.append?.({
+      type: 'run',
+      event: 'finding.decision',
+      scope,
+      outcome: 'ok',
+      actor: { kind: 'user' },
+      detail: {
+        taskId: result.decision.taskId,
+        findingId: result.decision.findingId,
+        action: result.decision.action,
+        fromStatus: before?.status || '',
+        toStatus: result.decision.action,
+        hasNote: Boolean(stringOf(body?.note).trim()),
+      },
+    });
+  } catch {
+    /* 审计写入失败不推翻已经完成的人工裁决 */
+  }
+  const projection = projectRunFindings(updated);
+  sendJson(res, 200, {
+    run: publicRun(updated),
+    findingDecision: result.decision,
+    ...projection,
+  });
   return true;
 }
 
@@ -1497,6 +1611,303 @@ function getFollowup(req, res, { core, runId, checkReadRate }) {
   return true;
 }
 
+// 批次 6B：受控插话（next-step 模式）。排队只改 run.steerLog，不打断在飞步骤；
+// 权限/所有权校验在 orchestrator.queueSteer 内与 cancel/节点操作保持同一口径。
+async function postSteer(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const body = await readJsonBody(req);
+  const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const askedProject = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+  if (askedProject && askedProject !== (run.projectId || '')) {
+    throw new HttpError(409, '插话必须留在原来的项目里', 'steer_project_mismatch');
+  }
+  if (typeof core.orchestrator?.queueSteer !== 'function') {
+    throw new HttpError(409, '当前服务不支持受控插话', 'steer_unavailable');
+  }
+  const result = core.orchestrator.queueSteer(runId, {
+    text: payload.text,
+    target: payload.target,
+    mode: payload.mode,
+  });
+  sendJson(res, 201, {
+    ok: true,
+    run: publicRun(result.run),
+    steer: result.steer,
+    steerLog: result.steerLog,
+  });
+  return true;
+}
+
+// Phase 4 / 运行中改派：只改未启动节点（PENDING/QUEUED）；最终校验在 orchestrator.reassignNode，
+// 与 CLI/MCP 共用同一口径（所有权、参与者名单、审计 node.reassigned）。
+async function postNodeReassign(req, res, { core, runId, nodeId, checkRate }) {
+  checkRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const body = await readJsonBody(req);
+  const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const askedProject = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+  if (askedProject && askedProject !== (run.projectId || '')) {
+    throw new HttpError(409, '改派必须留在原来的项目里', 'reassign_project_mismatch');
+  }
+  const harnessId = typeof payload.harnessId === 'string' ? payload.harnessId.trim().slice(0, 40) : '';
+  if (!harnessId) throw new HttpError(400, '必须指定执行者', 'harness_required');
+  if (typeof core.orchestrator?.reassignNode !== 'function') {
+    throw new HttpError(409, '当前服务不支持节点改派', 'node_reassign_unavailable');
+  }
+  const result = core.orchestrator.reassignNode(
+    runId,
+    nodeId,
+    harnessId,
+    typeof payload.note === 'string' ? payload.note : '',
+  );
+  sendJson(res, 200, {
+    ok: true,
+    run: publicRun(result.run),
+    nodeId: result.nodeId,
+    harnessId: result.harnessId,
+  });
+  return true;
+}
+
+function getSteer(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const entries = sanitizeSteerLog(run.steerLog);
+  sendJson(res, 200, {
+    runId: run.id,
+    state: run.state,
+    steerLog: entries,
+    queued: entries.filter((item) => item.status === 'queued'),
+    limits: { maxEntries: 20, maxTextChars: 2000 },
+  });
+  return true;
+}
+
+// 批次 6A：只读协作时间线（无正文/无绝对路径/分页有界，权限与速率限制复用只读路径）。
+// eslint-disable-next-line complexity -- 参数校验/项目范围/分页分支集中一处便于核对顺序。
+function getTimeline(req, res, { core, runId, url, checkReadRate }) {
+  checkReadRate(req);
+  const run = readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const askedProject = url?.searchParams?.get('projectId');
+  if (askedProject !== null && askedProject !== undefined && askedProject !== '') {
+    const projectId = String(askedProject).trim();
+    if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+      throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
+    }
+    if (!run.projectId || run.projectId !== projectId) {
+      throw new HttpError(403, '这次运行不属于该项目', 'project_scope_denied');
+    }
+  }
+  const limitText = url?.searchParams?.get('limit');
+  let limit = TIMELINE_LIMITS.defaultLimit;
+  if (limitText !== null && limitText !== undefined && limitText !== '') {
+    if (!/^\d+$/.test(limitText)) {
+      throw new HttpError(400, 'limit 必须是 1 到 100 的整数', 'timeline_limit_invalid');
+    }
+    const parsed = Number(limitText);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > TIMELINE_LIMITS.maxLimit) {
+      throw new HttpError(400, 'limit 必须是 1 到 100 的整数', 'timeline_limit_invalid');
+    }
+    limit = parsed;
+  }
+  const offsetText = url?.searchParams?.get('offset');
+  let offset = 0;
+  if (offsetText !== null && offsetText !== undefined && offsetText !== '') {
+    if (!/^\d+$/.test(offsetText)) {
+      throw new HttpError(400, 'offset 必须是非负整数', 'timeline_offset_invalid');
+    }
+    const parsed = Number(offsetText);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new HttpError(400, 'offset 必须是非负整数', 'timeline_offset_invalid');
+    }
+    offset = parsed;
+  }
+  let knowledge = null;
+  try {
+    knowledge =
+      typeof core.orchestrator?.knowledgeOf === 'function' ? core.orchestrator.knowledgeOf(runId) : null;
+  } catch {
+    knowledge = null;
+  }
+  const timeline = buildTimeline(run, { knowledge });
+  const entries = timeline.entries.slice(offset, offset + limit);
+  const hasMore = offset + entries.length < timeline.entries.length;
+  sendJson(res, 200, {
+    ...timeline,
+    entries,
+    page: {
+      offset,
+      limit,
+      returned: entries.length,
+      total: timeline.entries.length,
+      hasMore,
+      nextOffset: hasMore ? offset + entries.length : null,
+    },
+  });
+  return true;
+}
+
+// 批次 7 / C2：合并冲突查看与人工决定。
+// 可见信息只给相对路径、taskId、原因与哈希；不接受路径原文之外的任何写操作，
+// 只有 accept-task 会在严格校验根内/无链接/哈希后原子写回。
+function getConflicts(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  if (run) assertProjectScope(core, run.projectId, run.cwd);
+  sendJson(res, 200, {
+    workspaceIsolation: run.workspaceIsolation === 'task' ? 'task' : 'shared',
+    mergeReport: run.mergeReport || null,
+  });
+  return true;
+}
+
+async function postConflictDecision(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  if ((run.workspaceIsolation === 'task' ? 'task' : 'shared') !== 'task') {
+    throw new HttpError(409, '这次运行没有启用工作区隔离', 'workspace_isolation_disabled');
+  }
+  const action = stringOf(body?.action).trim();
+  if (!['keep-base', 'mark-resolved', 'accept-task'].includes(action)) {
+    throw new HttpError(
+      400,
+      'action 只支持 keep-base / mark-resolved / accept-task',
+      'conflict_action_invalid',
+    );
+  }
+  const taskId = stringOf(body?.taskId).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(taskId)) {
+    throw new HttpError(400, '任务 id 不合法', 'conflict_task_invalid');
+  }
+  let rel = normalizeRelativePath(stringOf(body?.path));
+  if (!rel) throw new HttpError(400, '冲突路径不合法', 'conflict_path_invalid');
+  const note = typeof body?.note === 'string' ? redactBoundedText(body.note, 200) : '';
+  const report = run.mergeReport;
+  if (!report || !Array.isArray(report.conflicts) || !report.conflicts.length) {
+    throw new HttpError(404, '这次运行没有合并冲突', 'conflict_missing');
+  }
+  const conflicts = report.conflicts.map((item) => ({ ...item }));
+  const index = conflicts.findIndex((item) => item.taskId === taskId && pathKey(item.path) === pathKey(rel));
+  if (index < 0) throw new HttpError(404, '找不到这条合并冲突', 'conflict_missing');
+  if (conflicts[index].resolved === true) {
+    throw new HttpError(409, '这条冲突已经处理过了', 'conflict_already_resolved');
+  }
+  const conflict = conflicts[index];
+  // 以冲突记录里的规范相对路径为准（再经 normalize 复核）；请求体大小写不一致明确拒绝，
+  // 避免大小写不敏感平台之外的误匹配，也避免把请求里的非规范写法写回/写审计。
+  const canonicalPath = normalizeRelativePath(conflict.path);
+  if (!canonicalPath || canonicalPath !== rel) {
+    throw new HttpError(400, '冲突路径与记录不一致', 'conflict_path_invalid');
+  }
+  rel = canonicalPath;
+  let applied = false;
+  let appliedSha = '';
+  if (action === 'accept-task') {
+    try {
+      const root = authorizeCwd(run.cwd, [run.cwd], { fullAccess: false }).real;
+      const result = await applyAcceptTaskConflict({
+        root,
+        runId,
+        taskId,
+        path: rel,
+        conflict,
+      });
+      applied = result.applied === true;
+      appliedSha = result.sha256 || '';
+    } catch (error) {
+      const code = String(error?.code || '');
+      if (code === 'unsafe_path' || code === 'unsafe_target' || code === 'conflict_unresolvable') {
+        throw new HttpError(400, error.message || '冲突路径不合法', code || 'conflict_path_invalid');
+      }
+      if (
+        code === 'conflict_source_missing' ||
+        code === 'conflict_source_changed' ||
+        code === 'target_changed'
+      ) {
+        throw new HttpError(409, error.message || '冲突状态已变化，请重新检查', code);
+      }
+      throw new HttpError(409, '采用任务侧结果失败，请检查工作区状态后重试', 'conflict_apply_failed');
+    }
+  }
+  const at = new Date().toISOString();
+  conflicts[index] = { ...conflict, resolved: true };
+  const decisions = Array.isArray(report.decisions) ? [...report.decisions] : [];
+  decisions.push({
+    path: rel,
+    taskId,
+    action,
+    note,
+    at,
+    ...(applied ? { applied: true, sha256: appliedSha } : {}),
+  });
+  const nextReport = {
+    ...report,
+    applied: Array.isArray(report.applied) ? report.applied : [],
+    conflicts,
+    decisions: decisions.slice(-100),
+    needsHuman: conflicts.some((item) => item.resolved !== true),
+  };
+  // 同步任务图里该任务的冲突解决状态；只有「隔离冲突全部解决且任务已完成」才撤掉 needsHuman。
+  const patch = { mergeReport: nextReport };
+  if (run.graph && Array.isArray(run.graph.tasks)) {
+    patch.graph = {
+      ...run.graph,
+      tasks: run.graph.tasks.map((task) => {
+        if (!task || task.id !== taskId || !task.workspace) return task;
+        const taskConflicts = (task.workspace.conflicts || []).map((item) =>
+          pathKey(item.path) === pathKey(rel) ? { ...item, resolved: true } : item,
+        );
+        const allResolved = taskConflicts.every((item) => item.resolved === true);
+        return {
+          ...task,
+          workspace: { ...task.workspace, conflicts: taskConflicts },
+          needsHuman: allResolved && task.status === 'COMPLETED' ? false : task.needsHuman === true,
+        };
+      }),
+    };
+  }
+  const updated = core.store.updateRun(runId, patch) || { ...run, ...patch };
+  try {
+    core.audit?.append?.({
+      type: 'run',
+      event: 'workspace.conflict_decision',
+      scope: { runId, projectId: run.projectId || '' },
+      outcome: 'ok',
+      actor: { kind: 'user' },
+      reason: action,
+      detail: {
+        taskId,
+        path: rel,
+        action,
+        applied,
+        hasNote: Boolean(note),
+        ...(applied ? { sha256: appliedSha } : {}),
+      },
+    });
+  } catch {
+    /* 审计写入失败不推翻已记录的决定；测试另有审计用例 */
+  }
+  sendJson(res, 200, {
+    decision: decisions[decisions.length - 1],
+    mergeReport: updated.mergeReport || nextReport,
+    run: publicRun(updated),
+  });
+  return true;
+}
+
 function getAskUsers(req, res, { core, runId, checkReadRate }) {
   checkReadRate(req);
   const run = core.store?.get?.(runId);
@@ -1520,6 +1931,9 @@ const RUN_ACTIONS = {
   '/cancel': { POST: postCancel },
   '/budget': { POST: postBudget },
   '/knowledge': { GET: getKnowledge, POST: postKnowledge },
+  '/findings': { GET: getFindings, POST: postFindings },
+  '/conflicts': { GET: getConflicts, POST: postConflictDecision },
+  '/timeline': { GET: getTimeline },
   '/workflow': { POST: postWorkflow },
   '/decision': { POST: postDecision },
   '/confirmation': { POST: postDecision },
@@ -1593,6 +2007,26 @@ const TABLE = [
     method: 'GET',
     pattern: FOLLOWUP_PATH,
     handle: (req, res, ctx) => getFollowup(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'POST',
+    pattern: NODE_REASSIGN_PATH,
+    handle: (req, res, ctx) =>
+      postNodeReassign(req, res, {
+        ...ctx,
+        runId: ctx.params[0],
+        nodeId: ctx.params[1],
+      }),
+  },
+  {
+    method: 'POST',
+    pattern: STEER_PATH,
+    handle: (req, res, ctx) => postSteer(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'GET',
+    pattern: STEER_PATH,
+    handle: (req, res, ctx) => getSteer(req, res, { ...ctx, runId: ctx.params[0] }),
   },
   {
     method: 'GET',

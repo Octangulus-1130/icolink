@@ -144,7 +144,13 @@ export function buildStepResumePlan(run) {
     );
   }
   const steps = activeStepsOf(run);
-  const order = harnessOrder(run, steps);
+  let order = harnessOrder(run, steps);
+  if (mode === 'relay') {
+    const segmentIds = (Array.isArray(run.relaySegments) ? run.relaySegments : [])
+      .map((item) => str(item?.harnessId, 40))
+      .filter(Boolean);
+    if (segmentIds.length) order = [...new Set([...segmentIds, ...order])];
+  }
   if (!order.length) return reject('no_harness', '这次运行没有记录参与者，无法重跑');
   const synthesize = {
     // 接力模式没有汇总步骤；即使 run.synthesize 因默认值记录为 true 也不应展示/触发汇总。

@@ -5,6 +5,7 @@
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { buildStats } from '../../src/stats.js';
+import { nonNegativeNumberOrNull } from '../../src/measure.js';
 
 function fail(message) {
   console.error(message);
@@ -18,6 +19,18 @@ function stringFlag(flags, ...names) {
 
 function percent(value) {
   return value == null ? '未知' : `${Math.round(Number(value) * 100)}%`;
+}
+
+function measureUsageText(summary, kind) {
+  if (!summary?.known || summary.value == null) {
+    return kind === 'cost' ? '未知（API 未返回计价）' : '未知';
+  }
+  const value = nonNegativeNumberOrNull(summary.value, kind === 'cost' ? 1e6 : 1e12);
+  if (value === null) return kind === 'cost' ? '未知（API 未返回计价）' : '未知';
+  const tag =
+    summary.source === 'estimated' ? '（估算）' : summary.source === 'mixed' ? '（含估算）' : '（实测）';
+  if (kind === 'cost') return `$${value.toFixed(4)}${tag}`;
+  return `${Math.round(value).toLocaleString('en-US')} token${tag}`;
 }
 
 export async function commandStats(argv, { parseArgs }) {
@@ -65,6 +78,9 @@ export async function commandStats(argv, { parseArgs }) {
       `运行：${overall.runs.total} 次 · 完成 ${overall.runs.completed} · 失败 ${overall.runs.failed} · 超时 ${overall.runs.timedOut} · 取消 ${overall.runs.cancelled} · 成功率 ${percent(overall.runs.successRate)}`,
     );
     console.log(`任务：${overall.tasks.total} 个 · 成功率 ${percent(overall.tasks.successRate)}`);
+    console.log(
+      `用量：Token ${measureUsageText(overall.tokens, 'tokens')} · 费用 ${measureUsageText(overall.cost, 'cost')}`,
+    );
   }
   if (stats.excludedTrials > 0) console.log(`试运行已排除：${stats.excludedTrials} 次`);
   if (stats.source?.degraded) console.log(`（统计覆盖降级：${stats.source.reason || '部分历史记录不可读'}）`);

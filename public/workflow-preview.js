@@ -24,6 +24,25 @@ export function joinView(join) {
  * 服务端计划 → 渲染行。字段名保持与 `/api/workflows/preview` 的返回一致，
  * 缺失时按空值处理，不抛异常（预演失败时界面照样要能画出来）。
  */
+function assignmentView(task) {
+  const raw = task?.assignment;
+  if (!raw || typeof raw !== 'object') return null;
+  const status = ['explicit', 'suggested', 'needs_harness'].includes(raw.status)
+    ? raw.status
+    : task?.harness
+      ? 'explicit'
+      : 'needs_harness';
+  return {
+    status,
+    harnessId: typeof raw.harnessId === 'string' ? raw.harnessId : '',
+    suggestedHarness: typeof raw.suggestedHarness === 'string' ? raw.suggestedHarness : '',
+    reasons: Array.isArray(raw.reasons)
+      ? raw.reasons.filter((item) => typeof item === 'string').slice(0, 4)
+      : [],
+    warning: typeof raw.warning === 'string' ? raw.warning : '',
+  };
+}
+
 export function planView(plan) {
   const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
   const rows = tasks.map((task) => ({
@@ -32,6 +51,8 @@ export function planView(plan) {
     harness: typeof task?.harness === 'string' ? task.harness : '',
     // 没写执行者的任务由编排层在候选里按能力分配，界面上要如实标出来。
     autoAssign: !task?.harness,
+    // 批次 5：预演给出建议 harness 与依据；旧计划没有这一项时为 null。
+    assignment: assignmentView(task),
     dependencies: Array.isArray(task?.dependencies) ? [...task.dependencies] : [],
     join: task?.join || null,
     when: task?.when || null,
@@ -43,6 +64,7 @@ export function planView(plan) {
       conditional: rows.filter((row) => row.when).length,
       joins: rows.filter((row) => row.join).length,
       autoAssigned: rows.filter((row) => row.autoAssign).length,
+      autoSuggested: rows.filter((row) => row.assignment?.status === 'suggested').length,
       mode: plan?.mode || '',
       harnessIds: Array.isArray(plan?.harnessIds) ? [...plan.harnessIds] : [],
       cwd: plan?.cwd || '',

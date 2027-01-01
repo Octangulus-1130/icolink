@@ -256,6 +256,8 @@ function designTask(task, raw = null) {
     },
     // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
     when: task.when ? { ...task.when } : null,
+    // 批次 7：节点声明的写文件白名单（旧模板没有就不落字段）。
+    ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
     // 崩溃恢复（A-406）：标了它，恢复时这一步允许自动重跑。
     recoverySafe: task.recoverySafe === true,
     ...(task.approval ? { approval: { ...task.approval } } : {}),
@@ -365,6 +367,10 @@ function normalizeDefaults(raw) {
             limits: normalizeLimits(source.budget.limits || {}),
           }
         : null,
+    // 批次 7：模板可选工作区隔离默认值（非法值不写入，回落全局 shared）。
+    ...(source.workspaceIsolation === 'task' || source.workspaceIsolation === 'shared'
+      ? { workspaceIsolation: source.workspaceIsolation }
+      : {}),
   };
 }
 
@@ -588,7 +594,20 @@ function reviewOf(node, reviewers, defaultIndependence = '') {
 }
 
 // eslint-disable-next-line complexity -- 编译按节点类型汇总依赖/复核/ask_user 元数据。
-export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } = {}) {
+export function compileWorkflowTasks(
+  designTasks,
+  { defaultIndependence = '', requiredCapabilities = [], domain = '' } = {},
+) {
+  const templateCaps = Array.isArray(requiredCapabilities)
+    ? [
+        ...new Set(
+          requiredCapabilities
+            .filter((item) => typeof item === 'string' && item.trim())
+            .map((item) => item.trim().slice(0, 40)),
+        ),
+      ].slice(0, 12)
+    : [];
+  const templateDomain = typeof domain === 'string' && domain.trim() ? domain.trim().slice(0, 40) : '';
   const list = Array.isArray(designTasks) ? designTasks.filter((item) => item && item.id) : [];
   const byId = new Map(list.map((node) => [node.id, node]));
   const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
@@ -641,7 +660,9 @@ export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } =
               .join('\n\n'),
       assignedHarness: node.kind === 'ask_user' ? null : node.assignedHarness,
       dependencies: [...deps],
-      requires: [...(node.requires || [])],
+      // 批次 5：模板级 requiredCapabilities 作为能力需求并进节点；domain 作为任务类型/评分桶上下文。
+      requires: [...new Set([...(node.requires || []), ...templateCaps])],
+      ...(templateDomain ? { taskType: templateDomain } : {}),
       expectedOutput: outputs,
       inputArtifacts: inputs,
       retryPolicy: { ...(node.retryPolicy || {}) },
@@ -650,6 +671,7 @@ export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } =
       when,
       join,
       recoverySafe: node.recoverySafe === true,
+      ...(typeof node.writesFiles === 'boolean' ? { writesFiles: node.writesFiles === true } : {}),
       ...(node.approval ? { approval: { ...node.approval } } : {}),
       ...(node.fanOut ? { fanOut: { ...node.fanOut } } : {}),
       ...(node.transform
@@ -1372,7 +1394,11 @@ export function renderTemplate(template, input = {}, { resolve = null } = {}) {
     return { ok: false, stage: 'expand', problems: expanded.problems.slice(0, 8) };
   }
   const templateIndependence = normalizeTemplateReviewPolicy(template.reviewPolicy).independence;
-  const compiled = compileWorkflowTasks(expanded.tasks, { defaultIndependence: templateIndependence });
+  const compiled = compileWorkflowTasks(expanded.tasks, {
+    defaultIndependence: templateIndependence,
+    requiredCapabilities: template.requiredCapabilities || [],
+    domain: template.domain || '',
+  });
   // 子节点自己不产生任务：把画布映射指到它展开出来的全部任务，
   // 界面才能把运行状态贴回那个节点。
   for (const [subflowId, childIds] of expanded.aliases) {

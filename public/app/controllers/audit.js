@@ -56,15 +56,26 @@ function statsTable(title, headers, rows) {
 }
 
 function tokenText(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : t('未知');
+  const n = strictNumber(value);
+  return n === null ? t('未知') : Math.round(n).toLocaleString('en-US');
 }
 
 function costText(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return t('未知');
+  const n = strictNumber(value);
+  if (n === null) return t('未知（API 未返回计价）');
   const fixed = n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
   return `$${fixed || '0'}`;
+}
+
+function strictNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 /** 三态来源标记：实测 / 估算 / 含估算（未知时值本身已显示「未知」）。 */
@@ -81,7 +92,7 @@ function tokenCell(summary) {
 }
 
 function costCell(summary) {
-  if (!summary?.known) return t('未知');
+  if (!summary?.known) return t('未知（API 未返回计价）');
   return `${costText(summary.value)}${usageSourceLabel(summary)}`;
 }
 
@@ -219,7 +230,7 @@ function renderStats(ctx, stats) {
     card(t('任务重试'), String(tasks.retries || 0)),
     card(t('复核通过率'), pctText(reviewer.passRate)),
     card(t('Token 用量'), tokenCell(overall.tokens), usageNote(overall.tokens, t('暂无运行回报 Token 用量'))),
-    card(t('费用'), costCell(overall.cost), usageNote(overall.cost, t('暂无运行回报费用'))),
+    card(t('费用'), costCell(overall.cost), usageNote(overall.cost, t('费用未知（API 未返回计价）'))),
   );
 
   const harnessRows = (stats.byHarness || []).map((item) => [
@@ -329,6 +340,12 @@ const AUDIT_EVENT_TEXT = {
   'error.orphan': '中断未收尾',
   'recovery.resume': '恢复续跑',
   'knowledge.review': '知识裁决',
+  'finding.decision': '复核问题人工处理',
+  'assignment.decided': '自动分配执行者',
+  'review.finding': '复核问题状态变化',
+  'steer.queued': '插话排队',
+  'steer.applied': '插话已应用',
+  'node.steered': '节点插话',
 };
 
 function setTab(ctx, name) {

@@ -215,6 +215,10 @@ const EN = {
   rework_exists: 'Rework has already been started for this run.',
   rework_not_modified: 'Only formal runs marked as modified (needs changes) can start rework.',
   rework_unavailable: 'This service cannot start rework from a run.',
+  finding_action_invalid: 'The finding action must be waive or accept-risk.',
+  finding_ref_invalid: 'A valid taskId and findingId are required.',
+  finding_missing: 'That review finding does not exist.',
+  finding_not_open: 'A fixed or verified finding cannot be waived or marked as accepted risk.',
   baseline_action_invalid: 'The baseline action must be apply or restore.',
   doctor_failed: 'The environment doctor check could not be completed.',
   thread_context_invalid: 'Context settings must provide arrays for locks and pins.',
@@ -227,10 +231,27 @@ const EN = {
   output_query_too_long: 'Search query is too long (max 200 characters).',
   output_limit_invalid: 'limit must be a non-negative integer.',
   output_offset_invalid: 'offset must be a non-negative integer.',
+  relay_segments_invalid:
+    'Relay segments are invalid: each slot needs an objective, and text fields must be text.',
+  relay_segments_too_many: 'A relay can define at most 8 segments.',
+  relay_segment_harness_invalid:
+    'A relay segment names a harness that is not in this run’s participant list.',
+  relay_segments_mode_invalid: 'relaySegments can only be used in relay mode.',
+  relay_segment_no_candidate:
+    'A relay segment has no harness assigned and no suitable candidate could be chosen automatically; specify harnessId explicitly.',
+  roundtable_roles_invalid: 'Roundtable roles are invalid: each entry needs a harnessId.',
+  roundtable_roles_too_many: 'A roundtable can define at most 8 roles.',
+  roundtable_role_harness_invalid:
+    'A roundtable role names a harness that is not in this run’s participant list.',
+  roundtable_roles_mode_invalid: 'roundtableRoles can only be used in roundtable mode.',
+  collab_input_legacy_unsupported:
+    'The legacy /api/run endpoint compiles relay/roundtable into workflow modules and does not apply relaySegments/roundtableRoles; create a branch or call the orchestration input with mode relay/roundtable instead.',
 
   // P2-14：新功能与项目/知识/事件/材料/工作流错误码补齐英文。
   artifact_error: 'The artifact could not be processed.',
   bad_cursor: 'The pagination cursor is invalid; reload from the first page.',
+  timeline_limit_invalid: 'limit must be an integer between 1 and 100.',
+  timeline_offset_invalid: 'offset must be a non-negative integer.',
   bad_source: 'The requested source is invalid or unavailable.',
   branch_cwd_shared: 'The new branch cannot use a directory shared with another run.',
   cross_project_revoked: 'The cross-project share grant was revoked or is no longer valid.',
@@ -468,9 +489,32 @@ const EN = {
   node_missing: 'Node not found in this run.',
   node_not_pending: 'The node has already started or finished and cannot be changed.',
   node_reassign_unavailable: 'Node reassignment is not available.',
+  harness_not_participant: 'The harness is not a participant of this run.',
+  reassign_project_mismatch: 'Node reassignment must stay in the original project.',
   node_rerun_unavailable: 'Node rerun is not available.',
   node_steer_unavailable: 'Node steering is not available.',
   steer_text_invalid: 'Steer text is empty or too long.',
+  steer_text_required: 'Enter the steering instruction first.',
+  steer_text_too_long: 'Steering text must be at most 2000 characters.',
+  steer_target_invalid: 'Steering target must be run or an existing task id.',
+  steer_mode_invalid: 'Steering mode must be next-step.',
+  steer_project_mismatch: 'A steering message must stay in the original project.',
+  steer_unavailable: 'Controlled steering is not available.',
+  compare_ids_invalid: 'Provide 2–4 valid run ids (ids=a,b[,c,d]).',
+  compare_ids_too_few: 'Select at least 2 runs to compare.',
+  compare_ids_too_many: 'Compare at most 4 runs at a time.',
+  workspace_isolation_invalid:
+    'workspaceIsolation must be shared (one shared workspace) or task (separate directory per writing task).',
+  exploration_rate_invalid:
+    'explorationRate must be a finite number between 0 and 0.5 (0 turns exploration sampling off).',
+  workspace_isolation_disabled: 'Workspace isolation is not enabled for this run.',
+  conflict_action_invalid: 'Conflict action must be keep-base, mark-resolved or accept-task.',
+  conflict_task_invalid: 'Invalid task id for conflict decision.',
+  conflict_path_invalid:
+    'The conflict path is invalid; only safe relative paths inside the workspace are allowed.',
+  conflict_missing: 'No matching merge conflict was found for this run.',
+  conflict_already_resolved: 'This merge conflict has already been resolved.',
+  conflict_apply_failed: 'Applying the task-side result failed; check the workspace state and try again.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

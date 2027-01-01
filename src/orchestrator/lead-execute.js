@@ -9,6 +9,7 @@
    注意：collected 与 skippedTasks 是调用方的可变集合，这里只追加、不重建。 */
 
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from '../task-graph/artifacts.js';
+import { isFileWritingMakerTask } from '../workspace-isolation-policy.js';
 import { evaluateCondition } from '../task-graph/condition.js';
 import {
   evaluateTransform,
@@ -18,7 +19,8 @@ import {
 } from '../drafts/transform.js';
 import { STATES } from '../status.js';
 import { globalBrief, writeGuardHint } from './prompts.js';
-import { dependencyContext } from './context.js';
+import { buildContextSlice, contextRecordForSlice } from '../context-slice.js';
+import { resolveContextBudget } from '../context-budget.js';
 import { continuationPromptSection } from '../followup/continuation.js';
 
 /**
@@ -49,8 +51,58 @@ export function createTaskExecutor(deps) {
     getParams = () => ({}),
     writeTransformKnowledge = null,
     continuation = null,
+    // 批次 7：仅 workspaceIsolation='task' 时由编排层注入；shared 时不传，行为与旧版完全一致。
+    workspaceManager = null,
   } = deps;
   const continuationText = continuationPromptSection(continuation);
+
+  // 下游要读到上游隔离目录里的结果（即使上游之后合并冲突未写回基线）。
+  const collectIsolatedSeeds = (task, graph) => {
+    const seeds = [];
+    const seen = new Set();
+    const push = (seed) => {
+      const rel = typeof seed === 'string' ? seed : seed?.path;
+      if (typeof rel !== 'string' || !rel) return;
+      const key = rel.replace(/\\/g, '/').toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      seeds.push(typeof seed === 'string' ? seed : seed);
+    };
+    const deletedFromDeps = new Set();
+    for (const depId of task.dependencies || []) {
+      const up = graph?.get?.(depId);
+      if (!up || up.status !== 'COMPLETED' || up.skipped === true) continue;
+      const artifacts = Array.isArray(up.artifacts) ? up.artifacts : [];
+      const info = workspaceManager?.get?.(up.id);
+      const changeByKey = new Map();
+      for (const entry of info?.changeSet || []) {
+        if (entry && typeof entry.path === 'string') {
+          const key = entry.path.replace(/\\/g, '/').toLowerCase();
+          changeByKey.set(key, entry);
+          if (entry.op === 'delete') deletedFromDeps.add(key);
+        }
+      }
+      for (const artifact of artifacts) {
+        if (typeof artifact !== 'string' || !artifact) continue;
+        const key = artifact.replace(/\\/g, '/').toLowerCase();
+        if (deletedFromDeps.has(key)) continue;
+        const change = changeByKey.get(key);
+        if (info && change && change.op !== 'delete') {
+          // 隔离结果还没合并（或冲突未合并）：下游直接从上游隔离目录取，避免读到旧/空文件。
+          push({ path: artifact, root: info.dir });
+        } else {
+          push(artifact);
+        }
+      }
+    }
+    for (const item of Array.isArray(task.inputArtifacts) ? task.inputArtifacts : []) {
+      push(item);
+    }
+    for (const item of Array.isArray(task.expectedOutput) ? task.expectedOutput : []) {
+      push({ path: item, optional: true });
+    }
+    return seeds;
+  };
 
   // eslint-disable-next-line complexity -- 任务执行按 approval/transform/fan-out/普通执行分支处理。
   return async (task, ctx) => {
@@ -116,6 +168,39 @@ export function createTaskExecutor(deps) {
       (harnesses.length === 1 ? harnesses[0] : null);
     if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
 
+    // 批次 7：只有会写文件的 maker 任务在 task 模式下才建隔离工作区；
+    // 初始化失败必须失败关闭（绝不悄悄退回共享 cwd 假装隔离）。
+    const wantsIsolation = Boolean(workspaceManager) && isFileWritingMakerTask(task);
+    let isolatedInfo = null;
+    if (wantsIsolation) {
+      try {
+        isolatedInfo = await workspaceManager.prepare(task.id, collectIsolatedSeeds(task, ctx.graph));
+        task.workspace = workspaceManager.workspaceOf(task.id);
+      } catch (error) {
+        return {
+          ok: false,
+          error: `任务工作区隔离初始化失败：${String(error?.message || error).slice(0, 200)}`,
+        };
+      }
+    }
+    const scanIsolation = async () => {
+      if (!isolatedInfo) return null;
+      try {
+        const scanned = await workspaceManager.scan(task.id);
+        task.workspace = workspaceManager.workspaceOf(task.id);
+        return scanned;
+      } catch (error) {
+        // 隔离目录被替换成链接/越界/别名：不产出 artifacts/changeSet，记 skipped 并交人。
+        task.needsHuman = true;
+        task.artifacts = [];
+        task.workspace = workspaceManager.workspaceOf(task.id);
+        const failure = new Error(`任务隔离目录校验失败：${String(error?.message || error).slice(0, 180)}`);
+        failure.code = 'unsafe_isolation_dir';
+        failure.reason = error?.reason || 'unsafe_isolation_dir';
+        throw failure;
+      }
+    };
+
     // 运行期有界 fan-out（over 上游结构化数组字段）：在一个普通任务内按列表
     // 有界展开调用（≤16 项），每次调用仍走 runStep（预算/取消/超时/落盘一致）。
     if (task.fanOut?.over) {
@@ -149,45 +234,79 @@ export function createTaskExecutor(deps) {
           role: 'maker',
           label: `${task.title} · ${i + 1}/${items.length}`,
           taskId: task.id,
+          ...(isolatedInfo ? { cwd: isolatedInfo.dir } : {}),
         });
         collected.push({ ...step, taskId: task.id });
-        if (step.state === STATES.CANCELLED) return { ok: false, cancelled: true, error: '已取消' };
+        if (step.state === STATES.CANCELLED) {
+          const scanned = await scanIsolation();
+          if (scanned) task.artifacts = scanned.artifacts;
+          return { ok: false, cancelled: true, error: '已取消', artifacts: task.artifacts || [] };
+        }
         if (step.reason === 'budget_degraded') {
-          return { ok: true, skipped: true, output: '【预算降级，未执行】', artifacts: [] };
+          const scanned = await scanIsolation();
+          if (scanned) task.artifacts = scanned.artifacts;
+          return {
+            ok: true,
+            skipped: true,
+            output: '【预算降级，未执行】',
+            artifacts: task.artifacts || [],
+          };
         }
         if (step.state !== STATES.COMPLETED || !String(step.output || '').trim()) {
-          return { ok: false, error: step.error || step.note || `fan-out 第 ${i + 1} 项失败` };
+          const scanned = await scanIsolation();
+          if (scanned) task.artifacts = scanned.artifacts;
+          return {
+            ok: false,
+            error: step.error || step.note || `fan-out 第 ${i + 1} 项失败`,
+            artifacts: task.artifacts || [],
+          };
         }
         chunks.push(`### ${i + 1}. ${itemText.slice(0, 80)}\n${step.output}`);
       }
-      return { ok: true, output: chunks.join('\n\n'), artifacts: [] };
+      const scanned = await scanIsolation();
+      if (scanned) task.artifacts = scanned.artifacts;
+      return { ok: true, output: chunks.join('\n\n'), artifacts: task.artifacts || [] };
     }
 
-    // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。
-    const fixHint = ctx.previousReview ? `\n\n## 复核意见（请据此修改后重做）\n${ctx.previousReview}` : '';
-    // 注意变量名不能叫 prompt：会把外层那个用户任务遮住，且以它自己初始化
-    // 自己（TDZ 报错）。这里用 stepPrompt 明确区分。
-    // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
-    // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
-    const contextInfo = dependencyContext({
-      graph: ctx.graph,
-      task,
-      harness,
-      settings: settings,
-    });
+    // 批次 6A：上下文按任务切片（ContextSlice）组装，取代原来只拼直接依赖的
+    // dependencyContext。任务/约束、复核意见、写保护、直接依赖（引用优先/摘要/
+    // 去重/丢弃留痕）、材料清单、话题续跑与整体约束都在一份有预算、可解释的切片
+    // 里；步骤 context 只落有界 slice 摘要，不存正文。
+    const fixHint = ctx.previousReview || '';
     // 重试/返工时把已产出的文件摆到它面前，减少重复创建（O-206 第 7 条）。
     const guard = ctx.attempt > 0 || ctx.revision > 0 ? writeGuardHint(task.artifacts) : '';
     // 整体任务只给有界摘要，不再原样复制（O-202 第 9 条 / O-211）。
-    // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
-    // 而不是把整份需求文档再读一遍。
     const overview = globalBrief(prompt);
-    // A-408：材料清单（不含正文）跟着每个子任务走。没有它，子任务只会在
-    // 整体摘要里看到「有材料」四个字——那等于让每个人都重新去找一遍。
-    const stepPrompt =
-      `${task.description}${contextInfo.text}${guard}${fixHint}` +
-      `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）` +
-      (continuationText ? `\n\n${continuationText}` : '') +
-      (materialManifest ? `\n\n${materialManifest}` : '');
+    const directDeps = (task.dependencies || [])
+      .map((id) => ctx.graph.get(id))
+      .filter((up) => up && up.status === 'COMPLETED')
+      .map((up) => ({
+        id: up.id,
+        title: up.title,
+        output: up.output,
+        artifacts: up.artifacts || [],
+      }));
+    const slice = buildContextSlice({
+      role: 'maker',
+      bucket: task.taskType || (Array.isArray(task.requires) ? task.requires[0] : '') || '',
+      task,
+      directDeps,
+      artifacts: Array.isArray(task.artifacts) ? task.artifacts : [],
+      threadSlice: continuationText,
+      materialIndex: materialManifest || '',
+      previousReview: fixHint,
+      writeGuard: guard,
+      overview,
+      harness,
+      settings,
+    });
+    const baseBudget = resolveContextBudget({ harness, settings });
+    const budgetSource = Number(task.contextBudgetChars) > 0 ? 'task' : baseBudget.source;
+    const contextInfo = {
+      text: '',
+      stats: contextRecordForSlice(slice, { budgetSource }),
+    };
+    const stepPrompt = slice.brief;
 
     const startedAtDate = new Date();
     // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的
@@ -211,14 +330,42 @@ export function createTaskExecutor(deps) {
         // 条目的「关联任务」靠它（O-209 第 8 条）：没有它，下游只能知道
         // 「某个 Agent 说过」，无法回到具体哪一步。
         taskId: task.id,
+        ...(isolatedInfo ? { cwd: isolatedInfo.dir } : {}),
       });
-      tracked = await collectRecentArtifacts(run.cwd, startedAtMs);
+      if (isolatedInfo) {
+        const scanned = await scanIsolation();
+        task.artifacts = scanned.artifacts;
+        tracked = { artifacts: scanned.artifacts, tracked: true, truncated: scanned.truncated };
+      } else {
+        tracked = await collectRecentArtifacts(run.cwd, startedAtMs);
+      }
     } catch (error) {
+      if (isolatedInfo) {
+        if (error?.code !== 'unsafe_isolation_dir') {
+          const scanned = await scanIsolation().catch(() => null);
+          if (scanned) task.artifacts = scanned.artifacts;
+        } else {
+          task.artifacts = [];
+          task.workspace = workspaceManager.workspaceOf(task.id);
+        }
+      }
       // 执行抛错时追踪结果仍带着已落盘的部分（O-206 第 3 条），
       // 原样往上抛，让调度层保留中间成果。
       const wrapped = new Error(String(error?.message || error));
-      wrapped.artifacts = error?.artifacts;
+      wrapped.artifacts =
+        error?.artifacts ||
+        (isolatedInfo
+          ? {
+              artifacts: task.artifacts || [],
+              added: [],
+              modified: [],
+              removed: [],
+              tracked: true,
+              truncated: false,
+            }
+          : undefined);
       wrapped.status = error?.status;
+      wrapped.code = error?.code;
       throw wrapped;
     }
 

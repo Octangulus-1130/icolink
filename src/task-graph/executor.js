@@ -27,6 +27,7 @@ import {
   sanitizeReviewRecord,
 } from './review.js';
 import { assessQuality, checkExpectedArtifacts } from './quality.js';
+import { advanceFindings } from './findings.js';
 
 /** 合并产物清单并去重。失败重试时两轮的成果要合在一起，不是覆盖。 */
 function mergeArtifacts(existing, incoming) {
@@ -156,6 +157,7 @@ export async function runGraph(
     let revision = 0;
     let executions = 0;
     let previousReview = '';
+    let findingLedger = [];
 
     /** 把一次执行结果里的产出并进任务（含失败时的中间成果，O-206 第 3 条）。 */
     const absorb = (list) => {
@@ -328,11 +330,37 @@ export async function runGraph(
               (Array.isArray(verdict?.problems) ? verdict.problems.join('；') : '') ||
               reasonFallback,
           ).slice(0, 300);
+          // C3：跨修订维护 finding 生命周期（纯派生，无额外模型调用）。
+          const outcomeNeedsHuman =
+            status === REVIEW_STATUS.UNREVIEWED ||
+            (status === REVIEW_STATUS.REQUEST_CHANGES && revision >= maxRevisions);
+          const previousFindings = findingLedger;
+          findingLedger = advanceFindings(
+            previousFindings,
+            Array.isArray(verdict?.issues) ? verdict.issues : [],
+            {
+              revision,
+              reviewStatus: status,
+              reviewerHarnessId: verdict?.reviewerHarnessId ?? verdict?.reviewerId ?? '',
+              needsHuman: outcomeNeedsHuman,
+            },
+          );
+          const findingChanges = diffFindingChanges(previousFindings, findingLedger);
+          if (findingChanges.length) {
+            emit({
+              type: 'review_finding',
+              taskId: task.id,
+              revision,
+              reviewStatus: status,
+              changes: findingChanges,
+            });
+          }
           // O-207 第 10 条 + A-01/A-02：审查记录带上身份/策略/结构化结论与
           // 对应 revision；持久化时按 REVIEW_LIMITS 截断。
           const record = sanitizeReviewRecord({
             revision,
             status,
+            checkerRole: 'checker',
             executorId: verdict?.executorId ?? harnessId ?? '',
             reviewerId: verdict?.reviewerId ?? '',
             executorHarnessId: verdict?.executorHarnessId ?? harnessId ?? '',
@@ -349,6 +377,7 @@ export async function runGraph(
             reasonCode,
             reason: reasonText || reasonFallback,
             issues: verdict?.issues,
+            findings: findingLedger,
             criteria: verdict?.criteria,
             summary: verdict?.summary,
             unverified: verdict?.unverified,
@@ -366,6 +395,7 @@ export async function runGraph(
             status,
             revision,
             issues: record.issues,
+            findings: record.findings,
             criteria: record.criteria,
             unverified: record.unverified,
             summary: record.summary,
@@ -643,4 +673,28 @@ function firstIssue(issues) {
   const list = Array.isArray(issues) ? issues : [];
   const first = list.find((item) => item?.description);
   return first ? String(first.description).slice(0, 200) : '未给出具体问题';
+}
+
+/** 批次 6A：finding 状态变化只带 id/状态/严重级别/类别，不含描述正文。 */
+function diffFindingChanges(previous, next) {
+  const before = new Map();
+  for (const item of Array.isArray(previous) ? previous : []) {
+    if (item && typeof item.id === 'string') before.set(item.id, String(item.status || ''));
+  }
+  const changes = [];
+  for (const item of Array.isArray(next) ? next : []) {
+    if (!item || typeof item.id !== 'string') continue;
+    const from = before.get(item.id);
+    const to = String(item.status || '');
+    if (!to || from === to) continue;
+    changes.push({
+      id: item.id.slice(0, 40),
+      from: from || '',
+      to: to.slice(0, 24),
+      severity: String(item.severity || '').slice(0, 12),
+      category: String(item.category || '').slice(0, 24),
+    });
+    if (changes.length >= 8) break;
+  }
+  return changes;
 }

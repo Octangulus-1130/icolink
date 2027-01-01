@@ -193,12 +193,134 @@ async function doRerunSteps(ctx) {
   }
 }
 
+function slotField(labelKey, maxLength, placeholderKey, field) {
+  const label = document.createElement('label');
+  label.className = 'field branch-slot-field';
+  const span = document.createElement('span');
+  span.textContent = t(labelKey);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = maxLength;
+  input.autocomplete = 'off';
+  input.dataset.field = field;
+  input.placeholder = t(placeholderKey);
+  label.append(span, input);
+  return label;
+}
+
+function syncBranchAdvanced(ctx) {
+  const { state, ui } = ctx;
+  const run = state.run;
+  const advanced = ui.branchAdvanced;
+  if (!advanced || !ui.branchSlots) return;
+  const mode = ui.branchMode?.value || run?.mode || '';
+  const active = mode === 'relay' || mode === 'roundtable';
+  advanced.hidden = !active;
+  if (!active) {
+    ui.branchSlots.replaceChildren();
+    ctx.branchAdvancedKey = '';
+    return;
+  }
+  const key = `${mode}:${(run?.harnessIds || []).join(',')}`;
+  if (ctx.branchAdvancedKey === key) return;
+  ctx.branchAdvancedKey = key;
+  advanced.open = false;
+  const slots = document.createElement('div');
+  slots.className = 'branch-slot-list';
+  const ids = Array.isArray(run?.harnessIds) ? run.harnessIds.filter((id) => typeof id === 'string') : [];
+  const names = new Map(
+    (Array.isArray(state.harnesses) ? state.harnesses : []).map((item) => [item.id, item.name || item.id]),
+  );
+  if (!ids.length) {
+    const note = document.createElement('p');
+    note.className = 'field-note';
+    note.textContent = t('当前运行没有参与者名单');
+    slots.append(note);
+  }
+  for (const harnessId of ids.slice(0, 8)) {
+    const row = document.createElement('div');
+    row.className = 'branch-slot';
+    row.dataset.harnessId = harnessId;
+    const head = document.createElement('p');
+    head.className = 'branch-slot-head';
+    head.textContent = names.get(harnessId) || harnessId;
+    row.append(head);
+    if (mode === 'relay') {
+      row.append(
+        slotField('角色', 40, '本槽角色（可选）', 'role'),
+        slotField('目标', 500, '本槽要达成的目标', 'objective'),
+        slotField('交付物', 400, '产出什么（可选）', 'deliverable'),
+        slotField('边界', 400, '不能越过什么（可选）', 'boundaries'),
+        slotField('交接契约', 400, '交接写什么（可选）', 'handoffContract'),
+      );
+    } else {
+      row.append(
+        slotField('角色', 40, '本槽角色（可选）', 'role'),
+        slotField('立场', 200, '评审立场（可选）', 'stance'),
+        slotField('关注点', 300, '关注点（可选）', 'focus'),
+      );
+    }
+    slots.append(row);
+  }
+  ui.branchSlots.replaceChildren(slots);
+}
+
+function collectBranchCollab(ctx, mode) {
+  const { ui, notify } = ctx;
+  if (mode !== 'relay' && mode !== 'roundtable') return {};
+  const rows = [...(ui.branchSlots?.querySelectorAll('.branch-slot') || [])];
+  if (mode === 'relay') {
+    const segments = [];
+    for (const row of rows) {
+      const valueOf = (field) => String(row.querySelector(`[data-field="${field}"]`)?.value || '').trim();
+      const entry = {
+        harnessId: row.dataset.harnessId || '',
+        role: valueOf('role'),
+        objective: valueOf('objective'),
+        deliverable: valueOf('deliverable'),
+        boundaries: valueOf('boundaries'),
+        handoffContract: valueOf('handoffContract'),
+      };
+      if (
+        !entry.role &&
+        !entry.objective &&
+        !entry.deliverable &&
+        !entry.boundaries &&
+        !entry.handoffContract
+      ) {
+        continue;
+      }
+      if (!entry.objective) {
+        notify(t('填写了职责的槽位必须写目标'), 'error');
+        return null;
+      }
+      segments.push(entry);
+    }
+    return segments.length ? { relaySegments: segments } : {};
+  }
+  const roles = [];
+  for (const row of rows) {
+    const valueOf = (field) => String(row.querySelector(`[data-field="${field}"]`)?.value || '').trim();
+    const entry = {
+      harnessId: row.dataset.harnessId || '',
+      role: valueOf('role'),
+      stance: valueOf('stance'),
+      focus: valueOf('focus'),
+    };
+    if (!entry.role && !entry.stance && !entry.focus) continue;
+    roles.push(entry);
+  }
+  return roles.length ? { roundtableRoles: roles } : {};
+}
+
 function openBranch(ctx) {
   const { state, ui, showSheet } = ctx;
   const run = state.run;
   if (!run) return;
   ui.branchPrompt.value = run.prompt || '';
   ui.branchMode.value = '';
+  ctx.branchAdvancedKey = '';
+  syncBranchAdvanced(ctx);
   showSheet(ui.branchDialog);
   // 打开就落在要改的地方：默认焦点跑到关闭按钮上，键盘用户得先 Tab 一圈。
   ui.branchPrompt.focus();
@@ -211,11 +333,16 @@ async function doBranch(ctx) {
   if (!run) return;
   ui.branchGo.disabled = true;
   try {
+    const mode = ui.branchMode.value || '';
+    const effectiveMode = mode || run.mode || '';
+    const extra = collectBranchCollab(ctx, effectiveMode);
+    if (!extra) return;
     const data = await request(`/api/runs/${encodeURIComponent(run.id)}/branch`, {
       method: 'POST',
       body: {
         prompt: ui.branchPrompt.value.trim(),
-        mode: ui.branchMode.value,
+        mode,
+        ...extra,
       },
       timeout: 120_000,
     });
@@ -357,6 +484,7 @@ function bind(ctx, runAction) {
   });
   ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));
+  ui.branchMode?.addEventListener('change', () => syncBranchAdvanced(ctx));
 
   ui.saveTemplateBtn?.addEventListener('click', () => {
     if (!state.run) return;

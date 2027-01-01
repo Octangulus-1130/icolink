@@ -1,0 +1,558 @@
+/* iColink 3.x · restrained workbench layer
+   Rules: cold-neutral surfaces from the existing G5 tokens, one low-saturation steel
+   accent, semantic status colors only, hairline borders, small radii, no gradients,
+   no glow, no marketing hero. Loaded after the historical style layers. */
+
+:root {
+  --v3-canvas: var(--sunken);
+  --v3-edge: var(--separator-strong);
+  --v3-panel: var(--surface);
+}
+
+/* ── Shell: flat neutral chrome, no tinted washes ───────────────────────── */
+.window {
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+}
+.rail {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--separator);
+}
+.rail-item[aria-current='page'] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.sidebar {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--separator);
+}
+.main {
+  background: var(--bg-window);
+}
+.toolbar {
+  background: var(--bg-window);
+  border-bottom: 1px solid var(--separator);
+}
+.stage {
+  background: transparent;
+}
+
+/* ── Plan card: editor-like list with hairline grouping ──────────────────── */
+.plan-card {
+  gap: 9px;
+  padding: 14px 16px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+}
+.plan-card-head {
+  gap: 7px 9px;
+  padding-bottom: 1px;
+}
+.plan-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.plan-badge {
+  padding: 2px 7px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--content-2);
+  font: 600 11px/1.4 var(--font-mono);
+}
+.plan-module,
+.plan-node-meta,
+.plan-meta-item {
+  color: var(--content-3);
+}
+.plan-nodes {
+  gap: 4px;
+}
+.plan-node {
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface-2);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.plan-node:hover {
+  border-color: var(--separator-strong);
+  background: var(--surface);
+}
+.plan-node.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.plan-node.is-editing {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+.plan-node-kind {
+  color: var(--content-3);
+}
+.plan-node-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.plan-exec-select {
+  height: 28px;
+  border-radius: 5px;
+  background: var(--surface);
+  border-color: var(--separator-strong);
+  font-weight: 500;
+}
+.plan-node-edit {
+  color: var(--content-2);
+}
+.plan-settings {
+  border-radius: 6px;
+}
+.plan-settings-summary {
+  font-weight: 600;
+}
+.plan-inline-panel,
+.plan-node-editor,
+.plan-add-choices {
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+/* ── Workbench and canvas: quiet drafting surface ────────────────────────── */
+#graph-pane {
+  background: var(--v3-panel);
+  border-left: 1px solid var(--separator);
+  box-shadow: none;
+}
+.graph-pane-head {
+  min-height: 44px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface);
+}
+.graph-pane-title {
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+.graph-toolbar {
+  min-height: 36px;
+  gap: 3px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.graph-tool {
+  min-width: 26px;
+  min-height: 26px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--content-2);
+}
+.graph-tool:hover {
+  border-color: var(--separator);
+  background: var(--surface);
+  color: var(--content);
+}
+.graph-zoom-label {
+  min-width: 40px;
+  color: var(--content-2);
+  font-weight: 600;
+}
+.graph-run-status {
+  padding: 3px 7px;
+  border: 1px solid var(--separator);
+  border-radius: 4px;
+  background: var(--surface);
+  font-size: 11px;
+}
+.graph-run-status::before {
+  width: 6px;
+  height: 6px;
+}
+.graph-viewport {
+  background-color: var(--v3-canvas);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--separator);
+}
+.graph-viewport::before {
+  content: '';
+  position: absolute;
+  inset: 12px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  pointer-events: none;
+  z-index: 0;
+}
+.graph-world {
+  z-index: 1;
+}
+.graph-node {
+  --node-kind: var(--content-3);
+  gap: 6px;
+  padding: 9px 11px 9px 12px;
+  border: 1px solid var(--separator-strong);
+  border-left: 3px solid var(--separator-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+  transition:
+    opacity 150ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.graph-node:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.graph-node.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.graph-node[data-status='queued'] {
+  border-left-color: var(--separator-strong);
+  border-style: dashed;
+}
+.graph-node[data-status='running'] {
+  border-left-color: var(--accent);
+  border-color: var(--accent);
+}
+.graph-node[data-status='ok'] {
+  border-left-color: var(--ok);
+}
+.graph-node[data-status='failed'] {
+  border-left-color: var(--err);
+  border-color: var(--err);
+}
+.graph-node[data-status='blocked'],
+.graph-node.is-human {
+  border-left-color: var(--warn);
+  border-color: var(--warn);
+}
+.graph-node[data-status='cancelled'],
+.graph-node[data-status='skipped'] {
+  border-left-color: var(--content-3);
+  border-style: dotted;
+  opacity: 0.75;
+}
+.graph-node.is-dimmed {
+  opacity: 0.32;
+}
+.graph-node.is-focused {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.gn-head {
+  gap: 5px;
+}
+.gn-kind-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--separator);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--content-2);
+}
+.gn-kind-icon svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.gn-kind {
+  padding: 1px 5px;
+  border: 1px solid var(--separator);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--content-3);
+  font: 600 10px/1.3 var(--font-mono);
+}
+.gn-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.gn-status {
+  gap: 4px;
+  font-size: 11px;
+  color: var(--content-2);
+}
+.gn-status[data-status='ok'] {
+  color: var(--ok);
+}
+.gn-status[data-status='failed'] {
+  color: var(--err);
+}
+.gn-status[data-status='running'] {
+  color: var(--accent-text);
+}
+.gn-status[data-status='blocked'] {
+  color: var(--warn);
+}
+.gn-status.is-human {
+  color: var(--warn);
+}
+.gn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--content-3);
+}
+.gn-status[data-status='queued'] .gn-dot {
+  border: 1px solid var(--content-3);
+  background: transparent;
+}
+.gn-status[data-status='ok'] .gn-dot {
+  background: var(--ok);
+}
+.gn-status[data-status='failed'] .gn-dot {
+  border-radius: 1px;
+  background: var(--err);
+  transform: rotate(45deg);
+}
+.gn-status[data-status='blocked'] .gn-dot,
+.gn-status.is-human .gn-dot {
+  border-radius: 1px;
+  background: var(--warn);
+}
+.gn-status[data-status='running'] .gn-dot {
+  border: 1.5px solid var(--accent);
+  border-right-color: transparent;
+  background: transparent;
+  animation: v3-spin 1.1s linear infinite;
+}
+.gn-meta {
+  padding-left: 25px;
+  color: var(--content-3);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.graph-edge {
+  stroke: var(--v3-edge);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.graph-edge.is-done {
+  stroke: color-mix(in srgb, var(--ok) 72%, var(--v3-edge));
+}
+.graph-edge.is-running {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+  animation: graph-dash 1.1s linear infinite;
+}
+.graph-edge.is-failed {
+  stroke: var(--err);
+}
+.graph-edge.is-blocked {
+  stroke: var(--warn);
+}
+.graph-edge.is-skip {
+  stroke: var(--content-3);
+  stroke-dasharray: 2 5;
+}
+.graph-edge.is-round {
+  stroke-dasharray: 2 5;
+}
+.graph-edge.is-summary {
+  stroke-dasharray: 8 4;
+}
+.graph-edge.is-sequence {
+  stroke-dasharray: 4 3;
+}
+.graph-edge.is-selected,
+.graph-edge.is-focused {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+.graph-edge.is-dimmed {
+  opacity: 0.16;
+}
+.graph-groups {
+  z-index: 0;
+}
+.graph-group {
+  border: 1px dashed var(--separator-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+  box-shadow: none;
+}
+.graph-group-head {
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--content-2);
+  font-size: 11px;
+  letter-spacing: 0;
+  box-shadow: none;
+}
+.graph-group-head:hover {
+  border-color: var(--accent);
+  color: var(--content);
+}
+.graph-minimap {
+  border: 1px solid var(--separator-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: none;
+}
+.graph-minimap-dot {
+  background: var(--content-3);
+}
+.graph-minimap-dot.is-ok {
+  background: var(--ok);
+}
+.graph-minimap-dot.is-running {
+  background: var(--accent);
+}
+.graph-minimap-dot.is-failed {
+  background: var(--err);
+}
+.graph-minimap-dot.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.graph-empty-title {
+  font-size: 14px;
+}
+
+/* ── Node inspector: dock beside the canvas on desktop, never over the graph */
+#graph-pane > .node-inspector {
+  top: 48px;
+  width: min(288px, 56%);
+  background: var(--surface);
+  border-left: 1px solid var(--separator-strong);
+  box-shadow: none;
+}
+/* 只有右栏足够宽时才并排让位；更窄时按原有抽屉行为覆盖。 */
+@container (min-width: 380px) {
+  #graph-pane.has-node-inspector .graph-canvas-host {
+    right: clamp(220px, 56%, 288px);
+  }
+  #graph-pane > .node-inspector {
+    width: clamp(220px, 56%, 288px);
+  }
+}
+.inspector-head {
+  padding: 10px 8px 9px 12px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface);
+}
+.inspector-title {
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+.inspector-sub {
+  color: var(--content-3);
+}
+.inspector-tabs {
+  padding: 0 8px;
+  background: var(--surface);
+}
+.inspector-tab {
+  min-height: 34px;
+}
+.inspector-panel {
+  padding: 12px;
+}
+.inspector-section {
+  gap: 9px;
+}
+.inspector-kv {
+  padding: 8px 9px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.inspector-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--separator);
+  border-left: 2px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.inspector-decision-title {
+  margin: 0;
+  color: var(--content-2);
+  font: 600 12px/1.35 var(--font-ui);
+}
+.inspector-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--content-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.inspector-alert {
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--err) 35%, var(--separator));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--err);
+}
+.inspector-tech {
+  padding-top: 2px;
+  color: var(--content-3);
+}
+
+@keyframes v3-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 899px) {
+  #graph-pane > .node-inspector {
+    top: 40px;
+  }
+}
+@media (max-width: 699px) {
+  #graph-pane > .node-inspector {
+    top: 0;
+  }
+}
+@media (max-width: 720px) {
+  .plan-card {
+    padding: 12px 14px;
+    border-radius: 7px;
+  }
+  .plan-node {
+    padding: 8px 9px;
+  }
+  .gn-meta {
+    padding-left: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gn-status[data-status='running'] .gn-dot,
+  .graph-edge.is-running {
+    animation: none;
+  }
+  .graph-node,
+  .plan-node {
+    transition: none;
+  }
+}

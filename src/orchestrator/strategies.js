@@ -14,6 +14,7 @@ import {
   STRATEGY_PROMPT_CAP,
   cleanStepOutput,
   relayPrompt,
+  relaySegmentPrompt,
   relaySlots,
   roundtablePrompt,
   roundtableVerdict,
@@ -26,8 +27,24 @@ import { STATES, isTerminal } from '../status.js';
  * 失败不在这里处理：单个参与者失败会落在自己的 step 上，整体结果由调用方
  * 根据 steps 折算（部分完成也是完成）。
  */
-export async function runBroadcast({ harnesses, prompt, synthesize, synthesizer, runStep, runSynthesis }) {
-  const results = await Promise.all(harnesses.map((harness) => runStep(harness, { prompt })));
+export async function runBroadcast({
+  harnesses,
+  prompt,
+  synthesize,
+  synthesizer,
+  runStep,
+  runSynthesis,
+  steerSection = '',
+  steerAuto = true,
+}) {
+  // 批次 6B：整批广播共享一次检查点注入；没有插话时 options 形状与旧版一致。
+  const steerOptions = {
+    ...(steerSection ? { steerSection } : {}),
+    ...(steerAuto === false ? { steerAuto: false } : {}),
+  };
+  const results = await Promise.all(
+    harnesses.map((harness) => runStep(harness, { prompt, ...steerOptions })),
+  );
   if (synthesize) await runSynthesis(synthesizer, results, prompt, harnesses);
   return results;
 }
@@ -38,16 +55,41 @@ export async function runBroadcast({ harnesses, prompt, synthesize, synthesizer,
  * 位置由 relaySlots 一次算清，循环体里不再出现任何下标运算：
  * 「谁是最后一棒」是这里唯一容易写错的一行，别让它混在取 prompt、判空的逻辑里。
  */
-export async function runRelay({ harnesses, prompt, runStep, onNote, isCancelled }) {
+export async function runRelay({ harnesses, prompt, segments = [], runStep, onNote, isCancelled }) {
+  const usingSegments = Array.isArray(segments) && segments.length > 0;
+  const slots = usingSegments
+    ? segments
+        .map((segment, index) => {
+          const harness =
+            segment?.harness ||
+            (Array.isArray(harnesses) ? harnesses.find((item) => item.id === segment?.harnessId) : null);
+          return harness ? { harness, segment, index, isLast: index === segments.length - 1 } : null;
+        })
+        .filter(Boolean)
+    : relaySlots(harnesses);
   let previous = '';
   let previousName = '';
-  for (const { harness, isLast } of relaySlots(harnesses)) {
+  let previousArtifacts = [];
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index];
+    const { harness, isLast } = slot;
     if (isCancelled()) return;
-    const stepPrompt = previous ? relayPrompt(prompt, previousName, previous) : prompt;
+    const stepPrompt = usingSegments
+      ? relaySegmentPrompt(prompt, slot.segment, {
+          index,
+          total: slots.length,
+          isLast,
+          previous: previous ? { output: previous, artifacts: previousArtifacts } : null,
+          previousName,
+        })
+      : previous
+        ? relayPrompt(prompt, previousName, previous)
+        : prompt;
     const result = await runStep(harness, { prompt: stepPrompt, isLast });
     if (result.output && String(result.output).trim()) {
       previous = result.output;
       previousName = harness.name;
+      previousArtifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
     } else if (result.reason === 'budget_exceeded' || result.reason === 'budget_degraded') {
       // 预算收口与「跑挂」不是一回事：前者是「不再往下派」，后者是「这一棒没成功」。
       // 都写成「没有产出」会让用户以为模型出了问题。stop 与 degrade 都要说清，
@@ -88,7 +130,16 @@ export async function runRoundtable({
   noteRound,
   isCancelled,
   onNote,
+  roles = [],
+  consumeRoundSteer = null,
+  finalizeRoundSteer = null,
 }) {
+  const roleByHarness = new Map();
+  for (const roleSpec of Array.isArray(roles) ? roles : []) {
+    if (!roleSpec || typeof roleSpec !== 'object') continue;
+    const harnessId = typeof roleSpec.harnessId === 'string' ? roleSpec.harnessId.trim() : '';
+    if (harnessId && !roleByHarness.has(harnessId)) roleByHarness.set(harnessId, roleSpec);
+  }
   let lastResults = [];
   let degraded = false;
   for (let round = 1; round <= rounds; round += 1) {
@@ -105,53 +156,75 @@ export async function runRoundtable({
       }
     }
     const previous = lastResults;
-    const results = await Promise.all(
-      harnesses.map((harness) => {
-        const others = previous.filter(
-          (item) => item.harnessId !== harness.id && String(item.output || '').trim(),
-        );
-        // 上一轮谁没吐字，要按人列出来。缺席的人只从名单里消失是不够的：
-        // 模型会自己把空位补成「还有一位没说话」。
-        const silent =
-          round === 1
-            ? []
-            : harnesses
-                .filter(
-                  (item) => item.id !== harness.id && !others.some((spoken) => spoken.harnessId === item.id),
-                )
-                .map((item) => item.name);
-        // 上一轮的发言按这个 Harness 的输入预算组装：完全相同的输出只发一次，
-        // 长文本压成首尾摘要，超出预算的部分不再重复注入（O-211）。
-        const roundBudget = resolveContextBudget({
-          harness,
-          settings: settings,
-        });
-        // 上一轮发言摘要与本轮任务共用同一个策略上限：任务越长，摘要预算越小。
-        const digestRoom = Math.max(1_000, STRATEGY_PROMPT_CAP - prompt.length - 1_500);
-        const roundCtx =
-          round === 1
-            ? { text: '', stats: null }
-            : buildTaskContext({
-                upstream: others.map((item) => ({
-                  id: item.harnessId,
-                  title: item.name,
-                  output: cleanStepOutput(item.output),
-                  artifacts: item.artifacts || [],
-                })),
-                budgetChars: Math.min(roundBudget.chars, digestRoom),
-              });
-        const stepPrompt =
-          round === 1 ? prompt : roundtablePrompt(prompt, round, others, silent, roundCtx.text || '');
-        return runStep(harness, {
-          prompt: stepPrompt,
-          round,
-          context: roundCtx.stats,
-          // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
-          // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
-          hasPeerOutput: others.length > 0,
-        });
-      }),
-    );
+    // 批次 6B：圆桌每轮开跑前消费一次排队插话，本轮所有参与者共享同一段。
+    const roundSteer = typeof consumeRoundSteer === 'function' ? consumeRoundSteer(round) || null : null;
+    const steerOptions =
+      typeof consumeRoundSteer === 'function'
+        ? { steerAuto: false, ...(roundSteer?.section ? { steerSection: roundSteer.section } : {}) }
+        : {};
+    let results = [];
+    try {
+      results = await Promise.all(
+        harnesses.map((harness) => {
+          const others = previous.filter(
+            (item) => item.harnessId !== harness.id && String(item.output || '').trim(),
+          );
+          // 上一轮谁没吐字，要按人列出来。缺席的人只从名单里消失是不够的：
+          // 模型会自己把空位补成「还有一位没说话」。
+          const silent =
+            round === 1
+              ? []
+              : harnesses
+                  .filter(
+                    (item) =>
+                      item.id !== harness.id && !others.some((spoken) => spoken.harnessId === item.id),
+                  )
+                  .map((item) => item.name);
+          // 上一轮的发言按这个 Harness 的输入预算组装：完全相同的输出只发一次，
+          // 长文本压成首尾摘要，超出预算的部分不再重复注入（O-211）。
+          const roundBudget = resolveContextBudget({
+            harness,
+            settings: settings,
+          });
+          // 上一轮发言摘要与本轮任务共用同一个策略上限：任务越长，摘要预算越小。
+          const digestRoom = Math.max(1_000, STRATEGY_PROMPT_CAP - prompt.length - 1_500);
+          const roundCtx =
+            round === 1
+              ? { text: '', stats: null }
+              : buildTaskContext({
+                  upstream: others.map((item) => ({
+                    id: item.harnessId,
+                    title: item.name,
+                    output: cleanStepOutput(item.output),
+                    artifacts: item.artifacts || [],
+                  })),
+                  budgetChars: Math.min(roundBudget.chars, digestRoom),
+                });
+          const roleSpec = roleByHarness.get(harness.id) || null;
+          const stepPrompt =
+            round === 1
+              ? roleSpec
+                ? roundtablePrompt(prompt, 1, [], [], '', roleSpec)
+                : prompt
+              : roundtablePrompt(prompt, round, others, silent, roundCtx.text || '', roleSpec);
+          return runStep(harness, {
+            prompt: stepPrompt,
+            round,
+            context: roundCtx.stats,
+            // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
+            // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
+            hasPeerOutput: others.length > 0,
+            ...(roleSpec ? { roundtableRole: roleSpec } : {}),
+            ...steerOptions,
+          });
+        }),
+      );
+    } finally {
+      if (roundSteer?.ids?.length && typeof finalizeRoundSteer === 'function') {
+        const firstStepId = (Array.isArray(results) ? results : []).find((item) => item?.id)?.id || '';
+        finalizeRoundSteer(roundSteer, firstStepId);
+      }
+    }
     lastResults = results;
 
     const run = isCancelled();

@@ -7,6 +7,8 @@
  */
 
 const EN = {
+  为什么选择这个执行者: 'Why this executor was selected',
+  '并行 · {done}/{total}': 'Parallel · {done}/{total}',
   '计划卡模块不可用，无法生成草稿': 'Plan card is unavailable; cannot create a draft.',
   '已选模型集合不足以组成并行/讨论，已降级为单任务；不会自动使用未勾选 Harness，可在计划卡手动改派。':
     'The selected harness subset is too small for a parallel/discussion workflow; downgraded to a single task. Unselected harnesses are not used automatically; you can still reassign manually in the plan card.',
@@ -1011,14 +1013,33 @@ const EN = {
   '样本摘要：暂无数据（样本不足）': 'Sample summary: no data yet (insufficient samples)',
   '被拒/淘汰原因：暂无（当前批次未采集派活审计）。':
     'Rejection/elimination reasons: none (assignment audit is not collected in this batch).',
-  '诚实口径：未知不估算、小样本仅参考；评分展示默认开启且不影响派活（assignInfluence=off）。关闭入口：PATCH /api/settings（empiricalScoring.enabled=false）；聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。':
-    'Honest scoring: unknown is never estimated and small samples are reference-only; score display is on by default and does not affect assignment (assignInfluence=off). To disable it, PATCH /api/settings (empiricalScoring.enabled=false); the aggregate ledger stores local counts only, never content, and resetting it is deferred to a later batch.',
+  '诚实口径：未知不估算、小样本仅参考；评分默认以可信下界低权重辅助派活（assist），可在 设置 → 运行与执行 → 评分与派活 切换为仅展示（off）。聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。':
+    'Honest scoring: unknown is never estimated and small samples are reference-only; by default scores assist assignment with a bounded weight on the credible lower bound (assist). Switch to display-only (off) in Settings → Run & execution → Scoring & assignment. The aggregate ledger stores local counts only, never content, and resetting it is deferred to a later batch.',
   '评分展示已关闭（设置 → empiricalScoring）。': 'Score display is disabled (Settings → empiricalScoring).',
   '数据来源：聚合账本（本机长期计数）。': 'Source: aggregate ledger (long-term local counts).',
   '数据来源：历史运行派生（仅保留最近记录，更早样本请依赖聚合账本）。':
     'Source: derived from run history (recent records only; rely on the aggregate ledger for older samples).',
   '评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。':
     'Scores are display-only and do not affect assignment (assignInfluence=off); unknown dimensions are not estimated and small samples are reference-only.',
+  '评分以低权重辅助派活（assignInfluence=assist）；只使用可信下界，低置信度不加分，未知不估算。':
+    'Scores assist assignment with a bounded weight (assignInfluence=assist); only the credible lower bound is used, low-confidence samples add no bonus, and unknown dimensions are not estimated.',
+  评分与派活: 'Scoring & assignment',
+  评分如何影响派活: 'How scores affect assignment',
+  '根据历史评分低权重辅助派活（推荐）':
+    'Use historical scores as a lightweight assist when assigning (recommended)',
+  '仅展示评分，不影响派活': 'Show scores only; do not affect assignment',
+  '评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。':
+    'By default, scores assist assignment with a bounded weight on the credible lower bound (assist): insufficient samples add no bonus, preliminary samples are lightly weighted, and only stable samples count fully. A harness you name explicitly still wins. When switched to display-only (off), scores no longer affect assignment.',
+  '探索采样（高级，默认关闭）': 'Exploration sampling (advanced, off by default)',
+  探索采样概率: 'Exploration sampling rate',
+  '关闭（0%）': 'Off (0%)',
+  '5%': '5%',
+  '10%': '10%',
+  '自定义概率（%）': 'Custom rate (%)',
+  '只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。':
+    'Only for low-sample, non-top-ranked candidates on non-high-risk tasks, try another executor with this probability; off by default (0%). It never bypasses hard capability constraints, your explicit choice, budget/concurrency limits, or independent review.',
+  '本次为探索抽样选择该执行者（低样本候选）':
+    'Exploration sampling chose this executor (low-sample candidate).',
   '评分展示已关闭；可在设置中重新开启。': 'Score display is off; re-enable it in Settings.',
   '样本不足，仅参考': 'Insufficient samples; reference only',
   质量覆盖不完整: 'Quality coverage incomplete',
@@ -1052,6 +1073,94 @@ const EN = {
     'The aggregate ledger is behind recent runs; results may be incomplete.',
   '样本已超出历史保留范围，分数来自聚合账本。':
     'Samples exceed history retention; scores come from the aggregate ledger.',
+  /* ── 校准概览（批次 8B，只读观察） ─────────────────── */
+  '校准概览（只读）': 'Calibration overview (read-only)',
+  '只读观察，不会自动改权重、先验或策略。':
+    'Read-only observation; weights, priors, and policy are not changed automatically.',
+  '正在加载校准概览…': 'Loading calibration overview…',
+  '只读观察，不会自动改权重、先验或策略；不新增模型调用或额度消耗。':
+    'Read-only observation; weights, priors, and policy are not changed automatically, and no model calls or quota are consumed.',
+  '样本充足度：暂无样本（未知不估算）。': 'Sample sufficiency: no samples yet (unknown is never estimated).',
+  '样本充足度：{withSamples}/{total} 个 Harness 有样本；置信档 较稳定 {stable} / 初步 {preliminary} / 样本不足 {insufficient}；质量覆盖 {quality}；独立复核覆盖 {review}；平均覆盖维度 {dims}/6。':
+    'Sample sufficiency: {withSamples}/{total} harnesses have samples; confidence stable {stable} / preliminary {preliminary} / insufficient {insufficient}; quality coverage {quality}; independent review coverage {review}; average dimension coverage {dims}/6.',
+  '{harness}：综合 {score} · {confidence} · 有效样本 {nEff} · 覆盖维度 {observed}/6{missing}':
+    '{harness}: overall {score} · {confidence} · effective samples {nEff} · dimension coverage {observed}/6{missing}',
+  '；缺失 {dims}': '; missing {dims}',
+  '先验 vs 实证（只读观察）：': 'Prior vs empirical (read-only):',
+  '{label} 先验权重 {p}/实证权重 {e}': '{label} prior weight {p} / empirical weight {e}',
+  '{harness}：{dims} · {note}': '{harness}: {dims} · {note}',
+  '初步样本下实证权重偏高，注意小样本放大风险（仅观察，不调权）。':
+    'Empirical weight is high for preliminary samples; watch small-sample amplification (observation only; no weight change).',
+  '样本不足，暂不评估权重偏差。': 'Insufficient samples; weight deviation is not evaluated for now.',
+  '初步样本，建议继续观察，不据此调权。':
+    'Preliminary samples; keep observing and do not adjust weights from this.',
+  '样本较充足，暂未见明显小样本放大。':
+    'Samples look sufficient; no obvious small-sample amplification observed.',
+  '探索采样：暂无派活审计样本，未发现探索样本。':
+    'Exploration sampling: no assignment audit samples yet; no exploration samples found.',
+  '探索采样：配置探索率 {rate}，未发现探索样本。':
+    'Exploration sampling: configured rate {rate}; no exploration samples found.',
+  '探索采样：派活 {total} 次，其中探索 {n} 次（{ratio}）；结果 成功 {success} / 失败 {failed} / 被复核拒绝 {rejected} / 待验证 {pending}。':
+    'Exploration sampling: {total} assignment(s), {n} exploratory ({ratio}); outcomes success {success} / failed {failed} / review-rejected {rejected} / pending verification {pending}.',
+  '同桶探索对照：{n} 个桶达到最低样本门槛（仅观察，存在选择偏差，不构成因果）。':
+    'Same-bucket exploration comparison: {n} bucket(s) meet the minimum sample bar (observation only; selection bias; not causal).',
+  '对照：探索或同桶样本不足（每桶至少 {min} 条），暂不比较。':
+    'Comparison: exploration or same-bucket samples are insufficient (at least {min} per bucket); no comparison yet.',
+  '选择偏差警示：探索非随机分配，差异不构成因果，请勿据此调权。':
+    'Selection-bias warning: exploration is not random, differences are not causal, and weights must not be adjusted from this.',
+  '留出对照：正式运行 {formal} 次，trial 留出运行 {trial} 次；trial 仍不进入正式评分。':
+    'Holdout comparison: {formal} formal run(s), {trial} trial holdout run(s); trials still do not enter formal scoring.',
+  '成功率：正式 {formalRate} vs trial {trialRate}（样本量不同，仅参考）。':
+    'Success rate: formal {formalRate} vs trial {trialRate} (different sample sizes; reference only).',
+  '留出对照：无留出样本。运行 trial 基准需由你显式发起并可能消耗真实额度，本页不会自动创建。':
+    'Holdout comparison: no holdout samples. Running a trial baseline requires your explicit action and may consume real quota; this page never creates one automatically.',
+  '费用未知：暂无费用观测（未知不按 0 计）；学校 API 不返回计价，成本结论需谨慎。':
+    'Cost unknown: no cost observations yet (unknown is not treated as 0); the school API does not return pricing, so interpret cost conclusions with caution.',
+  '费用未知占比 {rate}（实测 {measured} / 估算 {estimated} / 未知 {unknown}）；效率维度仅耗时 {durationOnly}/{efficiency} 个 Harness。学校 API 不返回计价，成本结论需谨慎。':
+    'Cost unknown ratio {rate} (measured {measured} / estimated {estimated} / unknown {unknown}); efficiency duration-only for {durationOnly}/{efficiency} harnesses. The school API does not return pricing, so interpret cost conclusions with caution.',
+  '建议/注意': 'Advice / notes',
+  '评分展示已关闭；校准仅汇总历史观测。':
+    'Score display is off; calibration only summarizes historical observations.',
+  '旧记录缺少新字段，按未知处理，不估算。':
+    'Legacy records lack new fields; treated as unknown, never estimated.',
+  '存在版本漂移的历史样本，已按权重折扣处理。':
+    'Historical samples with version drift were discounted by weight.',
+  '聚合账本已过期或读取失败；校准基于可读历史运行派生。':
+    'The aggregate ledger is stale or unreadable; calibration derives from readable run history.',
+  '聚合账本落后于最近运行，历史与账本可能不一致。':
+    'The aggregate ledger is behind recent runs; history and ledger may disagree.',
+  '部分 Harness 已在设置中排除，不参与校准统计。':
+    'Some harnesses are excluded in settings and are not counted in calibration.',
+  '未发现探索样本（探索采样可能未开启或尚未命中）。':
+    'No exploration samples found (exploration sampling may be off or not hit yet).',
+  '选择偏差警示：探索样本非随机分配，对照差异不构成因果。':
+    'Selection-bias warning: exploration samples are not randomly assigned; comparison differences are not causal.',
+  '观察探索比例与配置偏差较大，受样本量与任务结构影响。':
+    'Observed exploration ratio differs from configuration, shaped by sample size and task mix.',
+  '无留出样本；trial 基准需你显式发起并可能消耗额度。':
+    'No holdout samples; a trial baseline requires your explicit action and may consume quota.',
+  '费用未知不按 0 计；学校 API 不返回计价，成本结论需谨慎。':
+    'Unknown cost is not treated as 0; the school API does not return pricing, so interpret cost with caution.',
+  '历史记录读取不完整，只统计可读运行。':
+    'History could not be read in full; only readable runs were counted.',
+  '只读观察：不会自动修改权重、先验、theta 或探索率。':
+    'Read-only observation: weights, priors, theta, and exploration rate are not changed automatically.',
+  '旧记录缺字段按未知处理，不估算；补齐新字段后再纳入评估。':
+    'Legacy fields are treated as unknown and never estimated; fill in new fields before evaluation.',
+  '如计划评估探索效果，需由你显式启用探索采样；本页不会自动开启。':
+    'To evaluate exploration, enable exploration sampling explicitly yourself; this page never turns it on automatically.',
+  '探索或同桶对照样本不足，暂不解读差异。':
+    'Exploration or same-bucket comparison samples are insufficient; differences are not interpreted.',
+  '如需留出对照，请由你显式发起 trial 基准运行（可能消耗真实额度）。':
+    'For a holdout comparison, start a trial baseline explicitly yourself (it may consume real quota).',
+  '成本/效率结论需谨慎，费用未知不当 0。':
+    'Interpret cost/efficiency conclusions with caution; unknown cost is not 0.',
+  '样本不足：继续积累正式运行样本后再评估权重与先验。':
+    'Insufficient samples: keep collecting formal runs before evaluating weights and priors.',
+  '部分 Harness 样本不足，排名仅作参考，不要据此自动调权。':
+    'Some harnesses have insufficient samples; rankings are reference-only and must not trigger automatic weight changes.',
+  '初步样本下实证权重偏高，建议继续观察，暂不调整权重。':
+    'Empirical weight is high for preliminary samples; keep observing and do not adjust weights yet.',
   /* ── 审计（A-410） ─────────────────────────────────── */
   统计与审计: 'Stats and audit',
   审计: 'Audit',
@@ -2916,6 +3025,30 @@ const EN = {
   '未知版本：未探测到版本号，也未做能力自检':
     'Unknown version: no version detected and no capability self-check',
   版本兼容: 'Version compatibility',
+  能力证据: 'Capability evidence',
+  '已确认 {proven} · 声明支持 {declared} · 声明不支持 {absent} · 未验证 {unknown}':
+    '{proven} proven · {declared} declared supported · {absent} declared unsupported · {unknown} unverified',
+  解析提示: 'Parser notes',
+  '结构化事件解析遇到未知 JSON 事件或非 JSON 行时会降级并保留脱敏原始行（见步骤原始输出）':
+    'Structured parsing degrades on unknown JSON events or non-JSON lines, keeps redacted raw lines, and counts them (see step raw output)',
+  '纯文本输出，不做结构化事件降级计数':
+    'Plain-text output; structured event parser degradation is not counted',
+  诊断指引: 'Diagnostics',
+  '未检测到安装：安装后重新检测，或在下方选择安装目录':
+    'Installation not detected: install the CLI and re-detect, or choose its install directory below',
+  '自检失败：检查 CLI 是否可执行，或重新检测': 'Probe failed: check that the CLI is executable, or re-detect',
+  '版本已变化：重新检测能力并运行自检（会真实调用模型）':
+    'Version changed: re-detect capabilities and run the self-check (makes one real model call)',
+  '本地探测版本：尚未做运行时自检，可运行自检确认（会真实调用模型）':
+    'Locally detected version: runtime self-check has not run; run the self-check to confirm (makes one real model call)',
+  '未知版本：未探测到版本号，兼容性未确认':
+    'Unknown version: no version was detected, so compatibility is unconfirmed',
+  '未检测到所需凭据：填写 API Key 或检查它的本地配置':
+    'No required credential detected: enter an API key or check its local configuration',
+  '凭据来源不一致：检查密钥与它自己的凭据库':
+    'Credential sources disagree: check the saved key and the CLI’s own credential store',
+  '运行时自检未通过或只部分通过：查看能力自检说明后重试':
+    'Runtime self-check failed or only partially passed: review the capability self-check details and retry',
 
   /* ── P1-2：多会话并行与跨进程取消 ─────────────────────────── */
   '停止中…': 'Stopping…',
@@ -3249,6 +3382,13 @@ const EN = {
   'Harness 回报的费用': 'Cost reported by the Harness',
   '只有 Token 回报、没有价格数据，费用未知':
     'Only tokens were reported and no pricing data exists; cost is unknown',
+  '未知（API 未返回计价）': 'Unknown (API did not report pricing)',
+  '费用未知（API 未返回计价）': 'Cost unknown (API did not report pricing)',
+  '使用不返回计价的 API（如学校 API）时费用显示未知（API 未返回计价），可用 Token/时长上限控制成本。':
+    'When using an API that does not report pricing (such as a school API), cost is shown as unknown (API did not report pricing); use Token or duration limits to control cost.',
+  '另有 {n} 次费用未知': '{n} additional run(s) had unknown cost',
+  '对比基于运行记录；没有记录的字段显示未知；费用三态为实测/估算/未知，API 未返回计价时显示未知且不显示金额；最多 4 条并排。':
+    'Comparison is based on run records; missing fields are shown as unknown; cost uses measured/estimated/unknown states, and when the API does not report pricing it is shown as unknown with no amount; up to 4 runs side by side.',
   'Codex 回报的 token 用量': 'Token usage reported by Codex',
   'Aider 回报的 token 用量': 'Token usage reported by Aider',
   'Aider 估算的费用，不是账单金额': 'Cost estimated by Aider, not an actual bill',
@@ -4546,6 +4686,229 @@ const EN = {
     'The complex task is using a general multi-step flow for now; retry or change the planner model in Settings.',
   '规划模型暂时不可用，已先用通用多步流程；可在设置里更换规划模型或重试。':
     'The planner model is temporarily unavailable, so a general multi-step plan is used for now; change the planner model in Settings or retry.',
+  '已修复（待验证）': 'Fixed (pending verification)',
+  已接受风险: 'Risk accepted',
+  已豁免: 'Waived',
+  需人工处理: 'Needs human review',
+  '已拒绝，需人工处理': 'Rejected; needs human review',
+  已阻塞: 'Blocked',
+  已阻断: 'Blocked',
+  '处理中…': 'Working…',
+  接受风险: 'Accept risk',
+  '人工标记只记录决定，不改写原复核记录。':
+    'Manual decisions are recorded separately and do not rewrite the original review record.',
+  '规则检查明细（{n}）· verifier=rule-checks': 'Rule check details ({n}) · verifier=rule-checks',
+  校验来源: 'Verifier source',
+  'verifier=rule-checks（确定性规则，不是 Harness）':
+    'verifier=rule-checks (deterministic rules, not a harness)',
+  'checker 参考：样本不足或旧记录未知（不参与排序）':
+    'Checker reference: insufficient samples or unknown for legacy records (not used for ranking)',
+  'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）':
+    'Checker reference: reviewed {reviewed} · passed {passed} · effective findings {effective} · missed signals {missed} (not used for ranking)',
+  复核问题人工处理: 'Review finding decision',
+  自动分配执行者: 'Auto-assigned harness',
+  复核问题状态变化: 'Finding status changed',
+  /* ── 批次 5：接力分工 / 圆桌角色 / 预演自动分配依据 ── */
+  '高级：分工与角色': 'Advanced: roles & handoff',
+  '可选；不填写时保持原有的接力/圆桌行为。':
+    'Optional; leave blank to keep the original relay/roundtable behavior.',
+  目标: 'Objective',
+  交付物: 'Deliverable',
+  交接契约: 'Handoff contract',
+  立场: 'Stance',
+  关注点: 'Focus',
+  '本槽角色（可选）': 'Role for this slot (optional)',
+  本槽要达成的目标: 'What this slot should achieve',
+  '产出什么（可选）': 'What to deliver (optional)',
+  '不能越过什么（可选）': 'Boundaries not to cross (optional)',
+  '交接写什么（可选）': 'What to hand off (optional)',
+  '评审立场（可选）': 'Review stance (optional)',
+  '关注点（可选）': 'Focus area (optional)',
+  当前运行没有参与者名单: 'This run has no participant list',
+  填写了职责的槽位必须写目标: 'A slot with any details filled in must have an objective',
+  '建议 {name}': 'Suggested: {name}',
+  查看分配依据: 'View assignment reasons',
+  '没有能力画像，无法自动分配；请指定执行者':
+    'No capability profile is available, so auto-assignment is not possible; specify an executor',
+  '没有符合条件的候选执行者；请指定执行者':
+    'No candidate executor meets the requirements; specify an executor',
+  /* ── 批次 6A：ContextSlice 摘要 + 只读协作时间线 ── */
+  协作时间线: 'Collaboration timeline',
+  '仅显示最近 {shown} 条（共 {n} 条）。': 'Showing the latest {shown} of {n} entries.',
+  '共 {n} 条': '{n} entries',
+  '包含 {n} 项来源': '{n} sources included',
+  '省略 {m} 项': '{m} omitted',
+  协作时间线读取失败: 'Could not load the collaboration timeline',
+  原始上下文记录: 'Raw context record',
+  '复核问题：共 {n} 条，待处理 {open}，需人工处理 {needs}。':
+    'Findings: {n} total, {open} open, {needs} need human review.',
+  '实际 {n} 字': '{n} chars used',
+  已自动分配执行者: 'Auto-assigned an executor',
+  '暂无协作时间线记录。': 'No collaboration timeline entries yet.',
+  来源摘要: 'Source digest',
+  '正在读取协作时间线…': 'Loading collaboration timeline…',
+  没有可用执行者: 'No executor is available',
+  直接依赖: 'Direct dependencies',
+  省略的来源: 'Omitted sources',
+  看到的来源: 'Sources included',
+  知识交接: 'Knowledge handoff',
+  合并: 'Merger',
+  等待同一执行者: 'Waiting for the same executor',
+  等待执行槽: 'Waiting for an execution slot',
+  这一步实际看到了什么: 'What this step actually saw',
+  '预算 {n} 字': 'Budget {n} chars',
+  '（候选 {n} 个）': '({n} candidates)',
+  系统: 'System',
+  待开始: 'Pending',
+  复核通过: 'Review passed',
+  要求修改: 'Changes requested',
+  复核拒绝: 'Review rejected',
+  规划中: 'Planning',
+  复核中: 'Reviewing',
+  验证中: 'Verifying',
+  汇总中: 'Synthesizing',
+  等待人工处理: 'Waiting for human review',
+  任务要求: 'Task requirements',
+  交接摘要: 'Handoff summary',
+  材料清单: 'Material list',
+  产物清单: 'Artifact list',
+  复核意见: 'Review feedback',
+  写保护提示: 'Write guard',
+  整体目标与约束: 'Overall goal and constraints',
+  预期产出: 'Expected output',
+  输出摘要: 'Output digest',
+  验收标准与规则: 'Acceptance criteria and rules',
+  命令约束: 'Command constraints',
+  来源索引: 'Source index',
+  其他上下文: 'Other context',
+  必须保留: 'Required',
+  验证条目优先: 'Verified entries first',
+  相关交接: 'Relevant handoff',
+  '材料索引（不含正文）': 'Material index (no content)',
+  只给引用路径: 'References only',
+  '预算不足，已压缩': 'Summarized to fit budget',
+  任务原文: 'Original task',
+  验收要求: 'Acceptance requirements',
+  '验收标准/规则': 'Acceptance criteria/rules',
+  每来源摘要: 'Per-source digest',
+  任务摘要: 'Task summary',
+  整体约束: 'Global constraints',
+  写保护: 'Write guard',
+  续跑上下文: 'Continuation context',
+  重复内容: 'Duplicate content',
+  未提供: 'Not provided',
+  保持复核独立性: 'Omitted to keep reviewer independence',
+  预算不足: 'Budget exhausted',
+  超出条数上限: 'Over item limit',
+  已压缩为摘要: 'Summarized',
+  改为引用文件: 'Changed to a file reference',
+  重复内容已合并: 'Merged duplicate',
+  未放入: 'Not included',
+  /* ── 批次 6B：受控插话/纠偏（steer）最小版本 ── */
+  '插话（下一步生效）': 'Steer (applies next step)',
+  '只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。':
+    'Applies only when the next step starts and never interrupts the current step; to adjust immediately, send a follow-up with the input below.',
+  作用范围: 'Applies to',
+  插话内容: 'Steering instruction',
+  '补充要求（最多 2000 字）': 'Additional instruction (up to 2000 chars)',
+  排队插话: 'Queue steer',
+  接下来的步骤: 'Upcoming steps',
+  '排队 {queued} 条 · 已应用 {applied} 条': '{queued} queued · {applied} applied',
+  '排队 {queued} 条': '{queued} queued',
+  '已应用 {applied} 条': '{applied} applied',
+  已丢弃: 'Discarded',
+  已失效: 'Expired',
+  指定步骤: 'Selected step',
+  插话记录: 'Steering log',
+  '已排队，将在下一步开始时生效': 'Queued; it will take effect when the next step starts',
+  请先写下要补充的要求: 'Enter the steering instruction first',
+  '插话内容最多 2000 字': 'Steering text must be at most 2000 characters.',
+  插话排队: 'Steer queued',
+  插话已应用: 'Steer applied',
+  节点插话: 'Node steer',
+  /* ── 批次 6C：结果并排对比增强 ─────────────────────────── */
+  '选择要对比的运行（2–4 条）': 'Choose 2–4 runs to compare',
+  选择要对比的运行: 'Choose runs to compare',
+  '已选 {n}/4': '{n}/4 selected',
+  '最多对比 4 条运行。': 'You can compare at most 4 runs.',
+  '至少选择 2 条运行进行对比。': 'Select at least 2 runs to compare.',
+  '对比 {n} 条运行': 'Comparing {n} runs',
+  '对比基于运行记录；没有记录的字段显示未知；最多 4 条并排。':
+    'Comparison is based on run records; missing fields show as unknown; up to 4 runs side by side.',
+  '运行 {label}：{title}': 'Run {label}: {title}',
+  失败分类: 'Failure categories',
+  结论摘要: 'Conclusion summary',
+  '按任务/步骤对齐': 'Aligned by task / step',
+  '按任务/步骤对齐：没有可显示的行。': 'Aligned by task / step: no rows to show.',
+  '任务/步骤': 'Task / step',
+  '任务/步骤过多，仅显示前 {n} 行。': 'Too many tasks/steps; showing the first {n} rows only.',
+  '步骤 {n} 步': '{n} step(s)',
+  '产物 {n} 项': '{n} artifact(s)',
+  缺失: 'Missing',
+  '复核：{verdict}': 'Review: {verdict}',
+  '（非独立）': ' (not independent)',
+  '{passed}/{total}（{percent}%）': '{passed}/{total} ({percent}%)',
+  '{n} 项': '{n} item(s)',
+  '产物差异（路径与哈希）': 'Artifact differences (paths and hashes)',
+  '只比较产物路径与哈希，不读取文件内容。':
+    'Only artifact paths and hashes are compared; file contents are not read.',
+  '没有可比较的产物记录。': 'No artifact records to compare.',
+  '产物差异：{n} 项（一致 {same} · 不同 {different} · 仅部分 {partial} · 哈希未知 {unknown}）':
+    'Artifact differences: {n} item(s) (same {same} · different {different} · partial {partial} · hash unknown {unknown})',
+  '缺失：{labels}': 'Missing: {labels}',
+  '产物条目过多，已截断。': 'Too many artifact items; truncated.',
+  '各运行的结论文本一致。': 'All runs have the same conclusion text.',
+  '{from} → {to}：结论一致': '{from} → {to}: conclusions match',
+  '{from} → {to}：新增 {added} 行，删除 {removed} 行{cut}':
+    '{from} → {to}: {added} line(s) added, {removed} removed{cut}',
+  '结论差异过长，已截断。': 'Conclusion diff is too long; truncated.',
+  同题族运行: 'Related runs',
+  '根据同话题、同分支族、同提示词或同模板版本推荐；只包含元数据。':
+    'Recommended by same topic, branch family, prompt or workflow version; metadata only.',
+  '（无标题）': '(untitled)',
+  加入对比: 'Add to compare',
+  '没有发现可加入的同题族运行。': 'No related runs are available to add.',
+  '内容较多，已按上限截断显示。': 'Content is large and was truncated at the limit.',
+  计费: 'Billing',
+  限流: 'Rate limit',
+  网络: 'Network',
+  未就绪: 'Not ready',
+  预算耗尽: 'Budget exceeded',
+  预算暂停: 'Budget paused',
+  空输出: 'Empty output',
+  内容不同: 'Different content',
+  仅部分运行有: 'Only some runs have it',
+  哈希未知: 'Hash unknown',
+  同话题: 'Same topic',
+  同分支族: 'Same branch family',
+  同提示词: 'Same prompt',
+  同模板版本: 'Same workflow version',
+  /* ── 批次 7：工作区隔离与合并冲突 ───────────────────────── */
+  工作区隔离: 'Workspace isolation',
+  写文件任务目录: 'Writing-task workspace',
+  '共享工作目录（默认）': 'Shared workspace (default)',
+  每个写文件任务独立目录: 'Separate directory per writing task',
+  '这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的 .icolink/tasks 下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。':
+    'This opt-in option is off by default. Only when enabled do writing maker tasks get a separate directory under .icolink/tasks inside the authorized workspace root, merged by path when the run finishes. It is a file visibility and conflict-control mechanism, not an OS security sandbox (sandbox is configured separately above); isolated directories are never deleted automatically and conflicts are handed to a human.',
+  '隔离：{n} 项变更': 'Isolated: {n} change(s)',
+  '{n} 个冲突': '{n} conflict(s)',
+  '跳过 {n} 项': '{n} skipped',
+  合并冲突: 'Merge conflicts',
+  '{n} 个待处理': '{n} pending',
+  保留基线: 'Keep baseline',
+  采用任务结果: 'Accept task result',
+  重叠写入: 'Overlapping write',
+  基线已变化: 'Baseline changed',
+  目标路径不安全: 'Unsafe target path',
+  任务文件缺失: 'Task file missing',
+  任务文件已变化: 'Task file changed',
+  合并失败: 'Merge failed',
+  回滚未完成: 'Rollback incomplete',
+  其他冲突: 'Other conflict',
+  '另一任务：{id}': 'Other task: {id}',
+  '冲突不会自动覆盖；请选择保留基线、采用任务结果或标记已处理。工作区隔离只是文件可见范围与冲突控制，不是安全沙箱。':
+    'Conflicts are never overwritten automatically. Choose keep baseline, accept task result, or mark resolved. Workspace isolation is file visibility and conflict control, not a security sandbox.',
+  已记录: 'Recorded',
 };
 
 let locale = 'zh';

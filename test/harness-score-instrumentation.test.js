@@ -11,7 +11,7 @@ import { normalizeStepUsage } from '../src/usage-normalize.js';
 import { finishStep } from '../src/orchestrator/step-finish.js';
 import { Store } from '../src/store.js';
 import { ConfigStore } from '../src/config.js';
-import { Orchestrator } from '../src/orchestrator.js';
+import { Orchestrator, assignmentScoresFor } from '../src/orchestrator.js';
 import { ScoreLedger } from '../src/harness-score/ledger.js';
 import { createTaskReviewer, createQualityReviewer } from '../src/orchestrator/lead-review.js';
 import { participantCount } from '../public/run-views.js';
@@ -255,16 +255,17 @@ test('角色标签：复核 checker、质量评审 verifier、汇总 synthesizer
   assert.equal(old.steps[0].role, 'worker');
 });
 
-test('设置 empiricalScoring 严格白名单与默认只读展示', (t) => {
+test('设置 empiricalScoring 严格白名单与默认 assist（显式 off 保留、旧配置一次性迁移）', (t) => {
   const dir = tmpDir(t);
   const config = new ConfigStore(path.join(dir, 'config.json'), path.join(dir, 'capabilities.json'));
   assert.deepEqual(config.settings.empiricalScoring, {
     enabled: true,
-    assignInfluence: 'off',
+    assignInfluence: 'assist',
     halfLifeDays: 30,
     thetaPrior: 4,
     resetAt: '',
     excludeHarnesses: [],
+    explorationRate: 0,
   });
   config.updateSettings({
     empiricalScoring: {
@@ -279,15 +280,17 @@ test('设置 empiricalScoring 严格白名单与默认只读展示', (t) => {
   });
   assert.deepEqual(config.settings.empiricalScoring, {
     enabled: true,
-    assignInfluence: 'off',
+    assignInfluence: 'assist',
     halfLifeDays: 30,
     thetaPrior: 4,
     resetAt: '',
     excludeHarnesses: ['codex', 'dsh'],
+    explorationRate: 0,
   });
   config.updateSettings({
     empiricalScoring: {
       enabled: false,
+      assignInfluence: 'off',
       halfLifeDays: 5,
       thetaPrior: 99,
       resetAt: '2026-12-27T00:00:00.000Z',
@@ -300,7 +303,64 @@ test('设置 empiricalScoring 严格白名单与默认只读展示', (t) => {
     thetaPrior: 12,
     resetAt: '2026-12-27T00:00:00.000Z',
     excludeHarnesses: [],
+    explorationRate: 0,
   });
+  // v1 旧配置里被强制写死的 off 是旧默认值，加载时一次性迁移为 assist；
+  // v2 配置里用户显式保存的 off 原样保留。
+  const legacyDir = tmpDir(t, 'icolink-instr-legacy-');
+  const legacyFile = path.join(legacyDir, 'config.json');
+  fs.writeFileSync(
+    legacyFile,
+    JSON.stringify({ version: 1, settings: { empiricalScoring: { enabled: true, assignInfluence: 'off' } } }),
+  );
+  const legacy = new ConfigStore(legacyFile, path.join(legacyDir, 'capabilities.json'));
+  assert.equal(legacy.settings.empiricalScoring.assignInfluence, 'assist');
+  assert.equal(JSON.parse(fs.readFileSync(legacyFile, 'utf8')).version, 2);
+  const explicitOffFile = path.join(legacyDir, 'config-off.json');
+  fs.writeFileSync(
+    explicitOffFile,
+    JSON.stringify({ version: 2, settings: { empiricalScoring: { enabled: true, assignInfluence: 'off' } } }),
+  );
+  const explicitOff = new ConfigStore(explicitOffFile, path.join(legacyDir, 'capabilities.json'));
+  assert.equal(explicitOff.settings.empiricalScoring.assignInfluence, 'off');
+});
+
+test('B05：assist 默认读取评分卡并按任务类别缓存，off/关闭时不读历史与账本', () => {
+  let reads = 0;
+  const core = {
+    store: { historyRuns: () => ({ runs: [], degraded: false }) },
+    config: {
+      settings: { empiricalScoring: { enabled: true, assignInfluence: 'assist' } },
+      capabilityProfiles: () => ({}),
+    },
+    scoreLedger: {
+      read: () => {
+        reads += 1;
+        return { ok: true, stats: new Map(), meta: { updatedAt: '' } };
+      },
+    },
+  };
+  const cache = new Map();
+  assignmentScoresFor(core, { settings: core.config.settings, cache });
+  assignmentScoresFor(core, { settings: core.config.settings, cache });
+  assert.equal(reads, 1, '同一任务类别在本次运行内只读一次评分卡');
+  reads = 0;
+  const cached = { alpha: { scoreLower: 82, confidence: 'stable' } };
+  assert.equal(
+    assignmentScoresFor(core, { settings: core.config.settings, cache: new Map([['', cached]]) }),
+    cached,
+  );
+  assert.equal(reads, 0, '命中缓存时不再读取');
+  const off = assignmentScoresFor(core, {
+    settings: { empiricalScoring: { enabled: true, assignInfluence: 'off' } },
+  });
+  assert.deepEqual(off, {});
+  assert.equal(reads, 0, 'off 时完全不读历史/账本');
+  const disabled = assignmentScoresFor(core, {
+    settings: { empiricalScoring: { enabled: false, assignInfluence: 'assist' } },
+  });
+  assert.deepEqual(disabled, {});
+  assert.equal(reads, 0, '关闭评分时不读历史/账本');
 });
 
 function benchOrchestrator(t, { execute, scoreLedger, settings = {} }) {

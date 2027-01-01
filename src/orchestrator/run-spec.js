@@ -25,8 +25,26 @@ import { sanitizeThreadRefs } from '../thread-refs.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd, isIsolatedSimpleCwd, resolveExistingDir } from '../security.js';
 import { buildCrossProjectPrompt } from './prompts.js';
+import { sanitizeRelaySegments, sanitizeRoundtableRoles } from '../collab-inputs.js';
 import { RunBudget } from '../budget.js';
 import { pickBudgetProject, resolveEffectiveBudget } from '../budget-preflight.js';
+import { normalizeWorkspaceIsolation } from '../workspace-isolation-policy.js';
+
+/** 运行输入显式给的隔离模式非法时 400；未给时继承设置（默认 shared）。 */
+function resolveWorkspaceIsolation(input, config) {
+  const raw = input?.workspaceIsolation;
+  if (raw === undefined || raw === null) {
+    return normalizeWorkspaceIsolation(config.settings?.workspaceIsolation);
+  }
+  if (raw !== 'shared' && raw !== 'task') {
+    throw new HttpError(
+      400,
+      'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+      'workspace_isolation_invalid',
+    );
+  }
+  return raw;
+}
 
 /**
  * 参与者：名单去重截断、转译端点检查、安装状态、本次模型覆盖。
@@ -374,11 +392,27 @@ export function buildRunSpec(input, deps) {
     prompt: scope.prompt,
   });
   const runtime = resolveRuntime(input, prepared.effective);
+  const participantIds = prepared.effective.map((item) => item.id);
+  const relaySegments = sanitizeRelaySegments(input.relaySegments, participantIds);
+  if (relaySegments.length && scope.mode !== 'relay') {
+    throw new HttpError(400, 'relaySegments 只能用于接力（relay）模式', 'relay_segments_mode_invalid');
+  }
+  const roundtableRoles = sanitizeRoundtableRoles(input.roundtableRoles, participantIds);
+  if (roundtableRoles.length && scope.mode !== 'roundtable') {
+    throw new HttpError(
+      400,
+      'roundtableRoles 只能用于圆桌（roundtable）模式',
+      'roundtable_roles_mode_invalid',
+    );
+  }
   return {
     harnesses,
     ...scope,
     ...prepared,
     ...runtime,
+    relaySegments,
+    roundtableRoles,
+    workspaceIsolation: resolveWorkspaceIsolation(input, config),
     crossProject,
     dependsOn,
     thread: resolveThread(input),

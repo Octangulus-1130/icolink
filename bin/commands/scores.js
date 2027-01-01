@@ -4,6 +4,7 @@
  *                  [--from ISO] [--to ISO] [--project prj_x] [--source auto|derived|aggregate]
  *                  [--includeTrials 0|1] [--json]
  *   icolink scores explain <harness> [同上筛选] [--json]
+ *   icolink scores calibration|calibrate [同上筛选] [--json]   （只读校准/评估报告）
  *
  * 与服务层共用 validateScoreQuery / scorecardForCore / explainForCore；
  * --json 时 stdout 只有纯 JSON，提示与错误一律走 stderr。
@@ -11,7 +12,12 @@
 
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
-import { explainForCore, scorecardForCore, validateScoreQuery } from '../../src/harness-score/service.js';
+import {
+  calibrationForCore,
+  explainForCore,
+  scorecardForCore,
+  validateScoreQuery,
+} from '../../src/harness-score/service.js';
 
 function fail(message) {
   console.error(message);
@@ -129,11 +135,85 @@ function printExplain(explain) {
   for (const note of explain.notes || []) console.log(`· ${note}`);
 }
 
+function printCalibration(cal) {
+  console.log(
+    `icolink scores calibration · 最近 ${cal.scope?.days ?? 30} 天 · 策略 ${cal.policyVersion} · 只读观察（不会自动改权重/先验）`,
+  );
+  if (cal.disabled) console.log('评分展示已关闭；仅汇总历史观测。');
+  const ov = cal.samples?.overall || {};
+  if (ov.unknown) {
+    console.log('样本充足度: 暂无样本（无样本或旧记录缺字段，按未知处理，不估算）');
+  } else {
+    console.log(
+      `样本充足度: ${ov.harnessesWithSamples}/${ov.harnesses} 个 Harness 有样本 · 有效样本合计 ${ov.nEff} · 置信档 较稳定 ${ov.confidenceCounts.stable} / 初步 ${ov.confidenceCounts.preliminary} / 样本不足 ${ov.confidenceCounts.insufficient} · 质量覆盖 ${pct(ov.qualityCoverage)} · 独立复核覆盖 ${pct(ov.reviewCoverage)}`,
+    );
+  }
+  for (const item of (cal.samples?.byHarness || []).slice(0, 8)) {
+    const missing = (item.dimensionsMissing || []).map((dim) => `${dim.label}(${dim.reason})`).join('、');
+    console.log(
+      `  ${item.harnessId}: 综合 ${scoreText(item.score)}（${scoreText(item.scoreLower)}–${scoreText(item.scoreUpper)}）· ${confidenceText(item.confidence)} · 有效 ${item.nEff ?? '未知'} · 覆盖维度 ${item.dimensionsObserved}/${ov.dimensionsTotal || 6}${missing ? ` · 缺失 ${missing}` : ''}`,
+    );
+  }
+  console.log('先验 vs 实证（只读观察，不自动改权重）:');
+  for (const item of (cal.priorVsEmpirical?.harnesses || []).slice(0, 8)) {
+    const dims = (item.dims || [])
+      .filter((dim) => dim.known)
+      .map((dim) => `${dim.label} 先验${pct(dim.priorWeight)}/实证${pct(dim.empiricalWeight)}`)
+      .join(' ');
+    console.log(
+      `  ${item.harnessId}: 综合 ${scoreText(item.score)}（${scoreText(item.scoreLower)}–${scoreText(item.scoreUpper)}）· ${confidenceText(item.confidence)} · ${dims || '无已知维度'} · ${item.smallSample?.note || ''}`,
+    );
+  }
+  if (cal.priorVsEmpirical?.policyVersions?.length) {
+    console.log(
+      `  策略版本分组: ${cal.priorVsEmpirical.policyVersions
+        .map((item) => `${item.policyVersion}×${item.count}`)
+        .join('、')}`,
+    );
+  }
+  console.log(`探索采样: ${cal.exploration?.note || ''}`);
+  if (cal.exploration?.available) {
+    const o = cal.exploration.outcomes || {};
+    console.log(
+      `  派活 ${cal.exploration.totalAssignments} · 探索 ${cal.exploration.explorationCount}（${pct(cal.exploration.explorationRatio)}）· 结果 成功 ${o.success} / 失败 ${o.failed} / 被复核拒绝 ${o.rejected} / 待验证 ${o.pendingVerification}`,
+    );
+    console.log(`  对照: ${cal.exploration.comparison?.note || ''}`);
+    for (const bucket of (cal.exploration.comparison?.buckets || []).slice(0, 6)) {
+      console.log(
+        `    ${bucket.bucket}: 探索 n=${bucket.exploratory.n} 成功率 ${pct(bucket.exploratory.successRate)} vs 非探索 n=${bucket.nonExploratory.n} 成功率 ${pct(bucket.nonExploratory.successRate)}（Δ ${pct(bucket.delta)}）`,
+      );
+    }
+  }
+  console.log(`留出对照: ${cal.holdout?.note || ''}`);
+  if (cal.holdout?.available) {
+    console.log(
+      `  正式 ${cal.holdout.formalCount} 次（成功率 ${pct(cal.holdout.formal?.successRate)}）· trial ${cal.holdout.trialCount} 次（成功率 ${pct(cal.holdout.trial?.successRate)}）；trial 不进入正式评分`,
+    );
+  }
+  console.log(`费用未知覆盖: ${cal.costCoverage?.note || ''}`);
+  if (cal.costCoverage?.available) {
+    console.log(
+      `  观测 ${cal.costCoverage.observations} · 实测 ${cal.costCoverage.measured} · 估算 ${cal.costCoverage.estimated} · 未知 ${cal.costCoverage.unknown}（${pct(cal.costCoverage.unknownRate)}）· 效率仅耗时 Harness ${cal.costCoverage.durationOnlyHarnesses}/${cal.costCoverage.efficiencyHarnesses}`,
+    );
+  }
+  console.log('建议/注意:');
+  for (const item of cal.bias || []) console.log(`  [${item.level || 'info'}] ${item.text}`);
+  for (const item of cal.advice || []) console.log(`  [建议] ${item.text}`);
+  for (const note of (cal.notes || []).slice(0, 8)) console.log(`· ${note}`);
+}
+
 export async function commandScores(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
   const explainMode = rest[0] === 'explain';
-  if (rest.length && !explainMode) {
-    fail('用法：icolink scores [--harness id] ... 或 icolink scores explain <harness>');
+  const calibrationMode = rest[0] === 'calibration' || rest[0] === 'calibrate';
+  if (rest.length && !explainMode && !calibrationMode) {
+    fail(
+      '用法：icolink scores [--harness id] ... 或 icolink scores explain <harness> 或 icolink scores calibration',
+    );
+    return;
+  }
+  if (calibrationMode && rest.length > 1) {
+    fail('icolink scores calibration 不接受额外位置参数');
     return;
   }
   const harnessId = explainMode ? rest[1] || flagText(flags, 'harness') : '';
@@ -160,6 +240,12 @@ export async function commandScores(argv, { parseArgs }) {
     return;
   }
   try {
+    if (calibrationMode) {
+      const calibration = calibrationForCore(core, validated.query);
+      if (flags.json) console.log(JSON.stringify({ calibration }, null, 2));
+      else printCalibration(calibration);
+      return;
+    }
     if (explainMode) {
       const explain = explainForCore(core, harnessId, validated.query);
       if (flags.json) console.log(JSON.stringify({ explain }, null, 2));

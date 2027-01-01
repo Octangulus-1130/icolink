@@ -57,25 +57,46 @@ export function finishStep({
     // 累进这次运行的账。中途熔断按增量实时入账过，这里只补尚未入账的剩余部分：
     // 否则同一份累计快照会在步骤结束时被再加一遍。
     if (result.usage) {
-      const usage = result.usage;
+      const rawUsage = result.usage;
+      const usage = normalizeStepUsage(rawUsage);
       let tokens = usage.tokens;
       let costUsd = usage.costUsd;
       if (usageApplied && typeof usageApplied === 'object') {
-        const tokenN = tokens === null || tokens === undefined ? NaN : Number(tokens);
-        tokens =
-          Number.isFinite(tokenN) && tokenN >= 0
-            ? Math.max(0, Math.round(tokenN) - (Number(usageApplied.tokens) || 0))
-            : null;
-        const costN = costUsd === null || costUsd === undefined ? NaN : Number(costUsd);
-        costUsd =
-          Number.isFinite(costN) && costN >= 0
-            ? Math.max(0, Number((costN - (Number(usageApplied.costUsd) || 0)).toFixed(6)))
-            : null;
-        if (!tokens) tokens = null;
-        if (!costUsd) costUsd = null;
+        // 中途熔断按增量实时入账过，这里只补尚未入账的剩余部分；
+        // 流式守卫从未上报过（seen=false）时保留完整值（含真实 0）。
+        if (tokens !== null) {
+          const tokensSeen =
+            typeof usageApplied.tokensSeen === 'boolean'
+              ? usageApplied.tokensSeen
+              : Number(usageApplied.tokens) > 0;
+          const applied = Number.isFinite(Number(usageApplied.tokens)) ? Number(usageApplied.tokens) : 0;
+          if (tokensSeen) {
+            const remainder = Math.max(0, Math.round(tokens) - Math.round(applied));
+            tokens = remainder > 0 ? remainder : null;
+          }
+        }
+        if (costUsd !== null) {
+          const costSeen =
+            typeof usageApplied.costSeen === 'boolean'
+              ? usageApplied.costSeen
+              : Number(usageApplied.costUsd) > 0;
+          const applied = Number.isFinite(Number(usageApplied.costUsd)) ? Number(usageApplied.costUsd) : 0;
+          if (costSeen) {
+            const remainder = Math.max(0, Number((costUsd - applied).toFixed(6)));
+            costUsd = remainder > 0 ? remainder : null;
+          }
+        }
       }
       if (!usageApplied || tokens !== null || costUsd !== null) {
-        budget.addUsage({ ...usage, tokens, costUsd });
+        budget.addUsage({
+          ...rawUsage,
+          tokens,
+          costUsd,
+          source: usage.tokensSource,
+          costSource: usage.costSource,
+          note: typeof rawUsage.note === 'string' ? rawUsage.note : '',
+          costNote: typeof rawUsage.costNote === 'string' ? rawUsage.costNote : '',
+        });
       }
     }
     syncBudget();

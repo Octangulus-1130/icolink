@@ -46,6 +46,8 @@ import { createApprovalCards } from './controllers/approval-cards.js';
 import { createAskUserCards } from './controllers/ask-user-cards.js';
 import { createInboxController } from './controllers/inbox.js';
 import { createBlackboardSummary } from './controllers/blackboard-summary.js';
+import { createCollabTimeline } from './controllers/collab-timeline.js';
+import { createSteerController } from './controllers/steer.js';
 
 let ui, state, store, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
@@ -90,6 +92,8 @@ let approvalCards = null,
   askUserCards = null,
   inboxController = null,
   blackboardSummary = null,
+  collabTimeline = null,
+  steerController = null,
   plannerOnboardingController = null;
 let currentView = '',
   switchingView = false;
@@ -641,6 +645,8 @@ function createViewControllers() {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
       askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
+      collabTimeline?.show(run?.id || '', run);
+      steerController?.show(run);
       refreshInboxOnRunChange(run);
     },
     harnessLabel,
@@ -649,6 +655,9 @@ function createViewControllers() {
       askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
       blackboardSummary?.refresh?.({ force: true });
+      collabTimeline?.show(run?.id || '', run);
+      collabTimeline?.refresh?.({ force: true });
+      steerController?.show(run);
       refreshInboxOnRunChange(run);
     },
     notify: toast,
@@ -760,6 +769,8 @@ function createViewControllers() {
       approvalCards?.clear?.();
       askUserCards?.clear?.();
       blackboardSummary?.clear?.();
+      collabTimeline?.clear?.();
+      steerController?.clear?.();
       workbenchController?.onRunCleared?.();
     },
     onStreamStart: (runId) => workbenchController?.onStreamStart?.(runId),
@@ -835,6 +846,22 @@ function createViewControllers() {
       if (!opened) toast(t('当前没有可定位的节点'), 'error');
     },
   });
+  collabTimeline = createCollabTimeline({
+    host: document.getElementById('collab-timeline'),
+    request: api,
+  });
+  steerController = createSteerController({
+    host: document.getElementById('steer-box'),
+    request: api,
+    notify: toast,
+    errorText: errText,
+    onAppliedRun: (run) => {
+      if (run?.id && state.run?.id === run.id && runViewController?.applyRun) {
+        runViewController.applyRun(run);
+      }
+    },
+  });
+  steerController.bind();
   inboxController = createInboxController({
     request: api,
     notify: toast,

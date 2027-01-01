@@ -13,6 +13,7 @@
 
 import { TASK_STATUS, isSatisfied, isTerminal } from './schema.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from './review.js';
+import { sanitizeAssignmentAudit } from './assignment-audit.js';
 
 export class TaskGraph {
   #byId = new Map();
@@ -330,6 +331,20 @@ export class TaskGraph {
         // 是否被条件跳过。与「完成」共用状态，但界面上要分开显示：
         // 一个「跳过了」的节点和「做完了」的节点看起来一样会误导。
         skipped: task.skipped === true,
+        // 批次 7：隔离声明与任务工作区记录（只相对路径；dir 不在这里）。
+        ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+        ...(task.kind ? { kind: task.kind } : {}),
+        ...(task.role ? { role: task.role } : {}),
+        ...(task.riskLevel ? { riskLevel: task.riskLevel } : {}),
+        workspace: task.workspace
+          ? {
+              ...task.workspace,
+              copied: [...(task.workspace.copied || [])],
+              skipped: (task.workspace.skipped || []).map((item) => ({ ...item })),
+              changeSet: (task.workspace.changeSet || []).map((item) => ({ ...item })),
+              conflicts: (task.workspace.conflicts || []).map((item) => ({ ...item })),
+            }
+          : null,
         status: task.status,
         attempts: task.attempts,
         needsHuman: Boolean(task.needsHuman),
@@ -370,6 +385,8 @@ export class TaskGraph {
         reviews: sanitizeReviewHistory(task.reviews),
         // 分配理由：事后问「为什么这活派给了它」时，这是唯一能回答的字段。
         assignmentReasons: [...(task.assignmentReasons || [])],
+        // 批次 8A：有界派活审计随图快照落盘（旧任务缺省为空数组）。
+        assignmentAudit: sanitizeAssignmentAudit(task.assignmentAudit),
         output: String(task.output || '').slice(0, 4000),
       })),
     };

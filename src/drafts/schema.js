@@ -5,6 +5,7 @@ import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { DEFAULT_REVIEW_INDEPENDENCE, normalizeReviewIndependence } from '../task-graph/review.js';
 import { WHEN_OPS, isSafePattern } from '../task-graph/schema.js';
 import { normalizeAskUserSpec } from '../ask-user.js';
+import { nonNegativeNumberOrNull } from '../measure.js';
 
 export const DRAFT_ID_RE = /^drf_[a-z0-9]{8,16}$/;
 export const THREAD_ID_RE = /^(thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/;
@@ -604,6 +605,10 @@ export function normalizeDefaults(raw) {
     synthesize: source.synthesize !== false,
     timeoutSec: Number.isFinite(timeout) && timeout > 0 ? intOr(timeout, 10, 3600, 0) : 0,
     budget: normalizeBudget(source.budget),
+    // 批次 7：草稿计划可保留工作区隔离覆盖（仅合法值；旧草稿缺省不补）。
+    ...(source.workspaceIsolation === 'task' || source.workspaceIsolation === 'shared'
+      ? { workspaceIsolation: source.workspaceIsolation }
+      : {}),
   };
 }
 
@@ -693,16 +698,29 @@ function normalizeRationale(raw) {
 function normalizePlanner(raw) {
   if (!isObj(raw)) return null;
   const usage = isObj(raw.usage)
-    ? {
-        tokens: Number.isFinite(Number(raw.usage.tokens)) ? Number(raw.usage.tokens) : null,
-        costUsd: Number.isFinite(Number(raw.usage.costUsd)) ? Number(raw.usage.costUsd) : null,
-        tokensSource: ['measured', 'estimated', 'unknown'].includes(raw.usage.tokensSource)
+    ? (() => {
+        const tokens = nonNegativeNumberOrNull(raw.usage.tokens, 1e12);
+        const tokensSourceRaw = ['measured', 'estimated', 'unknown'].includes(raw.usage.tokensSource)
           ? raw.usage.tokensSource
-          : 'unknown',
-        costSource: ['measured', 'estimated', 'unknown'].includes(raw.usage.costSource)
+          : raw.usage.source === 'measured' || raw.usage.source === 'estimated'
+            ? raw.usage.source
+            : 'unknown';
+        const rawCostSource = ['measured', 'estimated', 'unknown'].includes(raw.usage.costSource)
           ? raw.usage.costSource
-          : 'unknown',
-      }
+          : raw.usage.source === 'measured' || raw.usage.source === 'estimated'
+            ? raw.usage.source
+            : 'unknown';
+        const rawCost = nonNegativeNumberOrNull(raw.usage.costUsd, 1e6);
+        const legacyTokenOnlyZero = !raw.usage.costSource && rawCost === 0 && tokens !== null && tokens > 0;
+        const costUsd =
+          rawCostSource !== 'unknown' && rawCost !== null && !legacyTokenOnlyZero ? rawCost : null;
+        return {
+          tokens: tokens !== null ? tokens : null,
+          costUsd,
+          tokensSource: tokens !== null ? tokensSourceRaw : 'unknown',
+          costSource: costUsd !== null ? rawCostSource : 'unknown',
+        };
+      })()
     : null;
   const fallback = isObj(raw.fallback)
     ? {

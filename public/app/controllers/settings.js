@@ -753,9 +753,47 @@ function fillEventsSettings(ui, settings) {
   }
 }
 
+function syncExplorationCustomField(ui) {
+  if (!ui.setScoreExploreCustomField) return;
+  ui.setScoreExploreCustomField.hidden = ui.setScoreExplorePreset?.value !== 'custom';
+}
+
+function explorationRateFromSettings(settings) {
+  const rate = Number(settings?.empiricalScoring?.explorationRate);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 0.5 ? rate : 0;
+}
+
+function explorationRateFromForm(ui) {
+  const preset = ui.setScoreExplorePreset?.value || '0';
+  if (preset === 'custom') {
+    const pct = Number(String(ui.setScoreExploreCustom?.value ?? '').trim());
+    if (!Number.isFinite(pct) || pct <= 0) return 0;
+    // 百分比 → 0..0.5 概率，保留 4 位小数；上限 50% 与服务端一致。
+    return Math.round(Math.min(50, pct) * 100) / 10000;
+  }
+  const rate = Number(preset);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 0.5 ? rate : 0;
+}
+
+function fillScoringSettings(ui, settings) {
+  if (ui.setScoreAssign) {
+    ui.setScoreAssign.value = settings?.empiricalScoring?.assignInfluence === 'off' ? 'off' : 'assist';
+  }
+  if (ui.setScoreExplorePreset) {
+    const rate = explorationRateFromSettings(settings);
+    const preset = rate === 0 ? '0' : rate === 0.05 ? '0.05' : rate === 0.1 ? '0.1' : 'custom';
+    ui.setScoreExplorePreset.value = preset;
+    if (ui.setScoreExploreCustom) {
+      ui.setScoreExploreCustom.value = preset === 'custom' ? String(Math.round(rate * 10000) / 100) : '';
+    }
+    syncExplorationCustomField(ui);
+  }
+}
+
 function syncSettingsControls(ctx) {
   const { state, ui, clampInt } = ctx;
   const settings = state.settings || {};
+  fillScoringSettings(ui, settings);
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
@@ -781,6 +819,9 @@ function syncSettingsControls(ctx) {
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  if (ui.setWorkspaceIsolation) {
+    ui.setWorkspaceIsolation.value = settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+  }
   renderSandboxCapability(ctx);
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
@@ -1105,6 +1146,7 @@ function openSettings(ctx) {
   const { state, ui, prefs, clampInt } = ctx;
   const settings = state.settings || {};
   fillPlannerSettings(ctx, settings, clampInt);
+  fillScoringSettings(ui, settings);
   const version = state.app?.version || '';
   const label = version ? `v${version}` : '';
   ui.settingsVersion.textContent = label || '—';
@@ -1155,6 +1197,9 @@ function openSettings(ctx) {
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  if (ui.setWorkspaceIsolation) {
+    ui.setWorkspaceIsolation.value = settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+  }
   renderSandboxCapability(ctx);
   renderBoundaryStatus(ctx);
   // MCP 客户端：每次打开都重新拉一次，避免显示上一次会话的旧权限。
@@ -1267,6 +1312,12 @@ async function saveSettings(ctx) {
     artifactRetentionDays: clampInt(ui.setArtifactDays.value, 0, 3650, 30),
     synthesizeByDefault: ui.setSynth.checked,
     simpleAutoRun: ui.setSimpleAutoRun ? ui.setSimpleAutoRun.checked : true,
+    // 评分派活开关：默认 assist（低权重辅助）；显式 off 仅展示评分。
+    empiricalScoring: {
+      ...(state.settings?.empiricalScoring || {}),
+      assignInfluence: ui.setScoreAssign?.value === 'off' ? 'off' : 'assist',
+      explorationRate: explorationRateFromForm(ui),
+    },
     // 规划模型与自有 API：密钥只在用户输入新值时随请求写入，不回显。
     planner: plannerPayloadFromForm(ctx, state.settings, clampInt),
     onboarding: {
@@ -1304,6 +1355,8 @@ async function saveSettings(ctx) {
     autoCheckUpdates: Boolean(ui.setAutoCheckUpdates?.checked),
     // P2-5：单步输出展示上限（KB → 字符，服务端再夹 100k..2M）。
     stepOutputLimitChars: clampInt(ui.setStepOutputLimit?.value, 100, 2000, 2000) * 1000,
+    // 批次 7：工作区隔离（opt-in，默认 shared；不是 OS 沙箱）。
+    workspaceIsolation: ui.setWorkspaceIsolation?.value === 'task' ? 'task' : 'shared',
     // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
     // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
     sandbox: {
@@ -1577,6 +1630,16 @@ function bind(ctx) {
   });
   ui.plannerClearKeyCancel?.addEventListener('click', () => resetPlannerClearArm(ctx));
   ui.setPlannerApiKey?.addEventListener('input', () => resetPlannerClearArm(ctx));
+  ui.setScoreExplorePreset?.addEventListener('change', () => {
+    if (
+      ui.setScoreExplorePreset.value === 'custom' &&
+      ui.setScoreExploreCustom &&
+      !String(ui.setScoreExploreCustom.value || '').trim()
+    ) {
+      ui.setScoreExploreCustom.value = '10';
+    }
+    syncExplorationCustomField(ui);
+  });
 
   /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
   bindSettingsNav(ctx);

@@ -12,6 +12,8 @@
 
 import { maskReportPath, maskReportText } from './path-redact.js';
 import { stripKnowledgeBlocks } from './knowledge-filter.js';
+import { normalizeCostMeasure, normalizeMeasure } from './budget.js';
+import { buildRunGovernanceSummary } from './governance-summary.js';
 
 const DECISION_TEXT = {
   accepted: '已接受',
@@ -29,13 +31,22 @@ const STATE_TEXT = {
   RETRYING: '重试中',
 };
 
+const SECRET_SENTINEL_RE = /SECRET_[A-Za-z0-9_-]{2,}/gi;
+
 function createReportContext(run) {
   const rawRoots = [run?.cwd, run?.workspace]
     .filter((item) => typeof item === 'string' && item.trim())
     .map((item) => item.trim());
   const roots = [...new Set(rawRoots)];
-  const text = (value, max = 500) =>
-    maskReportText(typeof value === 'string' ? value : String(value ?? ''), { max, roots });
+  const scrub = (value) => value.replace(SECRET_SENTINEL_RE, '[已隐藏:凭据]');
+  const text = (value, max = 500) => {
+    const masked = maskReportText(typeof value === 'string' ? value : String(value ?? ''), {
+      max: max + 128,
+      roots,
+    });
+    const cleaned = scrub(masked);
+    return cleaned.length > max ? cleaned.slice(0, max) : cleaned;
+  };
   const esc = (value, max = 500) =>
     text(value, max)
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
@@ -46,9 +57,9 @@ function createReportContext(run) {
       .replace(/'/g, '&#39;');
   const clipWork = (value, limit) => {
     const source = stripKnowledgeBlocks(typeof value === 'string' ? value : String(value ?? ''));
-    const safe = maskReportText(source, { max: limit + 64, roots });
+    const safe = scrub(maskReportText(source, { max: limit + 64, roots }));
     if (source.length <= limit) return safe;
-    return `${maskReportText(source, { max: limit, roots })}…（已截断）`;
+    return `${scrub(maskReportText(source, { max: limit, roots }))}…（已截断）`;
   };
   const displayPath = (value, root = run?.cwd || '') => maskReportPath(value, { roots, cwd: root });
   return { esc, clipWork, displayPath };
@@ -68,6 +79,18 @@ function listOf(value) {
   return [];
 }
 
+function tokensReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知';
+  const tag = view.source === 'estimated' ? '（估算）' : '（实测）';
+  return `${Math.round(Number(view.value)).toLocaleString('en-US')}${tag}`;
+}
+
+function costReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知（API 未返回计价）';
+  const tag = view.source === 'estimated' ? '（估算）' : '（实测）';
+  return `$${Number(view.value).toFixed(4)}${tag}`;
+}
+
 function taskReviewOf(task) {
   if (!task || typeof task !== 'object') return null;
   if (task.review && typeof task.review === 'object') return task.review;
@@ -77,7 +100,8 @@ function taskReviewOf(task) {
   return null;
 }
 
-function renderSummary(run, ctx) {
+// eslint-disable-next-line complexity -- 摘要表逐项拼接，含用量三态行。
+function renderSummary(run, ctx, governance = null) {
   const state = STATE_TEXT[String(run.state || '')] || String(run.state || '—');
   const outcome = run.outcome ? `（${ctx.esc(run.outcome, 20)}）` : '';
   const participants = (Array.isArray(run.harnessIds) ? run.harnessIds : [])
@@ -94,12 +118,24 @@ function renderSummary(run, ctx) {
     ['创建', ctx.esc(run.createdAt || '—', 40)],
     ['结束', ctx.esc(run.endedAt || '—', 40)],
     ['参与者', participants || '—'],
+    ['Token 用量', ctx.esc(tokensReportText(normalizeMeasure(run.budget?.tokens)), 80)],
+    ['费用', ctx.esc(costReportText(normalizeCostMeasure(run.budget?.cost, run.budget?.tokens)), 80)],
   ];
-  if (run.workflowName || run.workflowId) {
-    rows.push([
-      '工作流',
-      `${ctx.esc(run.workflowName || '', 80)} ${run.workflowId ? `<code>${ctx.esc(run.workflowId, 40)}</code>` : ''}`.trim(),
-    ]);
+  const template = governance?.template || null;
+  if (
+    template &&
+    (template.workflowId ||
+      template.workflowName ||
+      template.workflowVersion ||
+      run.workflowName ||
+      run.workflowId)
+  ) {
+    const bits = [
+      template.workflowName ? ctx.esc(template.workflowName, 80) : '',
+      template.workflowVersion ? `v${ctx.esc(String(template.workflowVersion), 10)}` : '',
+      template.workflowId ? `<code>${ctx.esc(template.workflowId, 40)}</code>` : '',
+    ].filter(Boolean);
+    rows.push(['工作流模板', bits.join(' ')]);
   }
   const dl = rows.map(([key, value]) => `<tr><th>${key}</th><td>${value}</td></tr>`).join('');
   const prompt = ctx.clipWork(run.prompt || '', 4000) || '（空）';
@@ -373,9 +409,214 @@ function renderDecision(run, ctx) {
   return `<section id="decision"><h2>用户决定</h2>${bits.join('')}</section>`;
 }
 
-export function renderRunHtmlReport({ run, artifacts = [], exportedAt = new Date().toISOString() } = {}) {
+function countPairsLine(counts, ctx) {
+  const pairs = Object.entries(counts && typeof counts === 'object' ? counts : {})
+    .filter(([, count]) => Number(count) > 0)
+    .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+    .map(([key, count]) => `${ctx.esc(key, 30)} ${Number(count)}`);
+  return pairs.length ? pairs.join(' · ') : '—';
+}
+
+function renderHandoff(governance, ctx) {
+  const handoff = governance.handoff;
+  const knowledge = handoff.knowledge;
+  const board = handoff.board;
+  const conflicts = Array.isArray(handoff.unresolvedConflicts) ? handoff.unresolvedConflicts : [];
+  const entries = Array.isArray(handoff.entries) ? handoff.entries : [];
+  const conflictCount = knowledge.byConflict || {};
+  const rows = [
+    ['知识条目', `${Number(knowledge.total || 0)} 条`],
+    ['类型计数', countPairsLine(knowledge.byKind, ctx)],
+    ['状态计数', countPairsLine(knowledge.byStatus, ctx)],
+    [
+      '冲突计数',
+      `未决 ${Number(conflictCount.open || 0)} · 已解决 ${Number(conflictCount.resolved || 0)} · 无冲突 ${Number(
+        conflictCount.none || 0,
+      )} · 有争议 ${Number(conflictCount.disputed || 0)}`,
+    ],
+    ['黑板', board?.available ? `${Number(board.entries || 0)} 条` : '无记录'],
+  ];
+  const table = `<table class="facts"><tbody>${rows
+    .map(([key, value]) => `<tr><th>${key}</th><td>${value}</td></tr>`)
+    .join('')}</tbody></table>`;
+  const conflictHtml = conflicts.length
+    ? `<h3>未决冲突</h3><ul>${conflicts
+        .map((item) => {
+          const others =
+            Array.isArray(item.conflictsWith) && item.conflictsWith.length
+              ? `，与 ${ctx.esc(item.conflictsWith.join('、'), 120)}`
+              : '';
+          const mark = item.conflictState === 'open' ? '未决冲突' : '有争议';
+          return `<li><code>${ctx.esc(item.id, 40)}</code> [${ctx.esc(item.kind, 24)}]（${mark}${others}）：${ctx.esc(
+            item.excerpt || '',
+            300,
+          )}</li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="muted">没有未决冲突。</p>';
+  const entryHtml = entries.length
+    ? `<ul>${entries
+        .map(
+          (item) =>
+            `<li><code>${ctx.esc(item.id, 40)}</code> [${ctx.esc(item.kind, 24)} · ${ctx.esc(
+              item.status,
+              24,
+            )} · ${ctx.esc(item.verification, 20)} · 冲突 ${ctx.esc(item.conflictState, 20)}${
+              item.sourceHarness ? ` · ${ctx.esc(item.sourceHarness, 40)}` : ''
+            }]：${ctx.esc(item.excerpt || '', 300)}</li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="muted">没有知识条目摘要。</p>';
+  const boardHtml =
+    board?.available && Array.isArray(board.items) && board.items.length
+      ? `<h3>黑板摘要</h3><ul>${board.items
+          .map(
+            (item) =>
+              `<li>${ctx.esc(item.stepId || '—', 40)} · ${ctx.esc(item.name || item.harnessId || '黑板', 80)}${
+                item.status ? ` · ${ctx.esc(item.status, 24)}` : ''
+              }：${ctx.esc(item.excerpt || '', 300)}${item.problem ? `（${ctx.esc(item.problem, 80)}）` : ''}</li>`,
+          )
+          .join('')}</ul>`
+      : board?.available
+        ? `<p class="muted">黑板快照：${ctx.esc(board.textExcerpt || board.promptExcerpt || '（没有条目摘要）', 200)}</p>`
+        : '';
+  const empty =
+    !entries.length && !board?.available ? '<p class="muted">这次运行没有知识或黑板记录。</p>' : '';
+  return `<section id="handoff">
+    <h2>交接摘要（黑板与知识）</h2>
+    ${table}
+    ${conflictHtml}
+    <h3>交接条目摘要</h3>
+    ${entryHtml}
+    ${boardHtml}
+    ${empty}
+  </section>`;
+}
+
+function renderFindings(governance, ctx) {
+  const findings = governance.findings;
+  const counts = Object.entries(findings.counts || {})
+    .map(([status, count]) => `${ctx.esc(status, 24)} ${Number(count)}`)
+    .join(' · ');
+  const items = Array.isArray(findings.items) ? findings.items : [];
+  const list = items.length
+    ? `<ul>${items
+        .map((item) => {
+          const decision = item.decision?.action ? ` · 人工决定 ${ctx.esc(item.decision.action, 20)}` : '';
+          return `<li><code>${ctx.esc(item.id, 40)}</code> [${ctx.esc(item.severity, 12)}/${ctx.esc(
+            item.category,
+            24,
+          )}] ${ctx.esc(item.status, 24)} · ${ctx.esc(item.taskId || '任务', 40)} ${ctx.esc(
+            item.taskTitle || '',
+            120,
+          )}：${ctx.esc(item.description, 300)}${item.suggestion ? ` · 建议：${ctx.esc(item.suggestion, 200)}` : ''}${decision}</li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="muted">没有处于未解决 / 需人工 / 接受风险 / 豁免状态的 finding（未运行复核不代表已验证）。</p>';
+  const truncated = findings.truncated ? '<p class="muted">清单已按条数上限截断。</p>' : '';
+  return `<section id="findings">
+    <h2>Finding 生命周期</h2>
+    <p class="muted">finding 生命周期只读汇总（C3）：${counts || '暂无记录'}。</p>
+    ${list}
+    ${truncated}
+  </section>`;
+}
+
+function renderConflicts(governance, ctx) {
+  const conflicts = governance.conflicts;
+  if (!conflicts.available && !conflicts.total && !conflicts.decisions.length) return '';
+  const items = Array.isArray(conflicts.items) ? conflicts.items : [];
+  const decisions = Array.isArray(conflicts.decisions) ? conflicts.decisions : [];
+  const summary = `工作区隔离：${conflicts.workspaceIsolation === 'task' ? 'task' : 'shared'} · 冲突 ${Number(
+    conflicts.total,
+  )} 条 · 未解决 ${Number(conflicts.unresolved)} 条`;
+  const itemHtml = items.length
+    ? `<ul>${items
+        .map(
+          (item) =>
+            `<li><code>${ctx.esc(item.path || '—', 200)}</code> · 任务 ${ctx.esc(item.taskId || '—', 40)}${
+              item.otherTaskId ? ` ↔ ${ctx.esc(item.otherTaskId, 40)}` : ''
+            } · 原因 ${ctx.esc(item.reason, 40)} · ${item.resolved ? '已处理' : '未解决'}</li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="muted">没有登记合并冲突。</p>';
+  const decisionHtml = decisions.length
+    ? `<h3>人工决定</h3><ul>${decisions
+        .map(
+          (item) =>
+            `<li>${ctx.esc(item.action, 40)} · <code>${ctx.esc(item.path || '—', 200)}</code> · 任务 ${ctx.esc(
+              item.taskId || '—',
+              40,
+            )}${item.applied ? ' · 已应用' : ''}${item.note ? `：${ctx.esc(item.note, 200)}` : ''}</li>`,
+        )
+        .join('')}</ul>`
+    : '';
+  const needsHuman = conflicts.needsHuman
+    ? '<p><strong>需要人工处理</strong>：仍有未解决冲突或任务被标记 needsHuman。</p>'
+    : '';
+  return `<section id="conflicts">
+    <h2>合并冲突</h2>
+    <p class="muted">${summary}</p>
+    ${needsHuman}
+    ${itemHtml}
+    ${decisionHtml}
+  </section>`;
+}
+
+// eslint-disable-next-line complexity -- 只读校准摘要按两种来源拼一句统计，集中便于核对字段。
+function renderCalibration(governance, ctx) {
+  const calibration = governance.calibration;
+  const exploration = calibration.exploration || {};
+  const cost = calibration.cost || {};
+  const holdout = calibration.holdout || {};
+  const pct = (value) =>
+    value === null || value === undefined ? '未知' : `${(Number(value) * 100).toFixed(1)}%`;
+  let detail;
+  if (calibration.basis === 'calibration' && calibration.samples) {
+    const samples = calibration.samples;
+    const conf = samples.confidenceCounts || {};
+    detail = [
+      `只读校准摘要：Harness ${Number(samples.harnesses || 0)} 个（有样本 ${Number(
+        samples.harnessesWithSamples || 0,
+      )}，未知 ${Number(samples.harnessesUnknown || 0)}）`,
+      `置信档 稳定 ${Number(conf.stable || 0)} / 初步 ${Number(conf.preliminary || 0)} / 不足 ${Number(
+        conf.insufficient || 0,
+      )}`,
+      `探索派活 ${Number(exploration.explorationCount || 0)}/${Number(exploration.totalAssignments || 0)}（${pct(
+        exploration.explorationRatio,
+      )}，配置 ${exploration.configuredRate ?? '未知'}）`,
+      `trial 留出 ${Number(holdout.trialCount || 0)} 次（${holdout.available ? '已具备' : '无'}）`,
+      `费用未知 ${Number(cost.unknown || 0)}/${Number(cost.observations || 0)}（${pct(cost.unknownRate)}）`,
+    ].join('；');
+  } else {
+    detail = [
+      `本次运行：${governance.template.kind === 'trial' ? 'trial 留出运行' : '正式运行'}`,
+      `探索派活 ${Number(exploration.explorationCount || 0)}/${Number(exploration.totalAssignments || 0)}`,
+      `费用未知 ${Number(cost.unknown || 0)}/${Number(cost.observations || 0)}（${pct(cost.unknownRate)}）`,
+    ].join('；');
+  }
+  const notes = (Array.isArray(calibration.notes) ? calibration.notes : [])
+    .map((note) => `<p class="muted">${ctx.esc(note, 300)}</p>`)
+    .join('');
+  return `<section id="calibration">
+    <h2>校准与评估（只读）</h2>
+    <p class="muted">只读口径：${ctx.esc(calibration.note || '', 300)}</p>
+    <p>${ctx.esc(detail, 600)}</p>
+    ${notes}
+  </section>`;
+}
+
+export function renderRunHtmlReport({
+  run,
+  artifacts = [],
+  knowledge = [],
+  board = null,
+  calibration = null,
+  exportedAt = new Date().toISOString(),
+} = {}) {
   if (!run || typeof run !== 'object') throw new Error('缺少运行记录');
   const ctx = createReportContext(run);
+  const governance = buildRunGovernanceSummary({ run, knowledge, board, calibration });
   const title = ctx.esc(run.title || run.prompt || '协作报告', 160);
   const css = `
     :root { color-scheme: light; }
@@ -397,9 +638,13 @@ export function renderRunHtmlReport({ run, artifacts = [], exportedAt = new Date
     footer { margin-top: 28px; color: #57606a; font-size: 12px; }
   `;
   const body =
-    renderSummary(run, ctx) +
+    renderSummary(run, ctx, governance) +
     renderSteps(run, ctx) +
     renderReview(run, ctx) +
+    renderHandoff(governance, ctx) +
+    renderFindings(governance, ctx) +
+    renderConflicts(governance, ctx) +
+    renderCalibration(governance, ctx) +
     renderArtifacts(artifacts, ctx) +
     renderCitations(run, ctx) +
     renderDecision(run, ctx);

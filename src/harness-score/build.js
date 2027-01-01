@@ -27,6 +27,8 @@ import { DAY_MS, betaInterval, clamp01, dayIndexOf, dayKeyToIndex, isoWeekKey, r
 import { createStats, addContributions } from './stats.js';
 import { collectCohort, selectionMatches } from './cohort.js';
 import { extractRunContributions } from './extract.js';
+import { checkerReferenceForRuns } from './checker-quality.js';
+import { costBinValue, durationBinValue } from './stats-bucket.js';
 
 function addToMap(map, key, value) {
   map.set(key, (map.get(key) || 0) + value);
@@ -152,14 +154,15 @@ function efficiencyCell(harness, cohort) {
     if (!(cohort.durMedian > 0)) return 0;
     return Math.min(2, Math.max(0, cohort.durMedian / Math.max(value, 1e-6))) / 2;
   };
-  const summarize = (hist, scoreOf) => {
+  const summarize = (hist, valueOf, scoreOf) => {
     let weight = 0;
     let sum = 0;
     let sumSq = 0;
     for (const [bin, count] of hist.entries()) {
       const w = Number(count);
       if (!(w > 0)) continue;
-      const y = scoreOf(Number(bin));
+      // 直方图键是档位索引，归一化必须用档位代表值（毫秒 / 美元），不能拿索引本身当用量。
+      const y = scoreOf(valueOf(Number(bin)));
       weight += w;
       sum += w * y;
       sumSq += w * y * y;
@@ -173,7 +176,7 @@ function efficiencyCell(harness, cohort) {
   if (cohort.durTotal <= 1) {
     durMean = { weight: durTotal, mean: 0.5, variance: 0 };
   } else {
-    durMean = summarize(dur, durScoreOf);
+    durMean = summarize(dur, durationBinValue, durScoreOf);
   }
   if (!durMean) return null;
   const costCombined = new Map();
@@ -189,7 +192,7 @@ function efficiencyCell(harness, cohort) {
         if (!(cohort.costMedian > 0)) return 0;
         return Math.min(2, Math.max(0, cohort.costMedian / Math.max(value, 1e-9))) / 2;
       };
-      costMean = summarize(costCombined, costScoreOf);
+      costMean = summarize(costCombined, costBinValue, costScoreOf);
     }
   }
   const hasCost = Boolean(costMean && costMean.weight > 0);
@@ -246,7 +249,7 @@ function compositeDim(parts, subWeights, axisMeta) {
 }
 
 // eslint-disable-next-line complexity -- 单 Harness 逐维组装与综合分计算集中一处，便于核对口径。
-function scoreHarnessAtLevel(harnessId, harnessData, cohort, { policy, profiles, levelPermission }) {
+export function scoreHarnessAtLevel(harnessId, harnessData, cohort, { policy, profiles, levelPermission }) {
   const p0 = priorFor(profiles, harnessId, levelPermission.taskType || UNTYPED);
   const usePrior = levelPermission.taskType ? p0 : 0.5;
   const alpha = policy.alphas;
@@ -558,6 +561,7 @@ function policySummary(policy) {
     alphas: policy.alphas,
     versionDriftWeight: policy.versionDriftWeight,
     assignInfluence: policy.assignInfluence,
+    explorationRate: policy.explorationRate,
     formulas: policy.formulas,
     dimensionLabels: DIMENSION_LABELS,
   };
@@ -744,6 +748,11 @@ export function buildScorecard(runs = [], options = {}) {
           : Number(exclusions.versionDiscounted)) > 0,
     };
     card.coverageNotes = coverageNotesOf(card, live);
+    // C3：checker 质量只作参考展示（轻量、不参与分数与排序，旧记录/无样本为未知）。
+    card.checkerReference = checkerReferenceForRuns(
+      rangeRuns.filter((run) => run && typeof run === 'object' && run.kind !== 'trial'),
+      harnessId,
+    );
     harnesses.push(card);
   }
 
@@ -758,7 +767,11 @@ export function buildScorecard(runs = [], options = {}) {
   const { buckets, facets } = buildBucketsAndFacets(stats, query, selection, excluded);
   const notes = [];
   if (disabled) notes.push('评分展示已关闭；可在设置中重新开启。');
-  notes.push('评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。');
+  notes.push(
+    policy.assignInfluence === 'off'
+      ? '评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。'
+      : '评分以低权重辅助派活（assignInfluence=assist）；只使用可信下界，低置信度不加分，未知不估算。',
+  );
   if (exclusions.trial > 0) notes.push(`试运行已排除 ${exclusions.trial} 次，不计入正式评分。`);
   if (exclusions.budgetTruncated > 0)
     notes.push(`预算截断 ${exclusions.budgetTruncated} 项未计为 Harness 失败。`);

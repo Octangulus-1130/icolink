@@ -196,12 +196,14 @@ export const STATIC_FILES = new Map([
   ['/styles/g1.css', ['styles/g1.css', 'text/css; charset=utf-8']],
   ['/styles/g4.css', ['styles/g4.css', 'text/css; charset=utf-8']],
   ['/styles/g5.css', ['styles/g5.css', 'text/css; charset=utf-8']],
+  ['/styles/v3.css', ['styles/v3.css', 'text/css; charset=utf-8']],
   ['/app/approval-model.js', ['app/approval-model.js', 'text/javascript; charset=utf-8']],
   ['/app/ask-user-model.js', ['app/ask-user-model.js', 'text/javascript; charset=utf-8']],
   ['/app/activity-model.js', ['app/activity-model.js', 'text/javascript; charset=utf-8']],
   ['/app/approval-service.js', ['app/approval-service.js', 'text/javascript; charset=utf-8']],
   ['/app/inbox-model.js', ['app/inbox-model.js', 'text/javascript; charset=utf-8']],
   ['/app/blackboard-model.js', ['app/blackboard-model.js', 'text/javascript; charset=utf-8']],
+  ['/app/finding-status.js', ['app/finding-status.js', 'text/javascript; charset=utf-8']],
   ['/app/trigger-model.js', ['app/trigger-model.js', 'text/javascript; charset=utf-8']],
   ['/app/automation-model.js', ['app/automation-model.js', 'text/javascript; charset=utf-8']],
   [
@@ -213,6 +215,11 @@ export const STATIC_FILES = new Map([
     ['app/controllers/ask-user-cards.js', 'text/javascript; charset=utf-8'],
   ],
   ['/app/controllers/inbox.js', ['app/controllers/inbox.js', 'text/javascript; charset=utf-8']],
+  [
+    '/app/controllers/collab-timeline.js',
+    ['app/controllers/collab-timeline.js', 'text/javascript; charset=utf-8'],
+  ],
+  ['/app/controllers/steer.js', ['app/controllers/steer.js', 'text/javascript; charset=utf-8']],
   [
     '/app/controllers/blackboard-summary.js',
     ['app/controllers/blackboard-summary.js', 'text/javascript; charset=utf-8'],
@@ -364,6 +371,8 @@ function publicHarness(harness) {
     note: harness.note,
     experimental: Boolean(harness.experimental),
     custom: Boolean(harness.custom),
+    // 输出流格式（plain / claude-json / dsh-json）：详情页据此说明解析降级提示。
+    streamFormat: ['claude-json', 'dsh-json'].includes(harness.streamFormat) ? harness.streamFormat : 'plain',
     model: harness.model || '',
     // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
     // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。

@@ -207,7 +207,18 @@ async function main() {
     const runPrompts = ['恢复演练合成运行一：备份恢复验证', '恢复演练合成运行二：备份恢复验证'];
     for (const prompt of runPrompts) {
       const ran = runCli(
-        ['run', prompt, '--with', 'custom_fake', '--cwd', workspace, '--no-synthesize', '--timeout', '30'],
+        [
+          'run',
+          prompt,
+          '--with',
+          'custom_fake',
+          '--cwd',
+          workspace,
+          '--no-synthesize',
+          '--timeout',
+          '30',
+          '--confirm',
+        ],
         env,
       );
       assert(ran.status === 0, `CLI run 退出码 ${ran.status}：${ran.stderr || ran.stdout}`);

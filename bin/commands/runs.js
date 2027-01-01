@@ -11,10 +11,14 @@ import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { readSanitizedRun } from '../../src/store/sanitizers.js';
 import { publicRun } from '../../src/store/public-shape.js';
+import { projectRunFindings } from '../../src/task-graph/findings.js';
+import { parseCompareIds, artifactHashesForCore, buildCompareMatrix } from '../../src/run-compare-matrix.js';
 import { parseRunListQuery, filterAndPageRuns } from '../../src/history-search.js';
 import { compareRuns } from '../../src/run-compare.js';
 import { projectOwnerForCwd } from '../../src/projects.js';
 import { maskReportText } from '../../src/path-redact.js';
+import { normalizeCostMeasure, normalizeMeasure } from '../../src/budget.js';
+import { nonNegativeNumberOrNull } from '../../src/measure.js';
 
 const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 
@@ -166,6 +170,11 @@ function showAction(core, flags, rest) {
   if (pub.projectId) console.log(`项目：${pub.projectId}`);
   if (pub.workflowName || pub.workflowId)
     console.log(`工作流：${text(pub.workflowName || '', 80)} ${pub.workflowId || ''}`.trim());
+  console.log(
+    `用量：Token ${measureNoteText(normalizeMeasure(raw.budget?.tokens))} · 费用 ${costText(
+      normalizeCostMeasure(raw.budget?.cost, raw.budget?.tokens),
+    )}`,
+  );
   const synthesis = typeof raw.synthesis?.output === 'string' ? raw.synthesis.output : '';
   if (synthesis.trim()) console.log(`\n结论：\n${text(synthesis, 1200)}`);
   const steps = Array.isArray(pub.steps) ? pub.steps : [];
@@ -181,9 +190,194 @@ function showAction(core, flags, rest) {
     console.log(`\n用户决定：${pub.userDecision.decision}`);
     if (pub.userDecision.note) console.log(`备注：${text(pub.userDecision.note, 200)}`);
   }
+  const findingProjection = projectRunFindings(raw);
+  if (findingProjection.total > 0) {
+    const parts = Object.entries(findingProjection.counts)
+      .filter(([, count]) => count > 0)
+      .map(([status, count]) => `${status} ${count}`);
+    console.log(`\n复核问题：${findingProjection.total} 条${parts.length ? `（${parts.join(' · ')}）` : ''}`);
+  }
+}
+
+function measureNoteText(measure) {
+  if (!measure || measure.source === 'unknown' || measure.value == null) return '未知';
+  const tag = measure.source === 'estimated' ? '估算' : '实测';
+  return `${measure.value}（${tag}）`;
+}
+
+function costText(measure) {
+  if (!measure || measure.source === 'unknown' || measure.value == null) return '未知（API 未返回计价）';
+  const value = nonNegativeNumberOrNull(measure.value, 1e6);
+  if (value === null) return '未知（API 未返回计价）';
+  const tag = measure.source === 'estimated' ? '估算' : '实测';
+  return `$${value.toFixed(4)}（${tag}）`;
+}
+
+function compareDeltaText(delta, deltaSource, kind) {
+  if (delta == null || deltaSource === 'unknown') return '未知';
+  const n = Number(delta);
+  if (!Number.isFinite(n)) return '未知';
+  const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+  if (kind === 'cost') {
+    const value = nonNegativeNumberOrNull(Math.abs(n), 1e6);
+    if (value === null) return '未知';
+    return `${sign}$${value.toFixed(4)}${deltaSource === 'estimated' ? '（估算）' : ''}`;
+  }
+  return `${sign}${Math.round(Math.abs(n)).toLocaleString('en-US')}`;
+}
+
+function durationText(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return '未知';
+  const value = Number(ms);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  const seconds = value / 1000;
+  return seconds < 60
+    ? `${Number(seconds.toFixed(1))} 秒`
+    : `${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒`;
+}
+
+function reviewText(reviews) {
+  if (!reviews || !reviews.total) return '未知（无独立复核）';
+  return `${reviews.passed}/${reviews.total}（${Math.round((reviews.rate || 0) * 100)}%）`;
+}
+
+const ARTIFACT_STATUS_TEXT = {
+  same: '一致',
+  different: '内容不同',
+  partial: '仅部分运行有',
+  unknown: '哈希未知',
+};
+const FAMILY_REASON_TEXT = {
+  thread: '同话题',
+  branch: '同分支族',
+  prompt: '同提示词',
+  workflow: '同模板版本',
+};
+
+// eslint-disable-next-line complexity -- 人类可读矩阵输出按运行/对齐/产物/结论/同题族逐项展开。
+function printMatrixHuman(matrix) {
+  console.log(`对比 ${matrix.ids.join(' ↔ ')}（最多 ${matrix.limits.maxRuns} 条）`);
+  console.log('\n运行矩阵：');
+  for (const run of matrix.runs) {
+    const state = `${run.state || '?'}${run.outcome ? ` (${run.outcome})` : ''}`;
+    const title = maskReportText(run.title || '', { max: 60 });
+    console.log(`  ${run.id}  ${state}  ${run.mode || ''}  ${title}`);
+    console.log(
+      `    耗时 ${durationText(run.durationMs)} · 步骤 ${run.steps.total}（完成 ${run.steps.completed} / 失败 ${run.steps.failed + run.steps.timedOut}）· 任务 ${run.tasks.available ? `${run.tasks.completed}/${run.tasks.total}` : '未知'}`,
+    );
+    const failureParts = Object.entries(run.failures.counts)
+      .filter(([, count]) => count > 0)
+      .map(([code, count]) => `${code} ${count}`);
+    console.log(
+      `    失败 ${run.failures.total}${failureParts.length ? `（${failureParts.join(' · ')}）` : ''} · 质量 ${run.quality.verdict || '未知'} · 复核通过率 ${reviewText(run.reviews)}`,
+    );
+    console.log(
+      `    Token ${measureNoteText(run.tokens)} · 费用 ${costText(run.cost)} · 复核问题 ${run.findings.total} 条`,
+    );
+  }
+
+  console.log('\n按任务/步骤对齐：');
+  if (!matrix.alignment.rows.length) console.log('  （没有任务/步骤记录）');
+  for (const row of matrix.alignment.rows) {
+    const cells = row.cells
+      .map((cell) => {
+        if (!cell.present) return `${cell.runId}: 缺失`;
+        const review = cell.review
+          ? ` / 复核 ${cell.review.status}${cell.review.independenceOk ? '' : '（非独立）'}`
+          : '';
+        return `${cell.runId}: ${cell.harness || '?'} · ${cell.state || '?'} · 第 ${cell.attempt} 次 · ${durationText(cell.durationMs)}${review}`;
+      })
+      .join(' | ');
+    console.log(`  ${maskReportText(row.title || row.key, { max: 60 })}（${cells}）`);
+  }
+  if (matrix.alignment.truncated) console.log('  （任务行过多，已截断）');
+
+  console.log('\n产物清单差异（只看路径与哈希，不读文件内容）：');
+  if (!matrix.artifacts.items.length) console.log('  （没有产物记录）');
+  for (const item of matrix.artifacts.items) {
+    const missing = item.missingRunIds.length ? `，缺失：${item.missingRunIds.join(', ')}` : '';
+    console.log(`  ${item.path}  [${ARTIFACT_STATUS_TEXT[item.status] || item.status}${missing}]`);
+  }
+  if (matrix.artifacts.truncated) console.log('  （产物条目过多，已截断）');
+
+  console.log('\n结论差异：');
+  for (const diff of matrix.conclusion.diffs) {
+    console.log(
+      `  ${diff.fromId} → ${diff.toId}：新增 ${diff.added} 行，删除 ${diff.removed} 行${diff.equal ? '（一致）' : ''}${diff.truncated ? '（已截断）' : ''}`,
+    );
+    const changed = diff.lines.filter((line) => line.op !== '=').slice(0, 20);
+    for (const line of changed) console.log(`    ${line.op} ${maskReportText(line.text, { max: 120 })}`);
+    if (changed.length < diff.lines.filter((line) => line.op !== '=').length) {
+      console.log('    …（只显示前 20 条变更行）');
+    }
+  }
+  if (matrix.conclusion.truncated) console.log('  （结论差异过长，已截断）');
+
+  console.log('\n同题族推荐：');
+  let anyFamily = false;
+  for (const family of matrix.families) {
+    for (const candidate of family.candidates) {
+      anyFamily = true;
+      const reasons = candidate.reasons.map((reason) => FAMILY_REASON_TEXT[reason] || reason).join('/');
+      console.log(
+        `  ${family.runId} → ${candidate.id}  ${maskReportText(candidate.title || '', { max: 60 })}  [${reasons}] · ${candidate.state || '?'}${candidate.outcome ? ` (${candidate.outcome})` : ''}`,
+      );
+    }
+  }
+  if (!anyFamily) console.log('  （没有发现同题族运行）');
+  if (matrix.truncated) console.log('\n提示：响应内容有截断标记，完整结果可用 --json 查看。');
+}
+
+function compareMatrixAction(core, flags, rest, idsFlag, matrixFlag) {
+  let parsed;
+  if (idsFlag) {
+    parsed = parseCompareIds(idsFlag);
+  } else {
+    const positional = rest.slice(1);
+    if (!positional.length) {
+      fail(
+        '用法：icolink runs compare --ids <runA,runB[,runC[,runD]]> [--json] | <runIdA> <runIdB> [--matrix] [--json]',
+      );
+      return;
+    }
+    parsed = parseCompareIds(positional.join(','));
+  }
+  if (!parsed.ok) {
+    fail(parsed.error.message);
+    return;
+  }
+  const runs = [];
+  for (const id of parsed.ids) {
+    const run = readSanitizedRun(core.store, id);
+    if (!run) {
+      fail(`找不到这次运行：${id}`);
+      return;
+    }
+    runs.push(run);
+  }
+  const history = historyOf(core) || {};
+  const candidates = Array.isArray(history.runs) && history.runs.length ? history.runs : runs;
+  const artifactHashes = Object.fromEntries(runs.map((run) => [run.id, artifactHashesForCore(core, run)]));
+  const matrix = buildCompareMatrix(runs, {
+    candidates,
+    artifactHashes,
+    roots: core.config?.settings?.workspaceRoots || [],
+  });
+  if (flags.json) {
+    console.log(JSON.stringify(matrix, null, 2));
+    return;
+  }
+  void matrixFlag;
+  printMatrixHuman(matrix);
 }
 
 function compareAction(core, flags, rest) {
+  const idsFlag = stringFlag(flags, 'ids').trim();
+  const matrixFlag = flags.matrix === true || flags.matrix === 'true' || flags.matrix === '1';
+  if (idsFlag || matrixFlag) {
+    compareMatrixAction(core, flags, rest, idsFlag, matrixFlag);
+    return;
+  }
   const leftId = rest[1] || '';
   const rightId = rest[2] || '';
   if (!RUN_ID_RE.test(leftId) || !RUN_ID_RE.test(rightId)) {
@@ -211,6 +405,20 @@ function compareAction(core, flags, rest) {
     `结论差异：新增 ${result.conclusion.added} 行，删除 ${result.conclusion.removed} 行${result.conclusion.equal ? '（一致）' : ''}`,
   );
   console.log(`耗时差异：${result.duration.deltaMs == null ? '未知' : `${result.duration.deltaMs} ms`}`);
+  console.log(
+    `Token：${measureNoteText(result.tokens.left)} → ${measureNoteText(result.tokens.right)}（差值 ${compareDeltaText(
+      result.tokens.delta,
+      result.tokens.deltaSource,
+      'tokens',
+    )}）`,
+  );
+  console.log(
+    `费用：${costText(result.cost.left)} → ${costText(result.cost.right)}（差值 ${compareDeltaText(
+      result.cost.delta,
+      result.cost.deltaSource,
+      'cost',
+    )}）`,
+  );
 }
 
 export async function commandRuns(argv, { parseArgs }) {

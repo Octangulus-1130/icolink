@@ -8,6 +8,7 @@ import { buildPlannerPrompt } from './prompt.js';
 import { expandPlanBlocks, parsePlannerJson } from './parse.js';
 import { repairStructuredPlan, sanitizeHumanText, validateStructuredPlan } from './structured.js';
 import { callPlannerApi, plannerApiFailureMessage, plannerApiHost } from './api.js';
+import { nonNegativeNumberOrNull } from '../measure.js';
 
 const DEFAULT_TIMEOUT_MS = 75_000;
 const MAX_TIMEOUT_MS = 120_000;
@@ -96,19 +97,35 @@ function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') {
     return { tokens: null, costUsd: null, tokensSource: 'unknown', costSource: 'unknown' };
   }
-  const tokens = Number(raw.tokens);
-  const cost = Number(raw.costUsd);
-  const source = ['measured', 'estimated'].includes(raw.source)
-    ? raw.source
-    : ['measured', 'estimated'].includes(raw.tokensSource)
+  const tokens = nonNegativeNumberOrNull(raw.tokens, 1e12);
+  const tokensSource =
+    raw.tokensSource === 'measured' || raw.tokensSource === 'estimated'
       ? raw.tokensSource
-      : 'unknown';
-  const costSource = ['measured', 'estimated'].includes(raw.costSource) ? raw.costSource : 'unknown';
+      : raw.tokensSource === 'unknown'
+        ? 'unknown'
+        : raw.source === 'measured' || raw.source === 'estimated'
+          ? raw.source
+          : raw.source === 'unknown'
+            ? 'unknown'
+            : tokens !== null
+              ? 'measured'
+              : 'unknown';
+  const rawCostSource =
+    raw.costSource === 'measured' || raw.costSource === 'estimated'
+      ? raw.costSource
+      : raw.costSource === 'unknown'
+        ? 'unknown'
+        : raw.source === 'measured' || raw.source === 'estimated'
+          ? raw.source
+          : 'unknown';
+  const rawCost = nonNegativeNumberOrNull(raw.costUsd, 1e6);
+  const legacyTokenOnlyZero = !raw.costSource && rawCost === 0 && tokens !== null && tokens > 0;
+  const costUsd = rawCostSource !== 'unknown' && rawCost !== null && !legacyTokenOnlyZero ? rawCost : null;
   return {
-    tokens: Number.isFinite(tokens) && tokens >= 0 ? Math.round(tokens) : null,
-    costUsd: Number.isFinite(cost) && cost >= 0 ? cost : null,
-    tokensSource: Number.isFinite(tokens) ? source : 'unknown',
-    costSource: Number.isFinite(cost) ? costSource : 'unknown',
+    tokens: tokens !== null ? Math.round(tokens) : null,
+    costUsd,
+    tokensSource: tokens !== null ? tokensSource : 'unknown',
+    costSource: costUsd !== null ? rawCostSource : 'unknown',
   };
 }
 

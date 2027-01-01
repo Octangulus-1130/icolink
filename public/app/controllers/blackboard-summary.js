@@ -8,6 +8,7 @@
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { buildFindingSummary } from '../blackboard-model.js';
+import { findingStatusLabel } from '../finding-status.js';
 
 const FETCH_GAP_MS = 900;
 
@@ -58,8 +59,15 @@ export function createBlackboardSummary({
     for (const item of items) {
       const text = typeof item === 'string' ? item : item.text || '';
       const source = typeof item === 'object' && item ? item.source || '' : '';
-      const li = elem('li', null);
-      li.append(elem('span', null, text));
+      const status = typeof item === 'object' && item ? item.status || '' : '';
+      const li = elem('li', 'finding-item');
+      if (status) {
+        li.dataset.findingStatus = status;
+        const chip = elem('span', 'finding-status', findingStatusLabel(status));
+        chip.dataset.status = status;
+        li.append(chip);
+      }
+      li.append(elem('span', 'finding-item-text', text));
       if (source) li.append(elem('span', 'finding-source', source));
       ul.append(li);
     }

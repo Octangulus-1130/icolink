@@ -44,7 +44,7 @@ export const CONTEXT_ACTIONS = Object.freeze({
 export const DEFAULT_INPUT_CHARS = 24_000;
 
 const MIN_BUDGET = 1_000;
-const MAX_BUDGET = 400_000;
+export const MAX_BUDGET = 400_000;
 /** 一段摘要至少留这么多字，再少就只剩标点，不如直接丢弃并说明。 */
 const MIN_EXCERPT = 240;
 

@@ -10,13 +10,26 @@ import { buildArtifactIndex } from '../storage/records.js';
 import { redactValue, redactBoundedText } from '../redact-value.js';
 import { sanitizeQuality } from './quality-shape.js';
 import { sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { publicAssignmentAuditSummary } from '../task-graph/assignment-audit.js';
+import { sanitizeStepRole } from '../roles.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
+import { normalizeCostMeasure, normalizeMeasure } from '../budget.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
+import { sanitizeSteerLog } from './steer-shape.js';
+import { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation } from './workspace-shape.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from '../collab-inputs.js';
 
 import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
@@ -174,12 +187,41 @@ function publicProvenance(raw) {
   return sanitizeProvenanceShape(raw);
 }
 
+/** 预算快照对外投影：三态归一，旧版 measured $0 误报按 unknown，未知不写成 0。 */
+function publicBudget(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = redactDeep(raw);
+  const tokenView = normalizeMeasure(raw.tokens);
+  const costView = normalizeCostMeasure(raw.cost, raw.tokens);
+  out.tokens = { value: tokenView.value, source: tokenView.source, note: cleanText(tokenView.note, 120) };
+  out.cost = { value: costView.value, source: costView.source, note: cleanText(costView.note, 120) };
+  if (Array.isArray(raw.usage)) {
+    out.usage = raw.usage
+      .slice(0, 12)
+      .map((row) => {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+        const item = redactDeep(row);
+        if (row.key === 'maxCostUsd' && (costView.legacyZeroCost === true || costView.source === 'unknown')) {
+          item.used = null;
+          item.source = 'unknown';
+          item.status = row.limit == null ? 'unset' : 'unknown';
+          item.note = cleanText(costView.note || row.note || '', 120);
+          item.text = '未知';
+        }
+        return item;
+      })
+      .filter(Boolean);
+  }
+  return out;
+}
+
 /**
  * 一条事件的对外投影。
  *
  * @param {object} event
  * @returns {import('../types.js').PublicEvent|null}
  */
+// eslint-disable-next-line complexity -- 上下文事件字段按白名单逐项投影，集中一处便于审计。
 export function publicEvent(event) {
   if (!event || typeof event !== 'object') return null;
   return {
@@ -202,6 +244,44 @@ export function publicEvent(event) {
     ...(typeof event.childRunId === 'string' && event.childRunId
       ? { childRunId: cleanText(event.childRunId, 40) }
       : {}),
+    // 批次 6A：代码/ID/计数类事件字段（只保留结构化短值，不接收正文）。
+    ...(typeof event.code === 'string' && event.code ? { code: cleanText(event.code, 48) } : {}),
+    ...(typeof event.taskId === 'string' && event.taskId ? { taskId: cleanText(event.taskId, 40) } : {}),
+    ...(typeof event.role === 'string' && event.role ? { role: cleanText(event.role, 24) } : {}),
+    ...(Number.isFinite(Number(event.round)) && Number(event.round) > 0
+      ? { round: Math.min(999, Math.floor(Number(event.round))) }
+      : {}),
+    ...(Number.isFinite(Number(event.count)) && event.count !== null && event.count !== undefined
+      ? { count: Math.max(0, Math.min(1_000_000, Math.floor(Number(event.count)))) }
+      : {}),
+    ...(typeof event.findingId === 'string' && event.findingId
+      ? { findingId: cleanText(event.findingId, 40) }
+      : {}),
+    ...(typeof event.status === 'string' && event.status ? { status: cleanText(event.status, 24) } : {}),
+    ...(typeof event.fromStatus === 'string' && event.fromStatus
+      ? { fromStatus: cleanText(event.fromStatus, 24) }
+      : {}),
+    ...(typeof event.action === 'string' && event.action ? { action: cleanText(event.action, 24) } : {}),
+    ...(typeof event.category === 'string' && event.category
+      ? { category: cleanText(event.category, 24) }
+      : {}),
+    ...(typeof event.severity === 'string' && event.severity
+      ? { severity: cleanText(event.severity, 12) }
+      : {}),
+    ...(Number.isFinite(Number(event.revision)) && event.revision !== null && event.revision !== undefined
+      ? { revision: Math.max(0, Math.min(999, Math.floor(Number(event.revision)))) }
+      : {}),
+    // 批次 6B：受控插话只记代码/ID/字符数，绝不写入插话正文。
+    ...(typeof event.steerId === 'string' && event.steerId ? { steerId: cleanText(event.steerId, 40) } : {}),
+    ...(typeof event.stepId === 'string' && event.stepId ? { stepId: cleanText(event.stepId, 40) } : {}),
+    ...(Number.isFinite(Number(event.chars)) && event.chars !== null && event.chars !== undefined
+      ? { chars: Math.max(0, Math.min(1_000_000, Math.floor(Number(event.chars)))) }
+      : {}),
+    // 批次 8A：派活探索标记与代码（只布尔/短代码，不含正文）。
+    ...(typeof event.exploration === 'boolean' ? { exploration: event.exploration === true } : {}),
+    ...(typeof event.reasonCode === 'string' && event.reasonCode
+      ? { reasonCode: cleanText(event.reasonCode, 40) }
+      : {}),
   };
 }
 
@@ -213,7 +293,7 @@ function publicStep(step) {
     harnessId: cleanText(step.harnessId, 40),
     name: cleanText(step.name, 80),
     monogram: cleanText(step.monogram, 4),
-    role: cleanText(step.role, 20) || 'member',
+    role: sanitizeStepRole(step.role),
     round: Number.isFinite(Number(step.round)) ? Number(step.round) : null,
     // 汇总可能换人重试，第几次得让前端看得见：不然并排几张「汇总」卡片
     // 分不出谁先谁后，排查时也没有序号可对。
@@ -295,6 +375,17 @@ function publicStep(step) {
     // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
     limits: step.limits ? redactDeep(step.limits) : null,
     ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
+    // 批次 5：圆桌角色化评审（旧步骤没有这些字段时不补，保持旧形状）。
+    ...(step.roundtableRole
+      ? (() => {
+          const spec = sanitizeRoundtableRoleSpec(step.roundtableRole);
+          return spec ? { roundtableRole: spec } : {};
+        })()
+      : {}),
+    ...(Array.isArray(step.roleFindings) ? { roleFindings: sanitizeRoleFindings(step.roleFindings) } : {}),
+    ...(typeof step.roleVote === 'string' && sanitizeRoleVote(step.roleVote)
+      ? { roleVote: sanitizeRoleVote(step.roleVote) }
+      : {}),
   };
 }
 
@@ -343,10 +434,12 @@ export function publicRun(run) {
     workflow: run.workflow ? redactDeep(run.workflow) : null,
     workflowSnapshot: run.workflowSnapshot ? redactDeep(run.workflowSnapshot) : null,
     userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
+    findingDecisions: sanitizeFindingDecisions(run.findingDecisions),
     decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
     approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
     askUsers: Array.isArray(run.askUsers) ? redactDeep(run.askUsers) : [],
     followup: sanitizeRunFollowup(run.followup),
+    steerLog: sanitizeSteerLog(run.steerLog),
     reworkRunId:
       typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
@@ -354,6 +447,12 @@ export function publicRun(run) {
     title: cleanText(summarizeTitle(run.prompt), 200),
     mode: cleanText(run.mode, 20),
     simpleRun: run.simpleRun === true,
+    ...(Array.isArray(run.relaySegments) && run.relaySegments.length
+      ? { relaySegments: sanitizeStoredRelaySegments(run.relaySegments) }
+      : {}),
+    ...(Array.isArray(run.roundtableRoles) && run.roundtableRoles.length
+      ? { roundtableRoles: sanitizeStoredRoundtableRoles(run.roundtableRoles) }
+      : {}),
     // 血缘（P-302）：这次是从哪次运行续下来的、复用了什么。
     // 没有血缘时是 null / 空数组，不补一个假的「自己」。
     parentRunId:
@@ -385,10 +484,13 @@ export function publicRun(run) {
         : cleanOptional(run.timeoutMs),
     // 预算用量（O-210）。历史记录里没有这一项时是 null，表示「这次没有记录」，
     // 不等于「没有超预算」。
-    budget: run.budget ? redactDeep(run.budget) : null,
+    budget: publicBudget(run.budget),
     // 规划失败后的处置方式（O-202）。老记录没有这一项时按 stop 读：
     // 现在默认就是停止，历史行为不该反过来影响新的判断。
     planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    // 批次 7：工作区隔离（默认 shared）与合并报告（无记录为 null）。
+    workspaceIsolation: sanitizeWorkspaceIsolation(run.workspaceIsolation),
+    mergeReport: sanitizeMergeReport(run.mergeReport),
     // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
     // 表示「这次没有记录」，不是「一切正常」。
     graph: publicGraph(run.graph),
@@ -496,7 +598,23 @@ function publicGraph(graph) {
       ...(typeof task?.taskType === 'string' && task.taskType
         ? { taskType: cleanText(task.taskType, 40) }
         : {}),
+      ...(Number.isFinite(Number(task?.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
+        ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
+        : {}),
+      ...(typeof task?.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+      ...(typeof task?.kind === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.kind.trim())
+        ? { kind: cleanText(task.kind, 20).toLowerCase() }
+        : {}),
+      ...(typeof task?.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
+        ? { role: cleanText(task.role, 20).toLowerCase() }
+        : {}),
+      ...(typeof task?.riskLevel === 'string' && /^(low|medium|high)$/i.test(task.riskLevel.trim())
+        ? { riskLevel: cleanText(task.riskLevel, 12).toLowerCase() }
+        : {}),
+      workspace: sanitizeTaskWorkspace(task?.workspace),
       assignmentReasons: cleanList(task?.assignmentReasons, 120),
+      // 批次 8A：公开只给派活审计摘要（无候选明细、无正文）。
+      assignmentAudit: publicAssignmentAuditSummary(task?.assignmentAudit),
       outputDigest: cleanText(task?.outputDigest, 120),
       when:
         task?.when && typeof task.when === 'object'

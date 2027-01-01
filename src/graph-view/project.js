@@ -389,6 +389,23 @@ export function buildGraphView(run, options = {}) {
     built = buildLegacy(run, knowledge);
   }
   const nodes = built.nodes.slice(0, GRAPH_VIEW_LIMITS.maxNodes);
+  const decisions = Array.isArray(run.findingDecisions) ? run.findingDecisions : [];
+  if (decisions.length) {
+    for (const node of nodes) {
+      if (!Array.isArray(node.findings) || !node.findings.length) continue;
+      const taskId = node.taskId || node.id || '';
+      node.findings = node.findings.map((item) => {
+        if (item.source === 'knowledge') return item;
+        const merged = mergeFindingsWithDecisions([item], decisions, taskId)[0] || item;
+        return {
+          ...merged,
+          // 人工决策只影响 open 类状态的投影，不改写原 review。
+          status: merged.status || item.status || 'open',
+          ...(merged.decision ? { decision: merged.decision } : {}),
+        };
+      });
+    }
+  }
   const nodeIds = new Set(nodes.map((node) => node.id));
   const edges = finalizeEdges(built.edges, nodeIds);
   assignLayout(nodes, edges);

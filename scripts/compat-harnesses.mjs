@@ -90,6 +90,43 @@ export function summarizeRun(run) {
   };
 }
 
+/** 稳定失败分类：成功为空串；其它用于 JSON 摘要聚合，不依赖错误文案。 */
+export function classifyCompatFailure(item) {
+  if (!item || typeof item !== 'object') return 'unknown';
+  if (String(item.state || '') === 'COMPLETED') return '';
+  if (item.timedOut === true || String(item.state || '') === 'TIMED_OUT') return 'timeout';
+  if (String(item.state || '') === 'NO_RUN') return 'no_run';
+  const failure = typeof item.failure === 'string' ? item.failure.trim() : '';
+  if (failure) return failure.slice(0, 40);
+  if (item.exitCode === null || item.exitCode === undefined) return 'no_exit';
+  return 'exit_nonzero';
+}
+
+/** 按状态与失败分类汇总结果，供 --json/文本摘要使用（有界）。 */
+export function summarizeCompatResults(results) {
+  const list = Array.isArray(results) ? results : [];
+  const byState = {};
+  const byFailure = {};
+  let completed = 0;
+  for (const item of list) {
+    const state = String(item?.state || 'UNKNOWN').slice(0, 40) || 'UNKNOWN';
+    byState[state] = (byState[state] || 0) + 1;
+    if (state === 'COMPLETED') {
+      completed += 1;
+      continue;
+    }
+    const failure = classifyCompatFailure(item) || 'unknown';
+    byFailure[failure] = (byFailure[failure] || 0) + 1;
+  }
+  return {
+    total: list.length,
+    completed,
+    failed: list.length - completed,
+    byState,
+    byFailure,
+  };
+}
+
 /** 有界读取普通文件；拒绝符号链接、非普通文件与超限文件。 */
 function readSafeJson(file, maxBytes) {
   try {
@@ -270,6 +307,18 @@ export function runCompatCli(argv, deps = {}) {
     else stdout(HELP_TEXT);
     return 0;
   }
+  if (flags.plan === true && flags.yes === true) {
+    if (json) {
+      jsonEmit(stdout, {
+        ok: false,
+        error: 'conflicting_flags',
+        message: '--plan 与 --yes 不能同时使用；请先只看计划，再明确加 --yes 执行真实调用',
+      });
+    } else {
+      stderr('--plan 与 --yes 不能同时使用；请先只看计划，再明确加 --yes 执行真实调用');
+    }
+    return 1;
+  }
   const prompt = typeof flags.prompt === 'string' ? flags.prompt : DEFAULT_PROMPT;
   let list;
   try {
@@ -288,6 +337,7 @@ export function runCompatCli(argv, deps = {}) {
   }
   if (flags.yes !== true) {
     if (json) {
+      const planned = summarizeCompatResults([]);
       jsonEmit(stdout, {
         ok: true,
         dryRun: true,
@@ -298,6 +348,7 @@ export function runCompatCli(argv, deps = {}) {
           version: item.version || '',
         })),
         results: [],
+        summary: { ...planned, total: harnesses.length, planned: harnesses.length },
       });
     } else {
       printPlan(harnesses, prompt, stdout);
@@ -321,7 +372,8 @@ export function runCompatCli(argv, deps = {}) {
   }
 
   if (json) {
-    jsonEmit(stdout, { ok: results.every((item) => item.state === 'COMPLETED'), results });
+    const summary = summarizeCompatResults(results);
+    jsonEmit(stdout, { ok: summary.failed === 0, summary, results });
   } else {
     printResults(results, stdout);
   }

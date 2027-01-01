@@ -109,6 +109,8 @@ export function sanitizeQuality(raw) {
   }));
   return {
     verdict: QUALITY_VERDICTS.has(raw.verdict) ? raw.verdict : 'attention',
+    // C3：规则检查固定来自 verifier=rule-checks，不伪造成 Harness 结论。
+    verifier: 'rule-checks',
     reasons,
     // 结构化理由（第三轮 B-01）：id + taskId + params，界面按语言拼句。
     reasonItems,

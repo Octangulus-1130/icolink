@@ -10,6 +10,10 @@ import { templateFingerprint } from './fingerprint.js';
 import { sanitizeWorkflowSnapshot } from './run-meta.js';
 import { simulateWorkflow } from './simulate.js';
 import { clampBudgetToCeiling } from '../budget.js';
+import { assignHarness } from '../task-graph/assign.js';
+import { scorecardForCore } from '../harness-score/service.js';
+import { normalizeTaskType } from '../harness-score/policy.js';
+import { redactBoundedText } from '../redact-value.js';
 
 /**
  * 启动一次模板运行（A-403 / A-405）。
@@ -109,6 +113,18 @@ export function prepareWorkflowRun(core, template, body = {}) {
   const budget = askedBudget
     ? clampBudgetToCeiling(core.config.settings?.budget || {}, askedBudget)
     : undefined;
+  // 批次 7：模板默认或本次请求可覆盖工作区隔离；显式非法值 400（不静默降级）。
+  const isolationAsked =
+    payload.workspaceIsolation !== undefined
+      ? payload.workspaceIsolation
+      : template.defaults?.workspaceIsolation;
+  let workspaceIsolation;
+  if (isolationAsked !== undefined && isolationAsked !== null) {
+    if (isolationAsked !== 'shared' && isolationAsked !== 'task') {
+      throw new HttpError(400, 'workspaceIsolation 只支持 shared 或 task', 'workspace_isolation_invalid');
+    }
+    workspaceIsolation = isolationAsked;
+  }
 
   const workflowFingerprint = templateFingerprint(template);
   const workflowSnapshot = sanitizeWorkflowSnapshot({
@@ -126,6 +142,7 @@ export function prepareWorkflowRun(core, template, body = {}) {
     synthesize: rendered.synthesize,
     timeoutMs: rendered.timeoutMs,
     budget,
+    ...(workspaceIsolation ? { workspaceIsolation } : {}),
     graph: rendered.graph,
     // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
     design: rendered.design,
@@ -444,12 +461,110 @@ export function simulateWorkflowRun(core, template, body = {}) {
  *
  * 失败时不抛：把 HttpError 的 status/code/原因原样交回，界面照实展示。
  */
+/** 预演用的候选与画像/评分卡（只读、无模型调用；读不到就按未知处理）。 */
+function previewAssignmentContext(core, template, prepared) {
+  let profiles = {};
+  try {
+    profiles = core?.config?.capabilityProfiles?.() || {};
+  } catch {
+    profiles = {};
+  }
+  const hasProfiles = Boolean(profiles) && typeof profiles === 'object' && Object.keys(profiles).length > 0;
+  const ids = Array.isArray(prepared.harnessIds) ? prepared.harnessIds : [];
+  const candidates = ids.map((id) => {
+    let name = id;
+    try {
+      const info = core?.config?.findHarness?.(id);
+      if (info?.name) name = info.name;
+    } catch {
+      /* 名称只是展示用 */
+    }
+    return { id, name };
+  });
+  if (!hasProfiles) return { hasProfiles: false, profiles: {}, scores: {}, candidates };
+  const settings = core?.config?.settings || {};
+  const scoring = settings.empiricalScoring || {};
+  let scores = {};
+  const hasHistory =
+    Boolean(core?.scoreLedger) ||
+    typeof core?.store?.historyRuns === 'function' ||
+    core?.store?.runs instanceof Map;
+  if (hasHistory && scoring.enabled !== false && scoring.assignInfluence !== 'off') {
+    try {
+      const card = scorecardForCore(core, {
+        projectId: prepared.projectId || '',
+        days: 30,
+        bucket: '',
+        role: '',
+        mode: '',
+        taskType:
+          typeof template?.domain === 'string' && template.domain ? normalizeTaskType(template.domain) : '',
+        harnessId: '',
+        includeTrials: false,
+        source: 'auto',
+      });
+      for (const item of card.harnesses || []) {
+        if (item?.harnessId) scores[item.harnessId] = item;
+      }
+    } catch {
+      /* 评分是辅助信号：读取失败不影响能力画像建议 */
+    }
+  }
+  return { hasProfiles: true, profiles, scores, candidates };
+}
+
+/** 单个节点的预演分配结论：explicit / suggested / needs_harness（不伪造建议）。 */
+function previewAssignmentFor(task, ctx) {
+  if (task.assignedHarness) {
+    return {
+      status: 'explicit',
+      harnessId: task.assignedHarness,
+      suggestedHarness: '',
+      reasons: [],
+      warning: '',
+    };
+  }
+  if (!ctx.hasProfiles) {
+    return {
+      status: 'needs_harness',
+      harnessId: '',
+      suggestedHarness: '',
+      reasons: [],
+      warning: 'no_profile',
+    };
+  }
+  const picked = assignHarness(task, ctx.candidates, {
+    profiles: ctx.profiles,
+    scores: ctx.scores,
+  });
+  const reasons = (Array.isArray(picked.reasons) ? picked.reasons : [])
+    .slice(0, 4)
+    .map((reason) => redactBoundedText(String(reason || ''), 160));
+  if (picked.harnessId) {
+    return {
+      status: 'suggested',
+      harnessId: '',
+      suggestedHarness: picked.harnessId,
+      reasons,
+      warning: '',
+    };
+  }
+  return {
+    status: 'needs_harness',
+    harnessId: '',
+    suggestedHarness: '',
+    reasons: reasons.slice(0, 2),
+    warning: 'no_candidate',
+  };
+}
+
 export function previewWorkflowRun(core, template, body = {}) {
   try {
     const prepared = prepareWorkflowRun(core, template, body);
     const requested = core.config?.settings?.sandbox || {};
     const probe = probeSandbox();
     const sandbox = resolveSandboxPolicy({ requested, probe });
+    const suggestionContext = previewAssignmentContext(core, template, prepared);
     return {
       ok: true,
       plan: {
@@ -483,6 +598,7 @@ export function previewWorkflowRun(core, template, body = {}) {
           // 描述只用来解释「这一步做什么」，截 200 字与运行详情一致。
           description: typeof task.description === 'string' ? task.description.slice(0, 200) : '',
           harness: task.assignedHarness || '',
+          assignment: previewAssignmentFor(task, suggestionContext),
           reviewer: typeof task.reviewer === 'string' ? task.reviewer.slice(0, 40) : '',
           fallbackHarness:
             typeof task.retryPolicy?.fallbackHarness === 'string'

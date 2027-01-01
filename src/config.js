@@ -9,10 +9,13 @@ import {
   PROBE_ERRORS,
   CapabilityCache,
   buildProfile,
+  capabilityEvidenceCounts,
   declaredFromPreset,
   profileIsStale,
   summarizeProfile,
 } from './capabilities.js';
+import { buildCompatMatrix } from './compat-matrix.js';
+import { adapterFromHarness } from './harness-adapters.js';
 import { HttpError, isTooBroadRoot } from './security.js';
 // 只借两个纯函数：上限归一化与策略词表。budget.js 不 import 任何模块，
 // 不会和 config 形成环。
@@ -49,6 +52,7 @@ import {
   sanitizeSecrets,
   sanitizeStaticArgs,
 } from './config/harness-schema.js';
+import { normalizeWorkspaceIsolation } from './workspace-isolation-policy.js';
 import { normalizeSandboxPolicy } from './sandbox/policy.js';
 import { normalizeResourceLimits } from './sandbox/limits.js';
 // MCP 客户端的权限表（A-402）。清洗函数放在权限模块里：配置层与运行期读的
@@ -59,7 +63,7 @@ export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
 // 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
 // 混进 config.json 时，一次「恢复默认配置」就会把画像一起清掉。
 export const CAPABILITIES_FILE = path.join(HOME_DATA_DIR, 'capabilities.json');
-const CONFIG_VERSION = 1;
+const CONFIG_VERSION = 2;
 
 function defaultSettings() {
   return {
@@ -102,6 +106,9 @@ function defaultSettings() {
     // 系统级沙箱（A-407）。默认关闭：大多数人在本机跑自己的 CLI，加沙箱会改行为。
     // 打开后按探测到的机制执行；`required` 在本机没有机制时**拒绝启动**。
     sandbox: { mode: 'off', allowNetwork: true },
+    // 批次 7：工作区隔离（C2）。默认 shared（关闭）；task 仅对写文件 maker 任务建独立目录。
+    // 它是文件可见范围/冲突控制，不是 OS 安全沙箱，也不会自动删除隔离目录。
+    workspaceIsolation: 'shared',
     // 资源上限（A-407）。0 = 不限；非 0 时要求本机有 systemd-run，否则拒绝启动。
     resourceLimits: { memoryMb: 0, tasks: 0, cpuPercent: 0 },
     // 引用策略（A-408）：warn = 结论没引用材料时记一条提示；strict = 再试一次
@@ -121,7 +128,7 @@ function defaultSettings() {
     decisionGate: { ...DECISION_GATE_DEFAULT },
     // C3：事件窗口按需落盘。默认关闭，关闭时绝不创建事件文件。
     events: { ...EVENTS_PERSIST_DEFAULT },
-    // 批次 1：Harness 实证评分只读展示（默认开启展示；assignInfluence 固定 off）。
+    // Harness 实证评分：展示默认开启；assignInfluence 默认 assist（可信下界低权重辅助派活），可显式设 off。
     empiricalScoring: { ...DEFAULT_EMPIRICAL_SCORING, excludeHarnesses: [] },
     // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
     safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
@@ -349,6 +356,8 @@ function sanitizeSettings(raw) {
     // 沙箱是安全开关：非法 mode 回落到 off（不是 required），并把原因留给调用方；
     // allowNetwork 只认严格 false——「关掉网络」这种事不能靠字符串推断。
     sandbox: normalizeSandboxPolicy(source.sandbox, base.sandbox),
+    // 批次 7：非法值回落默认 shared（设置 PATCH 路由会另行 400 拒绝显式非法值）。
+    workspaceIsolation: normalizeWorkspaceIsolation(source.workspaceIsolation, base.workspaceIsolation),
     resourceLimits: normalizeResourceLimits(source.resourceLimits, base.resourceLimits),
     // 只认三个已知值；写错就回落到默认，避免一个拼写错误把「不检查」静默生效。
     citationPolicy: ['warn', 'strict', 'off'].includes(source.citationPolicy)
@@ -680,6 +689,18 @@ export class ConfigStore {
     const raw = readJsonFile(this.file, null);
     const source = raw && typeof raw === 'object' ? raw : {};
     const rawSettings = source.settings && typeof source.settings === 'object' ? source.settings : {};
+    // 3.x：此前 empiricalScoring.assignInfluence 被策略强制固定为 off（用户无从选择），
+    // 旧版配置里落盘的 off 是旧默认值而不是用户选择；升级到 v2 一次性迁移为默认 assist。
+    // v2 之后用户显式切换并保存的 off 会原样保留。
+    if (
+      Number(source.version || 0) < 2 &&
+      rawSettings.empiricalScoring &&
+      typeof rawSettings.empiricalScoring === 'object' &&
+      rawSettings.empiricalScoring.assignInfluence !== 'assist'
+    ) {
+      rawSettings.empiricalScoring = { ...rawSettings.empiricalScoring, assignInfluence: 'assist' };
+      this.rewriteNeeded = true;
+    }
     // 旧版全局 envPassthrough 迁移：原文搬进 legacyEnvPassthrough 存档，
     // 但绝不复制给任何 Harness —— 那会把「用户当年为某一个 CLI 放行过
     // GITHUB_TOKEN」变成「所有 CLI 都能读到」。要生效就逐个 Harness 重新授权。
@@ -1031,6 +1052,7 @@ export class ConfigStore {
     // P1-5：版本兼容状态只基于本地探测版本与已有能力画像/运行时自检，
     // 没有已验证版本表时不编造「已验证」。
     const compatibility = compatibilityStatus({ version: inspected.version, profile: stored });
+    const counts = capabilityEvidenceCounts(profile);
     return {
       ...inspected,
       // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
@@ -1052,6 +1074,11 @@ export class ConfigStore {
       // 会让每次轮询多背十几 KB，而用户一次只看一个详情页。
       capabilitySummary: {
         ...summarizeProfile(profile),
+        // 4B 兼容矩阵/详情页的细分证据计数：declared 保持原有口径（含声明不支持），
+        // 这里额外给出声明支持与明确不支持的拆分。
+        proven: counts.proven,
+        declaredSupported: counts.declared,
+        absent: counts.absent,
         source: profile.source,
         at: profile.at || '',
         stale: profileIsStale(profile, inspected.version),
@@ -1248,6 +1275,40 @@ export class ConfigStore {
       if (value) out[key] = value;
     }
     return Object.keys(out).length ? out : null;
+  }
+
+  /**
+   * 阶段 4B：按 id 取统一 HarnessAdapter（内置预设与自定义 Harness 都覆盖）。
+   * 只构造契约对象，不触发探测、执行或模型调用；需要真实执行时由调用方注入 deps。
+   */
+  adapterFor(id, deps = {}) {
+    const entry = this.mergeHarnesses().find(({ merged }) => merged.id === id);
+    if (!entry) return null;
+    return adapterFromHarness(entry.merged, {
+      secrets: this.data.secrets,
+      profile: this.capabilityCache.get(id),
+      ...deps,
+    });
+  }
+
+  /** 阶段 4B：列出当前全部 Harness 的 adapter（内置预设 + 自定义）。 */
+  listAdapters(deps = {}) {
+    return this.mergeHarnesses().map(({ merged }) =>
+      adapterFromHarness(merged, {
+        secrets: this.data.secrets,
+        profile: this.capabilityCache.get(merged.id),
+        ...deps,
+      }),
+    );
+  }
+
+  /**
+   * 阶段 4B：只读兼容矩阵。复用现有本地探测（版本检测）与能力画像缓存，
+   * 不跑 --help、不调用模型、不写盘，也不包含密钥或绝对路径。
+   */
+  async compatMatrix(options = {}) {
+    const harnesses = await this.listHarnessesAsync();
+    return buildCompatMatrix({ harnesses, profiles: this.capabilityProfiles(), ...options });
   }
 
   /**

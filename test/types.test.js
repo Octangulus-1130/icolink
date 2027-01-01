@@ -159,12 +159,20 @@ const TASK_OPTIONAL = [
   'skipped',
   'outputDigest',
   'assignmentReasons',
+  'assignmentAudit',
   'sharedArtifacts',
   'artifactsShared',
+  // 批次 7：可选隔离声明（旧任务/非模板任务缺失）
+  'writesFiles',
+  'kind',
+  'role',
+  'riskLevel',
   // 只有运行时与落盘有，对外快照裁掉
   'requires',
   'expectedOutput',
   'inputArtifacts',
+  'taskType',
+  'contextBudgetChars',
   'when',
   'retryPolicy',
   'reviewer',
@@ -186,16 +194,42 @@ const GRAPH_SAMPLE = { ...RUN_SAMPLE, graph: { tasks: [{ id: 'task-1' }] } };
  * `optional` 是投影时才缺失的字段，不算漂移。
  */
 const FIELD_CONTRACTS = [
-  { type: 'PublicRun', keys: () => Object.keys(publicRun(RUN_SAMPLE)) },
+  {
+    type: 'PublicRun',
+    keys: () => Object.keys(publicRun(RUN_SAMPLE)),
+    optional: ['relaySegments', 'roundtableRoles'],
+  },
   {
     type: 'PublicStep',
     keys: () => Object.keys(publicRun({ ...RUN_SAMPLE, steps: [{ id: 'stp_1' }] }).steps[0]),
+    optional: ['roundtableRole', 'roleFindings', 'roleVote'],
   },
   {
     type: 'PublicEvent',
     keys: () =>
       Object.keys(publicEvent({ seq: 1, at: 'now', kind: 'run', id: 'run_sample', state: 'PENDING' })),
-    optional: ['detail', 'attempt', 'childRunId'],
+    optional: [
+      'detail',
+      'attempt',
+      'childRunId',
+      'code',
+      'taskId',
+      'role',
+      'round',
+      'count',
+      'findingId',
+      'status',
+      'fromStatus',
+      'action',
+      'category',
+      'severity',
+      'revision',
+      'steerId',
+      'stepId',
+      'chars',
+      'exploration',
+      'reasonCode',
+    ],
   },
   {
     type: 'TaskSnapshot',

@@ -325,7 +325,11 @@ test('G1 计划卡重做 + 右栏有向流程图：复杂计划 5 节点 6 边�
   assert.ok(planNode && reviewNode && summaryNode);
   assert.ok(planNode.bottom <= Math.min(...execNodes.map((node) => node.top)) + 1, '计划在上，执行在下方');
   assert.ok(Math.abs(execNodes[0].top - execNodes[1].top) <= 1, '并行分支同一层');
-  assert.ok(execNodes[0].right <= execNodes[1].left, '并行分支左右并排不重叠');
+  const execByX = [...execNodes].sort((a, b) => a.left - b.left);
+  assert.ok(
+    execByX[0].right <= execByX[1].left,
+    `并行分支左右并排不重叠 ${JSON.stringify(execByX.map((n) => ({ id: n.id, left: n.left, right: n.right })))}`,
+  );
   assert.ok(Math.max(...execNodes.map((node) => node.bottom)) <= reviewNode.top + 1, '复核在并行执行下方');
   assert.ok(reviewNode.bottom <= summaryNode.top + 1, '总结/汇总在复核下方');
   assert.ok(layout.zoom >= 90, `默认分栏缩放应 ≥90% 保持可读，实际 ${layout.zoom}%`);
@@ -601,9 +605,9 @@ test('G1 计划卡重做 + 右栏有向流程图：复杂计划 5 节点 6 边�
         const endX = nums[nums.length - 2];
         const endY = nums[nums.length - 1];
         return (
-          Math.abs(startX - (fx + 86)) <= 1.5 &&
-          Math.abs(startY - (fy + 78)) <= 1.5 &&
-          Math.abs(endX - (tx + 86)) <= 1.5 &&
+          Math.abs(startX - (fx + 92)) <= 1.5 &&
+          Math.abs(startY - (fy + 88)) <= 1.5 &&
+          Math.abs(endX - (tx + 92)) <= 1.5 &&
           Math.abs(endY - ty) <= 1.5
         );
       });

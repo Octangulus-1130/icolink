@@ -354,3 +354,40 @@ body.legacy-workbench .wb-toggle {
     will-change: auto;
   }
 }
+
+/* C3 finding 生命周期列表与人工操作（冷灰低饱和，窄屏不溢出） */
+.inspector-finding-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.inspector-finding-row .finding-text {
+  min-width: 0;
+  flex: 1 1 140px;
+  overflow-wrap: anywhere;
+}
+.inspector-finding-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+  max-width: 100%;
+}
+.inspector-finding-actions .btn {
+  white-space: normal;
+  max-width: 100%;
+}
+.inspector-finding-error {
+  margin: 4px 0 0;
+  color: var(--err);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.finding-badge[data-status='waived'],
+.finding-badge[data-status='accepted-risk'] {
+  background: var(--surface-2, #f1f1f1);
+  color: var(--content-2, #555);
+  border: 1px solid var(--separator, #ddd);
+}

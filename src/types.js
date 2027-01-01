@@ -36,7 +36,7 @@ export {};
  * @property {string} harnessId 执行者 id
  * @property {string} name 展示名
  * @property {string} monogram 两个字母的标记
- * @property {string} role `member`（默认）/ `lead` / `worker` / `synthesis`
+ * @property {string} role `maker`/`checker`/`verifier`/`synthesizer`/`lead`/`merger`/`member`；旧值 `member` / `lead` / `worker` / `synthesis` 兼容读取
  * @property {number} round 第几轮（1 起）
  * @property {number} [attempt] 第几次尝试（含第一次，1 起；重试后才有）
  * @property {string} label 用户可读的一句话说明
@@ -89,6 +89,8 @@ export {};
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt 原始任务描述（已脱敏、截断）
  * @property {string} mode `MODES` 之一：broadcast / relay / roundtable / lead
+ * @property {Array<{harnessId?:string,role?:string,objective:string,deliverable?:string,boundaries?:string,handoffContract?:string,autoAssigned?:boolean,assignmentReasons?:string[]}>} [relaySegments] 接力分工契约（可选）
+ * @property {Array<{harnessId:string,role?:string,stance?:string,focus?:string}>} [roundtableRoles] 圆桌角色化评审配置（可选）
  * @property {string} projectId `prj_…`；空串表示「没有指定项目」，不是默认项目
  * @property {string} [workflowId] 来源工作流模板 id；旧运行/普通运行为空
  * @property {string} [workflowName] 来源工作流模板名称（启动当时）
@@ -97,6 +99,8 @@ export {};
  * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow] 工作流归属摘要
  * @property {object|null} [workflowSnapshot] 模板设计内容快照（不含运行图）
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision] 用户确认结果
+ * @property {object[]} [steerLog] 批次 6B 受控插话队列（有界；正文脱敏，落盘 ≤20 条）
+ * @property {Array<{taskId:string, findingId:string, action:'waived'|'accepted-risk', at:string, note:string}>} [findingDecisions] C3 人工 finding 决策（不改写原 review 记录）
  * @property {object|null} [decisionGate] 工作流用户决定闸门快照（默认关闭；等待/已决定状态）
  * @property {string|null} [reworkRunId] 「需修改」后发起的返工运行
  * @property {string|null} parentRunId 续跑/分支的来源运行
@@ -119,6 +123,8 @@ export {};
  * @property {boolean} timeoutExplicit 0 是「没指定」还是「用户明确写的」
  * @property {object|null} budget 预算快照；null 表示没有记录
  * @property {'stop'|'broadcast'} planFallback 规划失败后的处置
+ * @property {'shared'|'task'} workspaceIsolation 工作区隔离模式（批次 7；默认 shared，旧记录按 shared 读）
+ * @property {object|null} mergeReport 合并报告：applied/conflicts/decisions/needsHuman（无记录为 null）
  * @property {TaskGraph|null} graph 任务图快照
  * @property {object|null} design 设计图（模板运行时才有）
  * @property {object[]|null} materials 输入材料清单（不存正文）
@@ -164,6 +170,23 @@ export {};
  * @property {string} [detail] 恢复事件的原因（≤300 字）
  * @property {number} [attempt] 恢复的第几次
  * @property {string} [childRunId] 恢复到哪条运行
+ * @property {string} [code] 结构化事件代码（assignment.decided / review.finding）
+ * @property {string} [taskId] 关联任务 ID
+ * @property {string} [role] 关联本地编排角色
+ * @property {number} [round] 轮次
+ * @property {number} [count] 计数
+ * @property {string} [findingId] 关联 finding ID
+ * @property {string} [status] 状态码
+ * @property {string} [fromStatus] 变化前状态码
+ * @property {string} [action] 动作码
+ * @property {string} [category] finding 类别码
+ * @property {string} [severity] finding 严重级别码
+ * @property {number} [revision] 修订轮次
+ * @property {string} [steerId] 批次 6B 插话记录 ID（只 ID，不含正文）
+ * @property {string} [stepId] 批次 6B 插话应用到的步骤/检查点 ID
+ * @property {number} [chars] 批次 6B 插话字符数（只计数）
+ * @property {boolean} [exploration] 批次 8A 派活是否来自探索抽样
+ * @property {string} [reasonCode] 批次 8A 派活原因码（exploration_sample 等短代码）
  */
 
 /**
@@ -211,6 +234,9 @@ export {};
  * @property {number} thinkingLength 思考过程字符数；思考正文也不在这里
  * @property {object|null} context
  * @property {object|null} limits
+ * @property {{role:string,stance:string,focus:string}} [roundtableRole] 圆桌角色快照（角色化评审时才有）
+ * @property {Array<{kind:string,text:string}>} [roleFindings] 角色化评审的结构化 finding（有界）
+ * @property {'agree'|'disagree'|'abstain'|'unknown'} [roleVote] 角色化评审的结构化投票
  */
 
 /**
@@ -244,10 +270,12 @@ export {};
  * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow]
  * @property {object|null} [workflowSnapshot]
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision]
+ * @property {Array<{taskId:string, findingId:string, action:'waived'|'accepted-risk', at:string, note:string}>} [findingDecisions]
  * @property {object|null} decisionGate 工作流用户决定闸门快照
  * @property {object[]} [approvals] Phase 3 人工确认（approval）状态列表
  * @property {object[]} [askUsers] H1.2 向你提问（ask_user）等待/回答状态列表
  * @property {object|null} followup H2 运行中追问/断点续规划状态（仅摘要，不含正文；无则为 null）
+ * @property {object[]} steerLog 批次 6B 受控插话队列/历史（有界，正文脱敏 ≤2000 字，无插话时为空数组）
  * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode
@@ -270,6 +298,8 @@ export {};
  * @property {number} timeoutMs
  * @property {object|null} budget
  * @property {'stop'|'broadcast'} planFallback
+ * @property {'shared'|'task'} workspaceIsolation 工作区隔离模式（默认 shared）
+ * @property {object|null} mergeReport 合并报告（applied/conflicts/decisions/needsHuman）
  * @property {TaskGraph|null} graph
  * @property {object|null} recovery
  * @property {object[]} artifacts 产物索引（`buildArtifactIndex`）
@@ -311,6 +341,8 @@ export {};
  * @property {string|null} assignedHarness 空表示「还没指定」，由分配器或用户决定
  * @property {string[]} dependencies
  * @property {string[]} [requires] 能力需求（词表 key）；对外快照不带
+ * @property {string} [taskType] 任务类型/领域（批次 5 起模板 domain 可带入；缺省不出现）
+ * @property {number} [contextBudgetChars] 任务级上下文预算覆盖（批次 6A；上限 400k）
  * @property {string[]} [expectedOutput] 对外快照不带
  * @property {string[]} [inputArtifacts] 落盘与对外都不带
  * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外也投影（脱敏限长）
@@ -331,6 +363,11 @@ export {};
  * @property {string[]} artifacts
  * @property {object[]} [history] 每一轮的失败原因与换人记录；落盘与对外都不带
  * @property {object|null} provenance 谁产出的、什么时候、产出了哪些文件
+ * @property {boolean} [writesFiles] 节点声明的写文件白名单（模板；旧任务缺失）
+ * @property {string} [kind] 节点/task kind（可选；旧任务缺失）
+ * @property {string} [role] 本地编排角色标签（可选；旧任务缺失）
+ * @property {'low'|'medium'|'high'} [riskLevel] 批次 8A 任务级风险等级（可选；高风险禁用探索采样）
+ * @property {object|null} workspace 批次 7 任务级隔离记录（仅相对路径；默认 null）
  * @property {boolean} [ok] 执行器收尾时写的成败标记
  * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理
  * @property {boolean} [skipped] 条件不满足而跳过（与「完成」分开）
@@ -343,6 +380,7 @@ export {};
  * @property {object|null} [transform] Phase 3 确定性 transform 输出定义
  * @property {string} [outputDigest] 输出摘要（落盘、对外用）
  * @property {string[]} [assignmentReasons] 分配理由（落盘、对外用）
+ * @property {object[]} [assignmentAudit] 批次 8A 有界派活审计（最多 32 条；公开只给摘要）
  * @property {string[]} [sharedArtifacts] 共享文件的路径列表
  * @property {Array<{path: string, owner: string}>} [artifactsShared] 共享文件与归属
  */

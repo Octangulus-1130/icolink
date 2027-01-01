@@ -10,6 +10,8 @@
  * 这里只旁路挑出 usage 行，不改变任何展示内容。
  */
 
+import { nonNegativeNumberOrNull } from './measure.js';
+
 /** 单行最长处理长度：usage 页脚/状态行远小于它；超长行直接丢弃。 */
 const MAX_USAGE_LINE = 512;
 
@@ -130,7 +132,12 @@ export function createUsageScanner(mode, { onUsage = null } = {}) {
         // 没有价格数据时费用保持 unknown；Aider 自报费用标 estimated。
         costSource: costUsd === null ? 'unknown' : 'estimated',
         note: codex ? 'Codex 回报的 token 用量' : 'Aider 回报的 token 用量',
-        costNote: costUsd === null ? '' : 'Aider 估算的费用，不是账单金额',
+        costNote:
+          costUsd === null
+            ? tokens !== null
+              ? '费用未知（API 未返回计价）'
+              : ''
+            : 'Aider 估算的费用，不是账单金额',
       });
     } catch {
       // 用量回调坏了不影响正文解析。
@@ -159,8 +166,8 @@ export function createUsageScanner(mode, { onUsage = null } = {}) {
   }
 
   function applyCost(rawCost) {
-    const sessionCost = Number(String(rawCost ?? '').replace(/,/g, ''));
-    if (Number.isFinite(sessionCost) && sessionCost >= 0) {
+    const sessionCost = nonNegativeNumberOrNull(rawCost, 1e6);
+    if (sessionCost !== null) {
       costUsd = Number(sessionCost.toFixed(6));
     }
   }

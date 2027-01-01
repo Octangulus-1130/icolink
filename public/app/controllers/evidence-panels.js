@@ -340,6 +340,7 @@ function qualityPanel(data) {
   box.append(
     factList([
       [t('质量结论'), verdictText],
+      [t('校验来源'), t('verifier=rule-checks（确定性规则，不是 Harness）')],
       [t('摘要'), quality.summary || ''],
     ]),
   );

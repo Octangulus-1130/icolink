@@ -30,7 +30,9 @@ export const PLANNER_API_PROVIDERS = Object.freeze({
   },
 });
 
-export const PLANNER_API_DEFAULT_TIMEOUT_MS = 30_000;
+import { nonNegativeNumberOrNull } from '../measure.js';
+
+const PLANNER_API_DEFAULT_TIMEOUT_MS = 30_000;
 export const PLANNER_API_MAX_RESPONSE_BYTES = 256 * 1024;
 
 export function sanitizePlannerBaseUrl(value) {
@@ -264,14 +266,15 @@ export async function callPlannerApi({
     if (!text.trim()) {
       return { ok: false, code: 'bad_json', status, message: '规划 API 没有返回文字内容', durationMs };
     }
-    const promptTokens = Number(data?.usage?.prompt_tokens);
-    const completionTokens = Number(data?.usage?.completion_tokens);
-    const totalTokens = Number(data?.usage?.total_tokens);
-    const tokens = Number.isFinite(totalTokens)
-      ? Math.max(0, Math.round(totalTokens))
-      : Number.isFinite(promptTokens) && Number.isFinite(completionTokens)
-        ? Math.max(0, Math.round(promptTokens + completionTokens))
-        : null;
+    const promptTokens = nonNegativeNumberOrNull(data?.usage?.prompt_tokens, 1e12);
+    const completionTokens = nonNegativeNumberOrNull(data?.usage?.completion_tokens, 1e12);
+    const totalTokens = nonNegativeNumberOrNull(data?.usage?.total_tokens, 1e12);
+    const tokens =
+      totalTokens !== null
+        ? Math.round(totalTokens)
+        : promptTokens !== null && completionTokens !== null
+          ? Math.round(promptTokens + completionTokens)
+          : null;
     return {
       ok: true,
       text,

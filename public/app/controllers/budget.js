@@ -31,15 +31,26 @@ const POLICY_TEXT = {
   degrade: '不再开新任务，用已有产出收尾',
 };
 
+function finiteNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 export function fmtTokens(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return '—';
+  const n = finiteNumber(value);
+  if (n === null || n < 0) return t('未知');
   return Math.round(n).toLocaleString('en-US');
 }
 
 export function fmtCost(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return '—';
+  const n = finiteNumber(value);
+  if (n === null) return t('未知');
   return `$${n.toFixed(4)}`;
 }
 
@@ -66,8 +77,9 @@ export function budgetRowLabel(row) {
 export function budgetRowValue(row) {
   const key = row?.key || '';
   const source = ['measured', 'estimated', 'unknown'].includes(row?.source) ? row.source : 'unknown';
-  const used = Number(row?.used);
-  if (source === 'unknown' || row?.used == null || !Number.isFinite(used)) return t('未知');
+  const used = finiteNumber(row?.used);
+  if (source === 'unknown' || row?.used == null || used === null)
+    return key === 'maxCostUsd' ? t('未知（API 未返回计价）') : t('未知');
   if (row.limit == null) {
     if (key === 'maxCostUsd') return fmtCost(used);
     if (key === 'maxTokens') return fmtTokens(used);
@@ -96,7 +108,7 @@ export function budgetRowNote(row, sourceOverride = '') {
       : 'unknown';
   const fallback = () => {
     if (row?.key === 'maxTokens') return t('该 CLI 没有回报 token 用量');
-    if (row?.key === 'maxCostUsd') return t('没有用量数据，无法计算费用');
+    if (row?.key === 'maxCostUsd') return t('费用未知（API 未返回计价）');
     return t('这一项没有数据，无法判断是否超限');
   };
   const raw = String(row?.note || '').trim();
@@ -124,7 +136,9 @@ function limitValueText(key, value) {
 }
 
 function measureText(kind, view) {
-  if (!view || view.source === 'unknown' || view.value == null) return t('未知');
+  if (!view || view.source === 'unknown' || view.value == null) {
+    return kind === 'cost' ? t('未知（API 未返回计价）') : t('未知');
+  }
   const base = kind === 'tokens' ? `${fmtTokens(view.value)} token` : fmtCost(view.value);
   if (view.source === 'estimated') return `${base}${t('（估算）')}`;
   if (view.source === 'mixed') return `${base}${t('（含估算）')}`;
@@ -452,6 +466,11 @@ export function createBudgetController(ctx) {
             max: fmtCost(history.costUsd.max),
           })}${suffix}`,
         );
+        if (Number(history.costUsd.unknownRuns) > 0) {
+          parts.push(t('另有 {n} 次费用未知', { n: Number(history.costUsd.unknownRuns) }));
+        }
+      } else if (Number(history.sampleCount) > 0 && Number(history.costUnknownRuns) > 0) {
+        parts.push(`${t('费用')} ${t('未知（API 未返回计价）')}`);
       }
       if (!history.durationMs && !history.tokens && !history.costUsd) {
         parts.push(t('没有可用的耗时或用量数据'));
@@ -587,6 +606,13 @@ export function createBudgetController(ctx) {
     if (gaps.length) {
       lines.push(
         t('这些 Harness 不回报部分或全部 usage，对应上限不可控：{names}', { names: gaps.join('、') }),
+      );
+    }
+    if (limits.maxCostUsd != null) {
+      lines.push(
+        t(
+          '使用不返回计价的 API（如学校 API）时费用显示未知（API 未返回计价），可用 Token/时长上限控制成本。',
+        ),
       );
     }
     const history = preflight.history;

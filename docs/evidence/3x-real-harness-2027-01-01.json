@@ -1,0 +1,462 @@
+[
+  {
+    "name": "parallel2",
+    "promptKind": "two-harness-parallel",
+    "with": "codex,opencode",
+    "requestedMode": "broadcast",
+    "draftId": "drf_4e1cccfa69ca",
+    "revision": 1,
+    "runId": "run_XIMDBdiIuCZl",
+    "state": "COMPLETED",
+    "outcome": "ok",
+    "mode": "lead",
+    "durationMs": 42823,
+    "tokens": 939,
+    "steps": [
+      {
+        "id": "stp_XIRxGHxVMF8K",
+        "taskId": "m1_parallel_p1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 14613,
+        "outputLength": 30,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_AvRrnlz7bjwt",
+        "taskId": "m1_parallel_p2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 4862,
+        "outputLength": 3,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_b_UPzITHyKQk",
+        "taskId": "m1_parallel_agg",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 23348,
+        "outputLength": 489,
+        "failureKind": "",
+        "error": ""
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_parallel_p1",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 参与者 1",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_parallel_p2",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 参与者 2",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_parallel_agg",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 汇总",
+        "status": "COMPLETED",
+        "harness": "codex"
+      }
+    ]
+  },
+  {
+    "name": "relay2",
+    "promptKind": "two-harness-relay",
+    "with": "codex,opencode",
+    "requestedMode": "relay",
+    "draftId": "drf_537f2fcc0db3",
+    "revision": 1,
+    "runId": "run_LMdXTyFJ8Xck",
+    "state": "COMPLETED",
+    "outcome": "ok",
+    "mode": "lead",
+    "durationMs": 42435,
+    "tokens": 1606,
+    "steps": [
+      {
+        "id": "stp_PArKcwCAQ9LC",
+        "taskId": "m1_step1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 17497,
+        "outputLength": 6,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_QBrHqlGdJ_0S",
+        "taskId": "m1_step2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 7741,
+        "outputLength": 6,
+        "failureKind": "",
+        "error": ""
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_step1",
+        "title": "接力 1",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_step2",
+        "title": "接力 2",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      }
+    ]
+  },
+  {
+    "name": "roundtable1",
+    "promptKind": "two-harness-roundtable-1-round",
+    "with": "codex,opencode",
+    "requestedMode": "roundtable",
+    "draftId": "drf_284aacea4842",
+    "revision": 1,
+    "runId": "run_v2t-h-d-YjwN",
+    "state": "COMPLETED",
+    "outcome": "ok",
+    "mode": "lead",
+    "durationMs": 120463,
+    "tokens": 9275,
+    "steps": [
+      {
+        "id": "stp_md_lbdtGULFJ",
+        "taskId": "m1_panel_r1_p1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 30808,
+        "outputLength": 233,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_biu_ZCyIpq3h",
+        "taskId": "m1_panel_r1_p2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 16474,
+        "outputLength": 609,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_cWAln96gjoZZ",
+        "taskId": "m1_panel_r1_h",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 73181,
+        "outputLength": 1407,
+        "failureKind": "",
+        "error": ""
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_panel_r1_p1",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法，不要调用工具。 · 第1轮 · proposer",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_panel_r1_p2",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法，不要调用工具。 · 第1轮 · red-team",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_panel_r1_h",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法，不要调用工具。 · 第1轮 · 主持人",
+        "status": "COMPLETED",
+        "harness": "codex"
+      }
+    ]
+  },
+  {
+    "name": "roundtable2",
+    "promptKind": "two-harness-roundtable-2-rounds",
+    "with": "codex,opencode",
+    "requestedMode": "roundtable",
+    "draftId": "drf_c574f1dff19a",
+    "revision": 1,
+    "runId": "run_AHKZJwBC44LY",
+    "state": "CANCELLED",
+    "outcome": "",
+    "mode": "lead",
+    "durationMs": 114394,
+    "tokens": 6236,
+    "steps": [
+      {
+        "id": "stp_92_KCP5mI7Il",
+        "taskId": "m1_panel_r1_p1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 26310,
+        "outputLength": 300,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_Qc8X5001HxUa",
+        "taskId": "m1_panel_r1_p2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 24073,
+        "outputLength": 717,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_gUDCyJkNW5Do",
+        "taskId": "m1_panel_r1_h",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 43738,
+        "outputLength": 1024,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_9BiJW8-tgiSW",
+        "taskId": "m1_panel_r2_p1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "CANCELLED",
+        "durationMs": 0,
+        "outputLength": 0,
+        "failureKind": "",
+        "error": "已取消"
+      },
+      {
+        "id": "stp_DXOmymSn-37a",
+        "taskId": "m1_panel_r2_p2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 20273,
+        "outputLength": 1021,
+        "failureKind": "",
+        "error": ""
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_panel_r1_p1",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_panel_r1_p2",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_panel_r1_h",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_panel_r2_p1",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "CANCELLED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_panel_r2_p2",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_panel_r2_h",
+        "title": "圆桌测试：请用不超过 8 个字说出你对“先计划再执行”的看法；若看到上一轮对方发言，请只用一句话补充一个共识点。不要调用",
+        "status": "CANCELLED",
+        "harness": "codex"
+      }
+    ]
+  },
+  {
+    "name": "review",
+    "promptKind": "lead-parallel-review-summary",
+    "with": "codex,opencode",
+    "requestedMode": "lead",
+    "draftId": "drf_bb35cdef67ed",
+    "revision": 1,
+    "runId": "run_GuCADjzyTAkE",
+    "state": "COMPLETED",
+    "outcome": "ok",
+    "mode": "lead",
+    "durationMs": 140939,
+    "tokens": 9145,
+    "steps": [
+      {
+        "id": "stp_UqRv-yFtwN9z",
+        "taskId": "m1_plan",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 43462,
+        "outputLength": 945,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_tlwEr45y7pEl",
+        "taskId": "m1_exec1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 44792,
+        "outputLength": 678,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_ovxlTmqWEom9",
+        "taskId": "m1_exec2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 37956,
+        "outputLength": 1156,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_ReY7b1SediKc",
+        "taskId": "m1_summary",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 14729,
+        "outputLength": 29,
+        "failureKind": "",
+        "error": ""
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_plan",
+        "title": "计划",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_exec1",
+        "title": "执行 1",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_exec2",
+        "title": "执行 2",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_summary",
+        "title": "先计划，两个模型并行分析，再独立复核，最后总结。任务：只用一句话说明“计划先于执行”的好处，不要调用工具。",
+        "status": "COMPLETED",
+        "harness": "codex"
+      }
+    ]
+  },
+  {
+    "name": "threeharness",
+    "promptKind": "three-harness-parallel",
+    "with": "codex,opencode,workbuddy",
+    "requestedMode": "broadcast",
+    "draftId": "drf_88ab32028c3f",
+    "revision": 1,
+    "runId": "run_3saRw2oatWmk",
+    "state": "COMPLETED",
+    "outcome": "partial",
+    "mode": "lead",
+    "durationMs": 22762,
+    "tokens": 539,
+    "steps": [
+      {
+        "id": "stp_CQmnIzwqim07",
+        "taskId": "m1_parallel_p1",
+        "harnessId": "codex",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 14331,
+        "outputLength": 7,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_fAd9G-P3_cjy",
+        "taskId": "m1_parallel_p2",
+        "harnessId": "opencode",
+        "role": "maker",
+        "state": "COMPLETED",
+        "durationMs": 5487,
+        "outputLength": 3,
+        "failureKind": "",
+        "error": ""
+      },
+      {
+        "id": "stp_TGR-Kh5q8Pb2",
+        "taskId": "m1_parallel_p3",
+        "harnessId": "workbuddy",
+        "role": "maker",
+        "state": "FAILED",
+        "durationMs": 2944,
+        "outputLength": 78,
+        "failureKind": "not_ready",
+        "error": "这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出"
+      }
+    ],
+    "graphTasks": [
+      {
+        "id": "m1_parallel_p1",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 参与者 1",
+        "status": "COMPLETED",
+        "harness": "codex"
+      },
+      {
+        "id": "m1_parallel_p2",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 参与者 2",
+        "status": "COMPLETED",
+        "harness": "opencode"
+      },
+      {
+        "id": "m1_parallel_p3",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 参与者 3",
+        "status": "FAILED",
+        "harness": "workbuddy"
+      },
+      {
+        "id": "m1_parallel_agg",
+        "title": "只回复两个字符：OK。不要调用任何工具，不要解释。 · 汇总",
+        "status": "BLOCKED",
+        "harness": "codex"
+      }
+    ]
+  }
+]

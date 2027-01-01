@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { boot, openPage } from './f3-helpers.mjs';
+import { boot, openPage, seedRun } from './f3-helpers.mjs';
+import { normalizeTemplate } from '../src/workflows/schema.js';
 
 async function pickAllHarnesses(page) {
   const btn = page.locator('#harness-picker-btn');
@@ -438,6 +439,45 @@ test('G4.3/G4.5 设置规划模型：两列布局、Key 状态完整、清除已
   assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join('\n')}`);
 });
 
+test('G4.3b 设置→评分与派活：默认 assist、可切换 off 保存生效并可切回', async (t) => {
+  const ready = await boot(t, {
+    settings: { onboarding: { plannerDone: true }, planner: { llm: { enabled: 'off' } } },
+  });
+  const opened = await openPage(t, ready);
+  if (!opened) return;
+  const { page, errors } = opened;
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  const initial = await page.evaluate(() => {
+    const sel = document.getElementById('set-score-assign');
+    const group = document.getElementById('settings-scoring-group');
+    return {
+      value: sel?.value || '',
+      visible: Boolean(sel && sel.getClientRects().length),
+      text: group?.innerText || '',
+    };
+  });
+  assert.equal(initial.value, 'assist', '默认按评分低权重辅助派活');
+  assert.equal(initial.visible, true, '设置中评分派活开关可见');
+  assert.match(initial.text, /评分与派活/);
+  await page.selectOption('#set-score-assign', 'off');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.getElementById('settings-dialog')?.open, null, {
+    timeout: 8000,
+  });
+  assert.equal(ready.core.config.settings.empiricalScoring.assignInfluence, 'off');
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  assert.equal(await page.locator('#set-score-assign').inputValue(), 'off', '保存后重开保持 off');
+  await page.selectOption('#set-score-assign', 'assist');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.getElementById('settings-dialog')?.open, null, {
+    timeout: 8000,
+  });
+  assert.equal(ready.core.config.settings.empiricalScoring.assignInfluence, 'assist');
+  assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join('\n')}`);
+});
+
 test('G4.4 工作目录：保存 test1 后 saved list 含 test1/当前项、输入框从头可读、toast 短名、刷新与下一轮 cwd 保持', async (t) => {
   const ready = await boot(t, {
     settings: { planner: { llm: { enabled: 'off' } }, onboarding: { plannerDone: true } },
@@ -725,4 +765,197 @@ test('G4.5 首次引导卡无背景色带断层/API 两列表单/主次按钮，
   assert.equal(small.clickable, true, '确认按钮未被遮挡');
   assert.ok(small.left >= -1 && small.right <= small.vw + 1);
   assert.deepEqual(opened.errors, [], `页面不应有未捕获异常：${opened.errors.join('\n')}`);
+});
+
+test('批次5 分支高级分工/角色与预演自动分配依据：默认折叠、可提交、390 不溢出', async (t) => {
+  const ready = await boot(t);
+  ready.core.config.updateSettings({ empiricalScoring: { enabled: false } });
+  ready.core.config.capabilityProfiles = () => ({
+    workbuddy: { entries: { tools: { value: true, source: 'probe' } } },
+    dsh: { entries: { tools: { value: false, source: 'preset' } } },
+  });
+  const created = ready.workflows.create(
+    normalizeTemplate({
+      name: '批次5 预演建议模板',
+      description: '自动分配建议夹具',
+      domain: 'coding',
+      requiredCapabilities: ['tools'],
+      defaults: { harnesses: ['workbuddy', 'dsh'], mode: 'lead', rounds: 1, synthesize: true },
+      graph: {
+        tasks: [{ id: 'a', kind: 'agent', title: '自动任务', description: '完成编码任务' }],
+      },
+    }),
+    { harnessIds: ['workbuddy', 'dsh'] },
+  );
+  assert.equal(created.ok, true, created.error);
+  const run = seedRun(ready.store, ready.dir, {
+    title: '批次5 分支表单',
+    prompt: '批次5 分支表单',
+    mode: 'relay',
+    graph: { tasks: [], nodeMap: {}, ok: true },
+  });
+  ready.store.finishRun(run.id, 'COMPLETED', '', 'ok');
+
+  const opened = await openPage(t, ready);
+  if (!opened) return;
+  const { page, errors } = opened;
+  await page.locator('#history-list .history', { hasText: '批次5 分支表单' }).first().click();
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#run-more-btn');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  await page.click('#branch-btn');
+  await page.waitForSelector('#branch-dialog[open]', { timeout: 5_000 });
+
+  const before = await page.evaluate(() => {
+    const box = document.getElementById('branch-advanced');
+    return { hidden: box.hidden, open: box.open };
+  });
+  assert.equal(before.hidden, false, '原模式为接力时显示高级区');
+  assert.equal(before.open, false, '高级区默认折叠');
+
+  await page.selectOption('#branch-mode', 'relay');
+  await page.waitForFunction(() => document.getElementById('branch-advanced')?.hidden === false);
+  const relayForm = await page.evaluate(() => {
+    const box = document.getElementById('branch-advanced');
+    const rows = [...document.querySelectorAll('#branch-slots .branch-slot')];
+    return {
+      open: box.open,
+      count: rows.length,
+      fields: [...(rows[0]?.querySelectorAll('[data-field]') || [])].map((el) => el.dataset.field),
+    };
+  });
+  assert.equal(relayForm.open, false, '切到接力后仍默认折叠');
+  assert.equal(relayForm.count, 2);
+  assert.deepEqual(relayForm.fields, ['role', 'objective', 'deliverable', 'boundaries', 'handoffContract']);
+
+  const bodies = [];
+  await page.route(/\/api\/runs\/.+\/branch$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    bodies.push(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { error: '测试拦截', code: 'run_missing' } });
+  });
+  await page.evaluate(() => {
+    const box = document.getElementById('branch-advanced');
+    box.open = true;
+    const row = document.querySelector('#branch-slots .branch-slot');
+    const set = (field, value) => {
+      const input = row.querySelector(`[data-field="${field}"]`);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('role', '调研者');
+    set('objective', '摸清现状');
+    set('boundaries', '只读不改文件');
+  });
+  await page.click('#branch-go');
+  await page.waitForFunction(() => document.getElementById('branch-go')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.equal(bodies.length, 1, '应提交一次分支请求');
+  assert.deepEqual(bodies[0].relaySegments, [
+    {
+      harnessId: 'workbuddy',
+      role: '调研者',
+      objective: '摸清现状',
+      deliverable: '',
+      boundaries: '只读不改文件',
+      handoffContract: '',
+    },
+  ]);
+
+  await page.selectOption('#branch-mode', 'roundtable');
+  await page.waitForFunction(
+    () => document.querySelector('#branch-slots .branch-slot')?.dataset.harnessId === 'workbuddy',
+  );
+  const roleForm = await page.evaluate(() =>
+    [...document.querySelectorAll('#branch-slots .branch-slot')].map((row) =>
+      [...row.querySelectorAll('[data-field]')].map((el) => el.dataset.field),
+    ),
+  );
+  assert.deepEqual(roleForm[0], ['role', 'stance', 'focus']);
+  await page.evaluate(() => {
+    const box = document.getElementById('branch-advanced');
+    box.open = true;
+    const row = document.querySelector('#branch-slots .branch-slot');
+    const set = (field, value) => {
+      const input = row.querySelector(`[data-field="${field}"]`);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('role', 'red-team');
+    set('stance', '偏怀疑');
+    set('focus', '安全与回滚');
+  });
+  await page.click('#branch-go');
+  await page.waitForFunction(() => document.getElementById('branch-go')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1].roundtableRoles, [
+    { harnessId: 'workbuddy', role: 'red-team', stance: '偏怀疑', focus: '安全与回滚' },
+  ]);
+
+  // 390 窄屏：高级区展开后不横向溢出
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    const box = document.getElementById('branch-advanced');
+    box.open = true;
+  });
+  const narrow = await page.evaluate(() => ({
+    overflow: document.documentElement.scrollWidth - window.innerWidth,
+    slotsRight: Math.round(document.getElementById('branch-slots')?.getBoundingClientRect().right || 0),
+    vw: window.innerWidth,
+  }));
+  assert.ok(narrow.overflow <= 1, `390 分支高级区不横向溢出（${narrow.overflow}px）`);
+  assert.ok(narrow.slotsRight <= narrow.vw + 1);
+  await page.click('#branch-cancel');
+  await page.waitForFunction(() => !document.querySelector('#branch-dialog')?.open);
+
+  // 预演：留空执行者显示「自动分配」+ 一句依据，展开区看完整理由
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const openLibrary = async () => {
+    const open = await page.evaluate(() =>
+      document.getElementById('graph-pane')?.classList.contains('is-library-open'),
+    );
+    if (!open) {
+      await page.click('#wb-more-btn');
+      await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+      await page.click('#wb-library-item');
+    }
+    await page.waitForSelector('#wf-templates .wf-template', { state: 'attached', timeout: 10_000 });
+  };
+  await openLibrary();
+  await page.locator('#wf-templates .wf-template').filter({ hasText: '批次5 预演建议模板' }).first().click();
+  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+  const menuOpen = await page.evaluate(() => document.getElementById('wb-more-menu')?.hidden === false);
+  if (!menuOpen) await page.click('#wb-more-btn');
+  await page.waitForSelector('#wb-more-menu:not([hidden])', { timeout: 5_000 });
+  await page.click('#wf-preview');
+  await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 10_000 });
+  await page.waitForSelector('#wf-preview-body .wf-preview-list li', { timeout: 10_000 });
+  const preview = await page.evaluate(() => {
+    const row = document.querySelector('#wf-preview-body .wf-preview-list li');
+    const details = row?.querySelector('details.wf-preview-reasons');
+    return {
+      badge: row?.querySelector('.wf-preview-kind')?.textContent || '',
+      meta: row?.querySelector('.wf-preview-meta')?.textContent || '',
+      hasDetails: Boolean(details),
+      detailsOpen: details?.open === true,
+      summary: details?.querySelector('summary')?.textContent || '',
+      reasons: [...(details?.querySelectorAll('li') || [])].map((el) => el.textContent || ''),
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  assert.equal(preview.badge, '自动分配');
+  assert.match(preview.meta, /建议 workbuddy/);
+  assert.match(preview.meta, /本机已实测确认|所需能力都有依据/);
+  assert.equal(preview.hasDetails, true, '理由可在展开区查看');
+  assert.equal(preview.detailsOpen, false, '理由默认折叠');
+  assert.match(preview.summary, /查看分配依据/);
+  assert.ok(preview.reasons.length >= 1);
+  assert.ok(preview.overflow <= 1, `预演对话框不横向溢出（${preview.overflow}px）`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const previewNarrow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(previewNarrow <= 1, `390 预演对话框不横向溢出（${previewNarrow}px）`);
+  assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join('\n')}`);
 });

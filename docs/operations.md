@@ -1,6 +1,6 @@
 # 运维手册：安装、体检、备份与恢复
 
-面向「准备把它用起来」的人。当前版本是 `2.5.0`（正式版；Windows 打包链路与
+面向“准备把它用起来”的人。当前版本是 `3.0.0`（正式版；Windows 打包链路与
 macOS `iColink.app` 均由仓库内脚本生成）。公开分发仍缺受公共信任的代码签名证书与
 更广泛的真实 Harness 兼容性验证（见文末清单）；macOS 的构建、安装与验证边界见
 [`macos.md`](macos.md)。
@@ -417,14 +417,22 @@ Windows 上的应用更新目前仍在运行中的进程里换目录（Electron 
 ## 真实 Harness 兼容性测试
 
 单测与 CI 不能证明第三方 CLI 升级后仍然兼容。`npm run compat` 用本机已装的
-CLI 跑一条只读小任务，验证完整链路：
+CLI 跑一条只读小任务，验证完整链路。默认只列计划；只有显式 `--yes` 才执行真实调用：
 
 ```bash
 npm run compat                         # 只列计划，不调用
+npm run compat -- --json               # 只输出计划 JSON（dryRun）
 npm run compat -- --yes                # 真实调用（可能消耗额度）
-npm run compat -- --yes --json         # 机器可读报告（进度日志走 stderr）
+npm run compat -- --yes --json         # 机器可读报告（含 summary/byFailure，进度日志走 stderr）
 npm run compat -- --only claude --timeout 120
+icolink compat matrix --json           # 只读兼容矩阵：版本/能力证据计数/解析降级/诊断指引
 ```
+
+`--plan` 与 `--yes` 同时出现会被拒绝（`conflicting_flags`），避免误触发真实额度；
+`--yes=1` 这类值形态不算显式确认。仅看 `--json` 报告就有稳定失败分类
+（`timeout` / `no_run` / `auth` / 等）与 `summary` 汇总，不依赖错误文案。
+兼容矩阵的字段、Adapter 契约与扩展矩阵步骤详见
+[`docs/harness-adapter-compat-matrix.md`](harness-adapter-compat-matrix.md)。
 
 每次运行使用临时 `ICOLINK_HOME`（复制 `config.json` 的自定义命令/覆盖项/凭据，
 但把副本里的 `settings.workspaceRoots` 收窄成本次临时工作目录，不写用户运行记录、
@@ -442,7 +450,8 @@ npm run compat -- --only claude --timeout 120
 | DeepSeek Harness | `0.2.2-rc.5` | COMPLETED | 9.6s / 15.0s | 纯净输出，无解析降级 |
 
 - 这只是本机、这几个版本、一条只读短任务的抽样结果，不是对任意 CLI 升级的持续保证；CLI 升级后请重跑 `compat` 并更新上表。
-- 未验证/待验证：Claude Code、Gemini CLI、Cursor Agent、Qwen Code、Ollama、Aider、Copilot CLI 等其它预设（本机未安装，未实跑）；流式长输出、工具块、失败诊断与取消路径仍主要由单测/既有真机记录覆盖，A2 本轮只验证短任务完整链路。
+- **阶段 4B 未执行任何真实 Harness/模型/额度调用**；以下项仍未在本机实跑，不得标成已验证：Claude Code、Gemini CLI、Cursor Agent、Qwen Code、Ollama、Aider、Copilot CLI 等其它预设（本机未安装）。主人批准额度后按 [`docs/harness-adapter-compat-matrix.md`](harness-adapter-compat-matrix.md) 的扩展矩阵步骤用 `--only` 逐项执行并回填本表。
+- 流式长输出、工具块、失败诊断与取消路径仍主要由单测/既有真机记录覆盖，A2 只验证短任务完整链路。
 - WorkBuddy 偶发「退出码 0 且零输出」（`empty_output`，可重试恢复）；产品通用空输出文案会提示“指令从 stdin 送进去的，这个 Harness 可能不读 stdin”，但对 WorkBuddy（经 stdin 输入实测正常）并不准确，属已知文案局限。
 - 成本上限/不可控项与历史参考区间口径见 README「已知限制」：只有回报 usage 的 Harness 受 Token/费用上限约束，其它标「不可控」；参考区间仅基于历史记录、不构成承诺。
 
@@ -540,7 +549,11 @@ Phase 4 起运维还需注意：
 - 设置页可一键**导出诊断包**（`GET /api/diagnostics?download=1`，默认仅本地生成
   并下载 JSON，不自动上传）与**清空日志**（`POST /api/logs/clear`）。诊断包包含
   日志尾部、配置摘要（仅键名/非敏感值，不含 secrets 值与路径原文）、版本/环境
-  信息、最近失败运行的步骤摘要与对应审计摘要，全部有界脱敏。
+  信息、最近失败运行的步骤摘要与对应审计摘要，全部有界脱敏；阶段 4A 起另含
+  `summary` 计数摘要（最近最多 200 条运行的 finding 各状态计数、合并冲突总数/
+  未解决/需人工、探索派活比例与配置率、trial/正式运行数、费用未知覆盖与耗时
+  占比），只含计数/比例，不含正文、描述、绝对路径或密钥，CLI `icolink diagnostics`
+  复用同一服务层。
 - 单步展示输出上限：默认 2 MB（设置项 `stepOutputLimitChars` 可在 100k–2 MB 配置）。
   超过展示上限时先截断展示并把溢出写到 `<数据目录>/output-spills/<runId>-<stepId>.txt`
   （硬上限 4M 字/16 MB，仍受原始 8 MB 字节预算约束），当前步骤尽量正常完成并
@@ -571,6 +584,27 @@ node scripts/drill-boundaries.mjs       # Windows 沙箱/资源上限拒绝边�
 | `drill-boundaries.mjs` | `ok:true`（9.4s） | Windows 上 `probeSandbox().best=''`；`required` 沙箱返回 409 `sandbox_unavailable`、非 0 资源上限返回 409 `resource_limits_unavailable`，均未执行假 Harness；`prefer` 如实退回未隔离（`mode:'off'`）；推荐安全基线保持资源上限 0 / 沙箱 `prefer`；`off` 运行记录 `sandboxEnforced:false` 与步骤 `sandbox.mode='off'` |
 
 **仍待真机/批准（未验证，不写成通过）**：真实用户数据副本的备份/恢复演练（需批准复制到临时副本）；真实断电/VM/磁盘缓存丢失；Linux `bwrap`/`systemd-run` 与 macOS `sandbox-exec`/Developer ID 真机；多小时长时 soak 与真实 CLI 并发；跨版本真实升级演练；正式代码签名与公证。Windows Job Object/AppContainer 需要 Win32 API 或改用户环境/管理员权限，本项目不引入原生依赖，未做。
+
+## 阶段 4A 备份恢复演练（2027-01-02，仅临时环境）
+
+> 本次执行仍只使用**临时 `ICOLINK_HOME` + 临时工作区 + 本地假 Harness**下的合成数据，**没有读取或修改真实 `~/.icolink`、`~/icolink-backups` 或 `D:/Apps/icolink` 用户数据**，也没有调用任何真实模型（不消耗额度）。原始摘要见 [`docs/evidence/phase4a-backup-restore-2027-01-02.json`](evidence/phase4a-backup-restore-2027-01-02.json)。
+
+脚本 `scripts/drill-backup-restore.mjs` 为适配 Phase 1 确认门，调用 `icolink run` 时显式带上
+`--confirm`（否则只生成草稿并退出码 2）；其余安全边界、临时路径断言与清理逻辑不变。实测：
+
+```bash
+node scripts/drill-backup-restore.mjs
+```
+
+- 环境：Windows `win32`、Node `v26.15.1`；`startedAt 2027-01-01T16:20:41.191Z`（本地 2027-01-02），总耗时 13,156 ms，`ok:true`。
+- 合成数据：29 个文件、2 条真实 CLI + 假 Harness 运行（工作流 2 版本、触发器、项目、知识、审计、产物索引、输出溢出、日志、检查点、累计账本、含假密钥配置）。
+- 备份：1,604 ms，29 文件 / 82,173 字节；`manifest.json` SHA-256 `2791f64f9e04fde2ab16aefe4b184ff73ab69cf5e86651a0a8edf0ce4d564996`；`verifyBackup` 通过；Windows ACL 抽查 4 项宽主体为空。
+- 破坏与恢复：删除运行文件/截断 `workflows.json`/塞入多余文件、空目录与目录链接后恢复 1,386 ms，`restored=29`，安全备份 `pre-restore-2027-01-01T16-20-48-f553b561` 生成并通过校验，恢复后 29 个文件集合/大小/SHA-256 与备份前一致，无残留。
+- 只读验证：`list --json`、`doctor --json`（18 项检查 0 失败 / 4 提醒）通过；`createCore` 读回 2 条运行、工作流 2 个版本、1 条知识、触发器、产物索引、项目累计账本；历史搜索命中 2 条。
+- 事务现场：`OLD_MOVED` 与 `NEW_INSTALLED` 均自动收尾为 `committed`，损坏 `txn.json` 时 `restore` 被拒绝（`rejected`）且当前数据不动。
+- 关联口径文档：[`scoring-and-calibration.md`](scoring-and-calibration.md)（评分/派活/校准/费用未知/冲突边界）、[`automation-governance.md`](automation-governance.md)（模板版本化/试运行/失败通知与治理审计）。
+
+**仍待**：真实用户数据副本与真实断电/VM 恢复演练（需批准，当前仍未验证）；macOS/Linux 真机与正式签名/公证同前节。
 
 ## 公开发布后仍待完成
 

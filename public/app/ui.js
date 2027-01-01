@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- DOM 引用表集中查表保持单一来源；批次 8A 增加探索采样控件引用。 */
 /* icolink · DOM 引用表与会话壳层 DOM 助手（C-08）
    一次性把 index.html 里用到的节点查出来，之后全部用 ui.xxx 访问。
 
@@ -248,6 +249,16 @@ export const ui = {
   exportPrNote: document.getElementById('export-pr-note'),
   closeExport: document.getElementById('close-export'),
   // 统计（P-310）
+  runCompareBtn: document.getElementById('run-compare-btn'),
+  runCompareDialog: document.getElementById('run-compare-dialog'),
+  runCompareSub: document.getElementById('run-compare-sub'),
+  runComparePicker: document.getElementById('run-compare-picker'),
+  runCompareChips: document.getElementById('run-compare-chips'),
+  runCompareRunBtn: document.getElementById('run-compare-run-btn'),
+  runCompareNote: document.getElementById('run-compare-note'),
+  runCompareBody: document.getElementById('run-compare-body'),
+  closeRunCompare: document.getElementById('close-run-compare'),
+  runCompareDone: document.getElementById('run-compare-done'),
   statsDialog: document.getElementById('stats-dialog'),
   statsSub: document.getElementById('stats-sub'),
   statsDays: document.getElementById('stats-days'),
@@ -264,6 +275,8 @@ export const ui = {
   scoresDays: document.getElementById('scores-days'),
   scoresNote: document.getElementById('scores-note'),
   scoresBody: document.getElementById('scores-body'),
+  scoresCalibration: document.getElementById('scores-calibration'),
+  scoresCalibrationBody: document.getElementById('scores-calibration-body'),
   scoresExplain: document.getElementById('scores-explain'),
   scoresExplainTitle: document.getElementById('scores-explain-title'),
   scoresExplainBody: document.getElementById('scores-explain-body'),
@@ -318,6 +331,8 @@ export const ui = {
   branchDialog: document.getElementById('branch-dialog'),
   branchPrompt: document.getElementById('branch-prompt'),
   branchMode: document.getElementById('branch-mode'),
+  branchAdvanced: document.getElementById('branch-advanced'),
+  branchSlots: document.getElementById('branch-slots'),
   branchGo: document.getElementById('branch-go'),
   branchCancel: document.getElementById('branch-cancel'),
   closeBranch: document.getElementById('close-branch'),
@@ -375,6 +390,9 @@ export const ui = {
   roArtifacts: document.getElementById('ro-artifacts'),
   roDetails: document.getElementById('ro-details'),
   roDetailsCount: document.getElementById('ro-details-count'),
+  roConflicts: document.getElementById('ro-conflicts'),
+  roConflictsCount: document.getElementById('ro-conflicts-count'),
+  roConflictsList: document.getElementById('ro-conflicts-list'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -425,6 +443,10 @@ export const ui = {
   setArtifactDays: document.getElementById('set-artifact-days'),
   setSynth: document.getElementById('set-synth'),
   setSimpleAutoRun: document.getElementById('set-simple-auto-run'),
+  setScoreAssign: document.getElementById('set-score-assign'),
+  setScoreExplorePreset: document.getElementById('set-score-explore-preset'),
+  setScoreExploreCustom: document.getElementById('set-score-explore-custom'),
+  setScoreExploreCustomField: document.getElementById('set-score-explore-custom-field'),
   setPlannerSource: document.getElementById('set-planner-source'),
   setPlannerHarness: document.getElementById('set-planner-harness'),
   setPlannerHarnessField: document.getElementById('set-planner-harness-field'),
@@ -460,6 +482,7 @@ export const ui = {
   setSandboxMode: document.getElementById('set-sandbox-mode'),
   setSandboxNetwork: document.getElementById('set-sandbox-network'),
   sandboxCapability: document.getElementById('sandbox-capability'),
+  setWorkspaceIsolation: document.getElementById('set-workspace-isolation'),
   // MCP 客户端权限（C02）
   mcpClientList: document.getElementById('mcp-client-list'),
   mcpClientId: document.getElementById('mcp-client-id'),

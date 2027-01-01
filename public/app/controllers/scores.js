@@ -96,9 +96,22 @@ function scoreQuery(ui) {
 }
 
 export function createScoresController(ctx) {
-  const local = { ...ctx, scoresSeq: 0, scoresData: null, explainSeq: 0 };
+  const local = {
+    ...ctx,
+    scoresSeq: 0,
+    scoresData: null,
+    explainSeq: 0,
+    calibrationSeq: 0,
+    calibrationKey: '',
+    calibrationData: null,
+  };
   return {
-    open: () => loadScores(local),
+    open: () => {
+      local.calibrationKey = '';
+      local.calibrationData = null;
+      loadScores(local);
+      if (local.ui.scoresCalibration?.open) loadCalibration(local);
+    },
     bind: () => bind(local),
   };
 }
@@ -146,6 +159,26 @@ function buildCard(ctx, card) {
     elem('span', '', t('维度覆盖率 {p}', { p: pct(card.coverage) })),
   );
   wrap.append(meta);
+  const checker = card.checkerReference;
+  if (checker) {
+    wrap.append(
+      elem(
+        'p',
+        'hint score-checker-ref',
+        checker.unknown
+          ? t('checker 参考：样本不足或旧记录未知（不参与排序）')
+          : t(
+              'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）',
+              {
+                reviewed: checker.reviewedTasks ?? 0,
+                passed: checker.passedTasks ?? 0,
+                effective: checker.effectiveFindings == null ? t('未知') : checker.effectiveFindings,
+                missed: checker.missedEvents == null ? t('未知') : checker.missedEvents,
+              },
+            ),
+      ),
+    );
+  }
 
   const dims = elem('div', 'score-dims');
   for (const key of DIM_KEYS) {
@@ -209,7 +242,7 @@ function renderScores(ctx, scores) {
     select.value = types.includes(current) ? current : '';
   }
   ui.scoresNote.textContent = t(
-    '诚实口径：未知不估算、小样本仅参考；评分展示默认开启且不影响派活（assignInfluence=off）。关闭入口：PATCH /api/settings（empiricalScoring.enabled=false）；聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。',
+    '诚实口径：未知不估算、小样本仅参考；评分默认以可信下界低权重辅助派活（assist），可在 设置 → 运行与执行 → 评分与派活 切换为仅展示（off）。聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。',
   );
   if (scores.disabled) {
     ui.scoresBody.replaceChildren(elem('p', 'hint', t('评分展示已关闭（设置 → empiricalScoring）。')));
@@ -329,6 +362,26 @@ function renderExplain(ctx, explain) {
       parts.push(elem('p', 'hint', `${t(dim.label)} 公式：${dim.formula}`));
     }
   }
+  if (explain.checkerReference) {
+    const ref = explain.checkerReference;
+    parts.push(
+      elem(
+        'p',
+        'hint score-checker-ref',
+        ref.unknown
+          ? t('checker 参考：样本不足或旧记录未知（不参与排序）')
+          : t(
+              'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）',
+              {
+                reviewed: ref.reviewedTasks ?? 0,
+                passed: ref.passedTasks ?? 0,
+                effective: ref.effectiveFindings == null ? t('未知') : ref.effectiveFindings,
+                missed: ref.missedEvents == null ? t('未知') : ref.missedEvents,
+              },
+            ),
+      ),
+    );
+  }
   if (explain.missing?.length) {
     parts.push(
       elem('p', 'hint', `${t('缺失维度')}：${explain.missing.map((item) => t(item.label)).join('、')}`),
@@ -394,13 +447,349 @@ async function loadExplain(ctx, harnessId) {
   }
 }
 
+/* ── 批次 8B：校准概览（只读折叠区） ───────────────────── */
+
+function smallSampleText(item) {
+  if (item.overAmplified === true) {
+    return t('初步样本下实证权重偏高，注意小样本放大风险（仅观察，不调权）。');
+  }
+  if (item.confidence === 'insufficient') return t('样本不足，暂不评估权重偏差。');
+  if (item.confidence === 'preliminary') return t('初步样本，建议继续观察，不据此调权。');
+  return t('样本较充足，暂未见明显小样本放大。');
+}
+
+function localizedBias(code, fallback) {
+  switch (code) {
+    case 'score_display_disabled':
+      return t('评分展示已关闭；校准仅汇总历史观测。');
+    case 'legacy_records':
+      return t('旧记录缺少新字段，按未知处理，不估算。');
+    case 'version_drift':
+      return t('存在版本漂移的历史样本，已按权重折扣处理。');
+    case 'ledger_stale':
+      return t('聚合账本已过期或读取失败；校准基于可读历史运行派生。');
+    case 'ledger_behind':
+      return t('聚合账本落后于最近运行，历史与账本可能不一致。');
+    case 'excluded_harnesses':
+      return t('部分 Harness 已在设置中排除，不参与校准统计。');
+    case 'exploration_no_decisions':
+    case 'exploration_no_samples':
+      return t('未发现探索样本（探索采样可能未开启或尚未命中）。');
+    case 'selection_bias':
+      return t('选择偏差警示：探索样本非随机分配，对照差异不构成因果。');
+    case 'exploration_rate_mismatch':
+      return t('观察探索比例与配置偏差较大，受样本量与任务结构影响。');
+    case 'holdout_missing':
+      return t('无留出样本；trial 基准需你显式发起并可能消耗额度。');
+    case 'cost_unknown':
+      return t('费用未知不按 0 计；学校 API 不返回计价，成本结论需谨慎。');
+    case 'history_degraded':
+      return t('历史记录读取不完整，只统计可读运行。');
+    case 'exploration_observed':
+    case 'holdout_present':
+      return '';
+    default:
+      return fallback ? t(String(fallback)) : '';
+  }
+}
+
+function localizedAdvice(code, fallback) {
+  switch (code) {
+    case 'no_auto_weight_change':
+      return t('只读观察：不会自动修改权重、先验、theta 或探索率。');
+    case 'legacy_unknown':
+      return t('旧记录缺字段按未知处理，不估算；补齐新字段后再纳入评估。');
+    case 'exploration_off_or_unhit':
+      return t('如计划评估探索效果，需由你显式启用探索采样；本页不会自动开启。');
+    case 'exploration_more_samples':
+      return t('探索或同桶对照样本不足，暂不解读差异。');
+    case 'trial_benchmark_opt_in':
+      return t('如需留出对照，请由你显式发起 trial 基准运行（可能消耗真实额度）。');
+    case 'cost_caution':
+      return t('成本/效率结论需谨慎，费用未知不当 0。');
+    case 'collect_more_samples':
+      return t('样本不足：继续积累正式运行样本后再评估权重与先验。');
+    case 'small_sample_caution':
+      return t('部分 Harness 样本不足，排名仅作参考，不要据此自动调权。');
+    case 'review_amplification':
+      return t('初步样本下实证权重偏高，建议继续观察，暂不调整权重。');
+    default:
+      return fallback ? t(String(fallback)) : '';
+  }
+}
+
+// eslint-disable-next-line complexity, max-lines-per-function -- 校准概览按样本/先验/探索/留出/费用/建议分段组装。
+function renderCalibration(ctx, cal) {
+  const { ui, harnessLabel } = ctx;
+  if (!ui.scoresCalibrationBody || !cal) return;
+  const labelOf = (id) => (harnessLabel ? harnessLabel(id) : id);
+  const nodes = [];
+  nodes.push(
+    elem(
+      'p',
+      'hint score-cal-summary',
+      t('只读观察，不会自动改权重、先验或策略；不新增模型调用或额度消耗。'),
+    ),
+  );
+
+  const ov = cal.samples?.overall || {};
+  if (ov.unknown) {
+    nodes.push(elem('p', 'hint score-cal-line', t('样本充足度：暂无样本（未知不估算）。')));
+  } else {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t(
+          '样本充足度：{withSamples}/{total} 个 Harness 有样本；置信档 较稳定 {stable} / 初步 {preliminary} / 样本不足 {insufficient}；质量覆盖 {quality}；独立复核覆盖 {review}；平均覆盖维度 {dims}/6。',
+          {
+            withSamples: ov.harnessesWithSamples ?? 0,
+            total: ov.harnesses ?? 0,
+            stable: ov.confidenceCounts?.stable ?? 0,
+            preliminary: ov.confidenceCounts?.preliminary ?? 0,
+            insufficient: ov.confidenceCounts?.insufficient ?? 0,
+            quality: pct(ov.qualityCoverage),
+            review: pct(ov.reviewCoverage),
+            dims: ov.dimensionsObservedAvg ?? t('未知'),
+          },
+        ),
+      ),
+    );
+    const list = elem('ul', 'score-cal-list');
+    for (const item of (cal.samples.byHarness || []).slice(0, 8)) {
+      const missing = (item.dimensionsMissing || []).map((dim) => t(dim.label)).join('、');
+      list.append(
+        elem(
+          'li',
+          '',
+          t('{harness}：综合 {score} · {confidence} · 有效样本 {nEff} · 覆盖维度 {observed}/6{missing}', {
+            harness: labelOf(item.harnessId),
+            score: scoreText(item.score),
+            confidence: confidenceText(item.confidence),
+            nEff: item.nEff == null ? t('未知') : item.nEff,
+            observed: item.dimensionsObserved ?? 0,
+            missing: missing ? t('；缺失 {dims}', { dims: missing }) : '',
+          }),
+        ),
+      );
+    }
+    if (list.childNodes.length) nodes.push(list);
+  }
+
+  const priorHarnesses = Array.isArray(cal.priorVsEmpirical?.harnesses) ? cal.priorVsEmpirical.harnesses : [];
+  if (priorHarnesses.length) {
+    nodes.push(elem('p', 'hint score-cal-line', t('先验 vs 实证（只读观察）：')));
+    const priorList = elem('ul', 'score-cal-list');
+    for (const item of priorHarnesses.slice(0, 6)) {
+      const dims = (item.dims || [])
+        .filter((dim) => dim.known)
+        .slice(0, 6)
+        .map((dim) =>
+          t('{label} 先验权重 {p}/实证权重 {e}', {
+            label: t(dim.label),
+            p: pct(dim.priorWeight),
+            e: pct(dim.empiricalWeight),
+          }),
+        )
+        .join('；');
+      priorList.append(
+        elem(
+          'li',
+          '',
+          t('{harness}：{dims} · {note}', {
+            harness: labelOf(item.harnessId),
+            dims: dims || t('未知'),
+            note: smallSampleText(item),
+          }),
+        ),
+      );
+    }
+    nodes.push(priorList);
+  }
+
+  const ex = cal.exploration || {};
+  if (!ex.available || !ex.totalAssignments) {
+    nodes.push(elem('p', 'hint score-cal-line', t('探索采样：暂无派活审计样本，未发现探索样本。')));
+  } else if (!ex.explorationCount) {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t('探索采样：配置探索率 {rate}，未发现探索样本。', { rate: pct(ex.configuredRate) }),
+      ),
+    );
+  } else {
+    const outcomes = ex.outcomes || {};
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t(
+          '探索采样：派活 {total} 次，其中探索 {n} 次（{ratio}）；结果 成功 {success} / 失败 {failed} / 被复核拒绝 {rejected} / 待验证 {pending}。',
+          {
+            total: ex.totalAssignments,
+            n: ex.explorationCount,
+            ratio: pct(ex.explorationRatio),
+            success: outcomes.success ?? 0,
+            failed: outcomes.failed ?? 0,
+            rejected: outcomes.rejected ?? 0,
+            pending: outcomes.pendingVerification ?? 0,
+          },
+        ),
+      ),
+    );
+    if (ex.comparison?.available) {
+      nodes.push(
+        elem(
+          'p',
+          'hint score-cal-line',
+          t('同桶探索对照：{n} 个桶达到最低样本门槛（仅观察，存在选择偏差，不构成因果）。', {
+            n: (ex.comparison.buckets || []).length,
+          }),
+        ),
+      );
+    } else {
+      nodes.push(
+        elem(
+          'p',
+          'hint score-cal-line',
+          t('对照：探索或同桶样本不足（每桶至少 {min} 条），暂不比较。', {
+            min: ex.comparison?.minSamples ?? 5,
+          }),
+        ),
+      );
+    }
+    nodes.push(
+      elem('p', 'hint score-cal-line', t('选择偏差警示：探索非随机分配，差异不构成因果，请勿据此调权。')),
+    );
+  }
+
+  const holdout = cal.holdout || {};
+  if (holdout.available) {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t('留出对照：正式运行 {formal} 次，trial 留出运行 {trial} 次；trial 仍不进入正式评分。', {
+          formal: holdout.formalCount ?? 0,
+          trial: holdout.trialCount ?? 0,
+        }),
+      ),
+    );
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t('成功率：正式 {formalRate} vs trial {trialRate}（样本量不同，仅参考）。', {
+          formalRate: pct(holdout.formal?.successRate),
+          trialRate: pct(holdout.trial?.successRate),
+        }),
+      ),
+    );
+  } else {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t('留出对照：无留出样本。运行 trial 基准需由你显式发起并可能消耗真实额度，本页不会自动创建。'),
+      ),
+    );
+  }
+
+  const cost = cal.costCoverage || {};
+  if (!cost.available) {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t('费用未知：暂无费用观测（未知不按 0 计）；学校 API 不返回计价，成本结论需谨慎。'),
+      ),
+    );
+  } else {
+    nodes.push(
+      elem(
+        'p',
+        'hint score-cal-line',
+        t(
+          '费用未知占比 {rate}（实测 {measured} / 估算 {estimated} / 未知 {unknown}）；效率维度仅耗时 {durationOnly}/{efficiency} 个 Harness。学校 API 不返回计价，成本结论需谨慎。',
+          {
+            rate: pct(cost.unknownRate),
+            measured: cost.measured ?? 0,
+            estimated: cost.estimated ?? 0,
+            unknown: cost.unknown ?? 0,
+            durationOnly: cost.durationOnlyHarnesses ?? 0,
+            efficiency: cost.efficiencyHarnesses ?? 0,
+          },
+        ),
+      ),
+    );
+  }
+
+  const notes = [];
+  const seen = new Set();
+  for (const item of cal.bias || []) {
+    const text = localizedBias(item.code, item.text);
+    if (text && !seen.has(text)) {
+      seen.add(text);
+      notes.push(text);
+    }
+  }
+  for (const item of cal.advice || []) {
+    const text = localizedAdvice(item.code, item.text);
+    if (text && !seen.has(text)) {
+      seen.add(text);
+      notes.push(text);
+    }
+  }
+  if (notes.length) {
+    nodes.push(elem('p', 'hint score-cal-line', t('建议/注意')));
+    const ul = elem('ul', 'score-cal-list');
+    for (const note of notes.slice(0, 12)) ul.append(elem('li', '', note));
+    nodes.push(ul);
+  }
+  ui.scoresCalibrationBody.replaceChildren(...nodes);
+}
+
+async function loadCalibration(ctx) {
+  const { request, ui, errorText } = ctx;
+  if (!ui.scoresCalibrationBody) return;
+  const key = scoreQuery(ui).toString();
+  const seq = (ctx.calibrationSeq = (ctx.calibrationSeq || 0) + 1);
+  ui.scoresCalibrationBody.replaceChildren(elem('p', 'hint score-cal-line', t('正在加载校准概览…')));
+  try {
+    const data = await request(`/api/harness-scores/calibration?${key}`, { timeout: 120_000 });
+    if (seq !== ctx.calibrationSeq) return;
+    ctx.calibrationKey = key;
+    ctx.calibrationData = data.calibration;
+    renderCalibration(ctx, data.calibration);
+  } catch (error) {
+    if (seq !== ctx.calibrationSeq) return;
+    ui.scoresCalibrationBody.replaceChildren(elem('p', 'hint', errorText(error)));
+  }
+}
+
+function ensureCalibration(ctx) {
+  const key = scoreQuery(ctx.ui).toString();
+  if (ctx.calibrationKey === key && ctx.calibrationData) return;
+  loadCalibration(ctx);
+}
+
 function bind(ctx) {
   const { ui } = ctx;
-  const reload = () => loadScores(ctx);
+  const reload = () => {
+    ctx.calibrationKey = '';
+    ctx.calibrationData = null;
+    loadScores(ctx);
+    if (ui.scoresCalibration?.open) loadCalibration(ctx);
+  };
   ui.scoresType?.addEventListener('change', reload);
   ui.scoresRole?.addEventListener('change', reload);
   ui.scoresMode?.addEventListener('change', reload);
   ui.scoresDays?.addEventListener('change', reload);
+  ui.scoresCalibration?.addEventListener('toggle', () => {
+    if (!ui.scoresCalibration.open) return;
+    ensureCalibration(ctx);
+  });
   ui.scoresBody?.addEventListener('click', (event) => {
     const button = event.target?.closest?.('.score-explain-btn');
     if (!button) return;

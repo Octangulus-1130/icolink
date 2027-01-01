@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="/styles/g1.css" />
     <link rel="stylesheet" href="/styles/g4.css" />
     <link rel="stylesheet" href="/styles/g5.css" />
+    <link rel="stylesheet" href="/styles/v3.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -720,6 +721,10 @@
                   <svg class="ico" aria-hidden="true"><use href="#i-download" /></svg
                   ><span data-i18n="导出">导出</span>
                 </button>
+                <button type="button" role="menuitem" class="btn btn-quiet" id="run-compare-btn" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg
+                  ><span data-i18n="对比运行">对比运行</span>
+                </button>
                 <button type="button" role="menuitem" class="btn btn-quiet" id="events-persist-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
                   ><span id="events-persist-label" data-i18n="开启事件落盘">开启事件落盘</span>
@@ -835,6 +840,13 @@
                 查看已有产物
               </button>
             </div>
+            <details class="ro-details" id="ro-conflicts" hidden>
+              <summary>
+                <span data-i18n="合并冲突">Merge conflicts</span>
+                <span class="chip" id="ro-conflicts-count"></span>
+              </summary>
+              <div class="ro-conflicts" id="ro-conflicts-list"></div>
+            </details>
             <!-- 原「任务」页签并入运行概况：按步骤/任务列出执行者、耗时与失败原因，
                  点有输出的行跳到对话卡片；不再单独占一个顶级视图，也不再另设
                  重复的「查看任务」按钮。 -->
@@ -929,6 +941,14 @@
             id="finding-summary"
             aria-label="发现与讨论"
             data-i18n-aria="发现与讨论"
+            hidden
+          ></section>
+          <!-- 批次 6A：只读协作时间线（默认折叠、按需加载、无正文） -->
+          <section
+            class="collab-timeline"
+            id="collab-timeline"
+            aria-label="协作时间线"
+            data-i18n-aria="协作时间线"
             hidden
           ></section>
         </main>
@@ -2090,6 +2110,45 @@
           </div>
         </section>
         <footer class="composer" id="composer">
+          <!-- 批次 6B：受控插话（下一步生效），默认折叠，按运行中状态显示 -->
+          <details class="steer-box" id="steer-box" hidden>
+            <summary class="steer-box-line">
+              <span class="steer-box-title" data-i18n="插话（下一步生效）">插话（下一步生效）</span>
+              <span class="steer-box-meta" id="steer-meta"></span>
+            </summary>
+            <div class="steer-box-body">
+              <p
+                class="steer-box-note"
+                data-i18n="只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。"
+              >
+                只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。
+              </p>
+              <form class="steer-form" id="steer-form" novalidate>
+                <label class="visually-hidden" for="steer-target" data-i18n="作用范围">作用范围</label>
+                <select id="steer-target" data-i18n-aria="作用范围"></select>
+                <label class="visually-hidden" for="steer-text" data-i18n="插话内容">插话内容</label>
+                <input
+                  id="steer-text"
+                  type="text"
+                  maxlength="2000"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="补充要求（最多 2000 字）"
+                  data-i18n-placeholder="补充要求（最多 2000 字）"
+                />
+                <button
+                  type="submit"
+                  class="btn btn-quiet btn-compact"
+                  id="steer-submit"
+                  data-i18n="排队插话"
+                >
+                  排队插话
+                </button>
+              </form>
+              <p class="steer-status" id="steer-status" role="status" hidden></p>
+              <ul class="steer-list" id="steer-list" hidden></ul>
+            </div>
+          </details>
           <div class="planner-skip-hint" id="planner-skip-hint" hidden>
             <p class="planner-skip-hint-text" id="planner-skip-hint-text">
               <span
@@ -3889,6 +3948,64 @@
       </div>
     </dialog>
 
+    <!-- 批次 6C：2–4 条运行并排对比（矩阵/任务对齐/产物与结论差异/同题族）。 -->
+    <dialog
+      class="sheet sheet-wide compare-sheet"
+      id="run-compare-dialog"
+      aria-labelledby="run-compare-title"
+    >
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="run-compare-title" data-i18n="对比运行">对比运行</h2>
+            <p class="sheet-sub" id="run-compare-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-run-compare"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="compare-picker-wrap">
+            <div class="compare-picker-head">
+              <strong data-i18n="选择要对比的运行（2–4 条）">选择要对比的运行（2–4 条）</strong>
+              <span class="compare-chips" id="run-compare-chips"></span>
+            </div>
+            <div
+              class="compare-picker"
+              id="run-compare-picker"
+              role="group"
+              aria-label="选择要对比的运行"
+              data-i18n-aria="选择要对比的运行"
+            ></div>
+            <div class="compare-actions">
+              <button
+                class="btn btn-primary btn-sm"
+                id="run-compare-run-btn"
+                type="button"
+                data-i18n="开始对比"
+              >
+                开始对比
+              </button>
+            </div>
+          </div>
+          <p class="hint" id="run-compare-note" aria-live="polite"></p>
+          <div id="run-compare-body"></div>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn btn-primary" id="run-compare-done" type="button" data-i18n="完成">完成</button>
+        </footer>
+      </div>
+    </dialog>
+
     <!-- 统计（P-310）：只读真实记录；不知道的指标显示「未知」，不补 0。 -->
     <dialog class="sheet" id="stats-dialog" aria-labelledby="stats-title">
       <div class="sheet-inner">
@@ -4003,6 +4120,14 @@
             </div>
             <p class="hint" id="scores-note"></p>
             <div id="scores-body"></div>
+            <details class="scoring-explore score-calibration" id="scores-calibration">
+              <summary data-i18n="校准概览（只读）">校准概览（只读）</summary>
+              <div class="scoring-explore-body" id="scores-calibration-body">
+                <p class="hint score-calibration-note" data-i18n="只读观察，不会自动改权重、先验或策略。">
+                  只读观察，不会自动改权重、先验或策略。
+                </p>
+              </div>
+            </details>
             <section id="scores-explain" class="scores-drawer" hidden aria-live="polite">
               <div class="scores-drawer-head">
                 <h3 id="scores-explain-title"></h3>
@@ -4179,6 +4304,13 @@
               <option value="lead" data-i18n="主管">主管</option>
             </select>
           </label>
+          <details class="branch-advanced" id="branch-advanced" hidden>
+            <summary data-i18n="高级：分工与角色">高级：分工与角色</summary>
+            <p class="field-note" data-i18n="可选；不填写时保持原有的接力/圆桌行为。">
+              可选；不填写时保持原有的接力/圆桌行为。
+            </p>
+            <div id="branch-slots" class="branch-slots"></div>
+          </details>
         </div>
         <footer class="sheet-foot">
           <div class="foot-actions">
@@ -4561,6 +4693,60 @@
                 </p>
               </div>
             </section>
+            <section class="field-group" id="settings-scoring-group">
+              <h3 data-i18n="评分与派活">评分与派活</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="评分如何影响派活">评分如何影响派活</span>
+                  <select id="set-score-assign">
+                    <option value="assist" data-i18n="根据历史评分低权重辅助派活（推荐）">
+                      根据历史评分低权重辅助派活（推荐）
+                    </option>
+                    <option value="off" data-i18n="仅展示评分，不影响派活">仅展示评分，不影响派活</option>
+                  </select>
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。"
+              >
+                评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。
+              </p>
+              <details class="scoring-explore" id="settings-scoring-explore">
+                <summary data-i18n="探索采样（高级，默认关闭）">探索采样（高级，默认关闭）</summary>
+                <div class="scoring-explore-body">
+                  <div class="field-row">
+                    <label class="field">
+                      <span data-i18n="探索采样概率">探索采样概率</span>
+                      <select id="set-score-explore-preset">
+                        <option value="0" data-i18n="关闭（0%）">关闭（0%）</option>
+                        <option value="0.05" data-i18n="5%">5%</option>
+                        <option value="0.1" data-i18n="10%">10%</option>
+                        <option value="custom" data-i18n="自定义">自定义</option>
+                      </select>
+                    </label>
+                    <label class="field" id="set-score-explore-custom-field" hidden>
+                      <span data-i18n="自定义概率（%）">自定义概率（%）</span>
+                      <input
+                        type="number"
+                        id="set-score-explore-custom"
+                        min="0"
+                        max="50"
+                        step="1"
+                        inputmode="decimal"
+                        placeholder="0"
+                      />
+                    </label>
+                  </div>
+                  <p
+                    class="field-note"
+                    data-i18n="只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。"
+                  >
+                    只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。
+                  </p>
+                </div>
+              </details>
+            </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>
               <div class="field-row">
@@ -4676,6 +4862,13 @@
               >
                 Token 与费用上限只对会回报 usage 的 Harness 生效；不回报用量的 Harness
                 这一项不可控（不会按字符数估算）。留空表示不限。
+              </p>
+              <p
+                class="field-note"
+                data-i18n="使用不返回计价的 API（如学校 API）时费用显示未知（API 未返回计价），可用 Token/时长上限控制成本。"
+              >
+                使用不返回计价的 API（如学校 API）时费用显示未知（API 未返回计价），可用
+                Token/时长上限控制成本。
               </p>
             </section>
             <section class="field-group">
@@ -4903,6 +5096,29 @@
                 </label>
               </div>
               <p class="field-note" id="sandbox-capability">—</p>
+            </section>
+            <section class="field-group" data-tier="advanced" id="settings-workspace-isolation-group">
+              <div class="group-head">
+                <h3 data-i18n="工作区隔离">工作区隔离</h3>
+                <span class="risk-badge" data-i18n="高级">高级</span>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="写文件任务目录">写文件任务目录</span>
+                  <select id="set-workspace-isolation">
+                    <option value="shared" data-i18n="共享工作目录（默认）">共享工作目录（默认）</option>
+                    <option value="task" data-i18n="每个写文件任务独立目录">每个写文件任务独立目录</option>
+                  </select>
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的 .icolink/tasks 下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。"
+              >
+                这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的
+                .icolink/tasks
+                下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。
+              </p>
             </section>
             <section class="field-group" id="settings-boundary-group">
               <div class="group-head">
