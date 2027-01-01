@@ -1,0 +1,50 @@
+# iColink 3.0.0 发布说明（草稿）
+
+> 状态：**草稿，待主人确认**。当前 `package.json` 仍为 `2.5.0`；在主人确认前不提升版本号、不 commit/push、不打 tag、不发布 Release。本文件仅准备发布会话文案与升级注意事项。
+
+## 本次升级面向用户的主要变化
+
+iColink 3.x 是一次围绕“多 Harness 协作更可解释、更可控、更可评估”的大版本升级：
+
+- **更清晰的工作台与画布**：冷灰低饱和工作台视觉；计划卡与运行画布统一显示节点类型图标、真实依赖/并行分组、复核与汇总关系；节点检查器展示“为什么选择这个执行者”、结构化复核意见、finding 状态与上下文摘要。
+- **更稳健的 Harness 适配层**：统一 HarnessAdapter 契约与兼容矩阵（`icolink compat matrix`）；空输出/超时/取消/空 usage 明确区分；新增状态只记事实，不把失败或未知伪装成成功。
+- **有界评分派活（默认 `assist`）**：基于历史实证评分给出低权重辅助建议（可信下界、样本缩放、置信档），可随时在“设置 → 评分与派活”切换为 `off`；旧版被强制写死的 `off` 会一次性迁移为 `assist`，显式保存的 `off` 保留。另提供默认关闭的探索采样开关与只读“校准概览”。
+- **强化协作能力**：
+  - 结构化交接黑板与 finding 生命周期（人工可标记已处理/接受风险，写审计，不改写原始复核结论）；
+  - 接力 `relaySegments`（每槽职责/目标/交付/边界/交接契约）与圆桌角色化 `roundtableRoles`；
+  - 运行中受控插话 `steer`（下一步生效，不打断已完成步骤）；
+  - 2–4 次运行并排对比（状态/耗时/步骤/质量/复核/token/费用三态/finding/产物与结论差异）；
+  - 只读协作时间线（谁在何时做了什么、等待原因、当前阶段，不带正文）。
+- **工作区隔离与合并者 MVP（opt-in）**：设置 `workspaceIsolation: task` 时，写文件 maker 任务在授权根内独立目录工作，非重叠且基线未变才自动合并；冲突/基线变化/不安全目标进入冲突列表交人工处理。默认保持 `shared` 行为不变；该能力是文件可见范围与冲突控制，**不是 OS 安全沙箱**。
+- **费用与预算口径更诚实**：统一 `measured / estimated / unknown` 三态；API 未返回计价时显示“未知（API 未返回计价）”，**不按 0 计费**，也不会因费用未知误判超限或阻断 Token/时长预算。
+- **治理与本地评测实验室**：HTML/Markdown/导出/诊断包统一治理摘要（脱敏、有界、旧记录兼容）；新增只读离线评测任务集与报告 `icolink eval list|report`（不启动 Harness、不调用模型、不耗额度）。
+- **更完整的发布校验与演练**：Windows/macOS 打包与发布校验脚本、`verify-release` 资产哈希/签名校验、备份恢复与边界/压力演练证据。
+
+## 已验证与已知限制
+
+**本次门禁实测通过：**
+
+- 全量单元/集成测试：`2997 total / 2969 pass / 0 fail / 28 skip`（与基线一致）。
+- 安全/权限/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 专项：`171 total / 164 pass / 0 fail / 7 skip`。
+- 选定浏览器 E2E（g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration）：`29/29 pass`。
+- `lint` 0 error（97 条存量 warning）、`prettier --check`、`deps:check`、`check:secrets`、`visual:check` 通过。
+- 真实 Harness（临时隔离目录）：双 Harness 并行 + 汇总 PASS（Codex + OpenCode，run `run_jnYQ2uDwZn7F`）；单 Harness 受控失败隔离 PASS（`run_mkxYT2tTLJkz`，`partial`）；真实 WorkBuddy `not_ready` 的失败表达与 UNREVIEWED 复核记录已落盘（`run_rab3KSK7-ZoB`）。
+- 性能基线：离线微基准脚本 `scripts/bench-3x.mjs` 可复跑，结果见 `docs/evidence/3x-performance-2027-01-02.json`（不设硬阈值）。
+
+**已知限制 / 尚未用真实 Harness 证明（如实说明）：**
+
+- **真实独立复核 verdict**：本轮真实运行中 Codex maker 两次无输出超时、WorkBuddy 复核 `not_ready`，未能获得真实 `PASS`/`REQUEST_CHANGES` 与 findings；策略/解析/UNREVIEWED 行为由单测与 E2E 覆盖。真实独立复核仍为 BLOCKED。
+- **真实 `relaySegments` 完整两跳**：本轮首棒 Codex 超时，第二棒未执行；结构化契约字段已落盘并有单测/E2E 覆盖，但本轮未完成真实两跳。
+- **执行中动态改派、真实进程中断重启恢复闭环、三 Harness 全部成功**：未在本轮真实环境证明；恢复单测/备份恢复演练为受控证据。
+- **可选真实场景**：角色化圆桌真实多轮、真实 `steer` 下一步、真实 `task` 隔离文件冲突/合并本轮未消耗额外额度实跑，仅有单测/E2E/受控证据。
+- **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；其他预设未安装未实跑；WorkBuddy 在本机出现 `not_ready` 与历史空输出偶发，需视本机登录/凭据状态排查。
+- **签名/公证现状（未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），公开分发仍需正式 OV/EV 证书或 Azure Trusted Signing；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证，macOS 真机未实测。
+- **其他既有边界**：960px 等窄桌面右栏依赖 90% 最小缩放与滚动/平移；`workspaceIsolation: task` 不是 OS 沙箱且不自动删除隔离目录；审批/团队多用户/云托管不在本版本范围。
+
+## 升级注意事项
+
+1. **版本与数据**：本版本为 `3.0.0`（**待主人确认后才 bump `package.json`/`package-lock.json` 并打 tag/发 Release**）。旧 `~/.icolink` 数据保持兼容；v1 配置评分派活里被写死的 `off` 会在应用正常启动时一次性迁移为 `assist` 并落盘，显式保存的 `off` 不会被改写。
+2. **默认行为变化**：评分派活默认 `assist`（只作低权重辅助，可在设置切回 `off`）；其他默认行为（`workspaceIsolation: shared`、探索率 0、事件落盘关闭、沙箱 off、自动恢复关闭）保持不变。
+3. **备份**：升级前建议在应用内或 CLI 执行备份（`icolink backup`），保留旧版本数据与发布资产；本版本不会自动删除旧运行或工作区文件。
+4. **费用显示**：学校 API 等不返回计价的 Harness 会显示“费用未知（API 未返回计价）”，这是预期行为，不是错误；预算仍可按 Token/时长控制。
+5. **发布前检查**：请按 `docs/3x-gate-report.md` 第 6 节与 `docs/operations.md` 执行版本确认、打包（`package:update`/`package:portable`/`package:installer`）、签名（Windows 正式证书 / 更新清单私钥；macOS Developer ID+公证）、`scripts/verify-release.mjs` 校验与 GitHub Release 上传；不要覆盖旧 `2.5.0` 发布资产。

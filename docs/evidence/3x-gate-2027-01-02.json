@@ -1,0 +1,468 @@
+{
+  "schema": 1,
+  "gate": "iColink 3.x release gate evidence",
+  "dateLocal": "2027-01-02",
+  "generatedAt": "2027-01-01T17:51:29.099Z",
+  "environment": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "v26.15.1",
+    "repoBranch": "feature/icolink-3x-upgrade",
+    "repoHead": "352fbc1",
+    "packageVersion": "2.5.0",
+    "realDataTouched": false,
+    "isolatedDataDir": "%TEMP%/icolink-gate-3x-20270102-a (removed after run)",
+    "isolatedConfig": {
+      "workspaceRoots": "temp empty workspace only",
+      "plannerLlm": "off",
+      "secrets": "empty (not copied from real data)",
+      "overrides": "none",
+      "customHarnesses": [
+        {
+          "id": "custom_gatefail",
+          "purpose": "controlled failure only (cmd /c exit 1); not a real model harness"
+        }
+      ]
+    }
+  },
+  "harnessesObserved": [
+    {
+      "id": "codex",
+      "version": "codex-cli 0.167.0-alpha.3.2",
+      "detected": true,
+      "authStatus": "ready"
+    },
+    {
+      "id": "opencode",
+      "version": "opencode v2.6.4",
+      "detected": true,
+      "authStatus": "ready"
+    },
+    {
+      "id": "workbuddy",
+      "version": "2.185.0",
+      "detected": true,
+      "authStatus": "ready",
+      "runtimeObservation": "not_ready during real review step in c-alt"
+    },
+    {
+      "id": "dsh",
+      "version": "0.2.2-rc.5",
+      "detected": true,
+      "authStatus": "ready",
+      "usedInThisGate": false
+    }
+  ],
+  "qualityGates": {
+    "fullTests": {
+      "command": "node scripts/test-run.mjs",
+      "total": 2997,
+      "pass": 2969,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 28,
+      "durationMs": 102318.95,
+      "result": "PASS"
+    },
+    "securitySuite": {
+      "command": "node scripts/test-run.mjs <security/permission/sandbox/mcp/redact/audit/provenance/resource/workspace-isolation/harness-adapter test files>",
+      "files": [
+        "test/permission.test.js",
+        "test/security.test.js",
+        "test/security-b1-b3.test.js",
+        "test/security-drafts.test.js",
+        "test/security-m3-low.test.js",
+        "test/sandbox.test.js",
+        "test/sandbox-boundary.test.js",
+        "test/sandbox-runner.test.js",
+        "test/sandbox-orchestrator.test.js",
+        "test/sandbox-e2e.test.js",
+        "test/mcp-permissions.test.js",
+        "test/quality-a03-security.test.js",
+        "test/resource-limits.test.js",
+        "test/resource-limits-e2e.test.js",
+        "test/redact.test.js",
+        "test/audit-permission.test.js",
+        "test/audit-redact.test.js",
+        "test/provenance-report-security.test.js",
+        "test/workspace-isolation.test.js",
+        "test/harness-adapter.test.js"
+      ],
+      "total": 171,
+      "pass": 164,
+      "fail": 0,
+      "skipped": 7,
+      "durationMs": 3672.35,
+      "result": "PASS"
+    },
+    "selectedE2e": {
+      "command": "node --test --test-concurrency=1 e2e/g1-ux.e2e.mjs e2e/g3-ux.e2e.mjs e2e/g4-ux.e2e.mjs e2e/g5-ux.e2e.mjs e2e/c3-findings.e2e.mjs e2e/f3-blackboard.e2e.mjs e2e/g6-timeline.e2e.mjs e2e/b6b-steer.e2e.mjs e2e/c6-compare.e2e.mjs e2e/i1-workspace-isolation.e2e.mjs e2e/exploration.e2e.mjs e2e/calibration.e2e.mjs",
+      "total": 29,
+      "pass": 29,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 63156.36,
+      "result": "PASS"
+    },
+    "lint": {
+      "command": "npm run lint",
+      "errors": 0,
+      "warnings": 97,
+      "result": "PASS",
+      "note": "0 errors; warnings are pre-existing max-lines/complexity/unused-disable directives"
+    },
+    "prettier": {
+      "command": "npx prettier --check .",
+      "result": "PASS"
+    },
+    "depsCheck": {
+      "command": "npm run deps:check",
+      "modules": 492,
+      "dependencies": 2028,
+      "violations": 0,
+      "result": "PASS"
+    },
+    "secretsCheck": {
+      "command": "npm run check:secrets",
+      "result": "PASS",
+      "note": "no credentials found; new untracked gate files contain summaries only"
+    },
+    "visualCheck": {
+      "command": "npm run visual:check",
+      "result": "PASS",
+      "note": "no overflow/out-of-bounds/mask issues"
+    }
+  },
+  "performance": {
+    "script": "scripts/bench-3x.mjs",
+    "evidence": "docs/evidence/3x-performance-2027-01-02.json",
+    "offline": true,
+    "modelCalls": false,
+    "thresholds": "none built in; results are local measurements only",
+    "summary": [
+      { "label": "buildGraphView(32 nodes)", "iterations": 1500, "avgMs": 1.988522, "peakRssMb": 90.44 },
+      { "label": "boundGraphView(32 nodes)", "iterations": 2000, "avgMs": 0.31565, "peakRssMb": 90.36 },
+      { "label": "assignHarness(assist, 4 candidates)", "iterations": 20000, "avgMs": 0.001657, "peakRssMb": 94.4 },
+      {
+        "label": "assignHarness(exploration sample, 4 candidates)",
+        "iterations": 20000,
+        "avgMs": 0.001757,
+        "peakRssMb": 95.78
+      },
+      { "label": "buildCalibration(24 synthetic runs)", "iterations": 80, "avgMs": 3.154551, "peakRssMb": 93.94 },
+      {
+        "label": "buildTimeline(32 tasks / 32 steps / 60 events)",
+        "iterations": 500,
+        "avgMs": 0.474889,
+        "peakRssMb": 95.27
+      },
+      { "label": "buildCompareMatrix(4 runs)", "iterations": 300, "avgMs": 3.123142, "peakRssMb": 95.91 },
+      { "label": "buildEvalReport(example fixture 72 results)", "iterations": 30, "avgMs": 2.982987, "peakRssMb": 97.14 }
+    ]
+  },
+  "realHarnessGate": {
+    "callBudget": {
+      "attemptedInvocations": 8,
+      "successfulModelOutputs": 5,
+      "timeoutsNoOutput": 2,
+      "notReadyFailures": 1,
+      "controlledFailures": 1,
+      "retryPolicy": "no loop retries; one alternate harness pair attempt for independent review is recorded separately"
+    },
+    "scenarios": [
+      {
+        "id": "a",
+        "name": "dual real harness parallel + aggregate",
+        "kind": "real",
+        "runId": "run_jnYQ2uDwZn7F",
+        "state": "COMPLETED",
+        "outcome": "ok",
+        "mode": "broadcast",
+        "harnessIds": ["codex", "opencode"],
+        "durationMs": 28402,
+        "observedElapsedMs": 30749,
+        "tokens": { "value": 9708, "source": "measured" },
+        "cost": { "value": null, "source": "unknown" },
+        "steps": [
+          {
+            "id": "stp_Wyi2PuDN0L32",
+            "harnessId": "codex",
+            "role": "member",
+            "state": "COMPLETED",
+            "durationMs": 13279,
+            "outputLength": 3,
+            "usage": { "tokens": 9239, "tokensSource": "measured", "costUsd": null, "costSource": "unknown" }
+          },
+          {
+            "id": "stp_H3363FmK4IJo",
+            "harnessId": "opencode",
+            "role": "member",
+            "state": "COMPLETED",
+            "durationMs": 4316,
+            "outputLength": 3,
+            "usage": { "tokens": null, "tokensSource": "unknown", "costUsd": null, "costSource": "unknown" }
+          }
+        ],
+        "synthesis": {
+          "state": "COMPLETED",
+          "harnessId": "codex",
+          "durationMs": 15060,
+          "outputLength": 141,
+          "usage": { "tokens": 469, "tokensSource": "measured", "costUsd": null, "costSource": "unknown" }
+        },
+        "verdict": "PASS",
+        "note": "Codex and OpenCode both completed in parallel; aggregate completed; cost unavailable so kept unknown (not zero)."
+      },
+      {
+        "id": "b",
+        "name": "relay with relaySegments handoff contract",
+        "kind": "real",
+        "runId": "run_aoSJkbsxcnPH",
+        "state": "CANCELLED",
+        "outcome": "",
+        "mode": "relay",
+        "harnessIds": ["codex", "opencode"],
+        "durationMs": 121814,
+        "tokens": { "value": null, "source": "unknown" },
+        "cost": { "value": null, "source": "unknown" },
+        "note": "Codex 没有产出，接力在这里停下",
+        "relaySegments": [
+          {
+            "harnessId": "codex",
+            "roleChars": 5,
+            "objectiveChars": 18,
+            "deliverableChars": 7,
+            "boundariesChars": 11,
+            "handoffContractChars": 12,
+            "autoAssigned": false
+          },
+          {
+            "harnessId": "opencode",
+            "roleChars": 6,
+            "objectiveChars": 27,
+            "deliverableChars": 5,
+            "boundariesChars": 11,
+            "handoffContractChars": 4,
+            "autoAssigned": false
+          }
+        ],
+        "steps": [
+          {
+            "id": "stp_PPlzlan2n8_t",
+            "harnessId": "codex",
+            "role": "member",
+            "state": "TIMED_OUT",
+            "durationMs": 121758,
+            "outputLength": 0,
+            "failureKind": "timeout",
+            "usage": { "tokens": null, "tokensSource": "unknown", "costUsd": null, "costSource": "unknown" }
+          }
+        ],
+        "verdict": "BLOCKED",
+        "note": "relaySegments persisted with all contract fields, but first hop Codex produced no output for ~119s and timed out; second hop never ran. No loop retry. Historical 2027-01-01 old-chain relay2 PASS is separate evidence, not this scenario."
+      },
+      {
+        "id": "c",
+        "name": "independent review with explicit graph and different harness",
+        "kind": "real",
+        "attempts": [
+          {
+            "name": "codex maker -> opencode reviewer",
+            "runId": "run_SdS_DkAOJT9A",
+            "state": "CANCELLED",
+            "outcome": "",
+            "mode": "lead",
+            "harnessIds": ["codex", "opencode"],
+            "durationMs": 151759,
+            "tokens": { "value": null, "source": "unknown" },
+            "cost": { "value": null, "source": "unknown" },
+            "steps": [
+              {
+                "id": "stp_mQqOQpVqOIY9",
+                "taskId": "a1",
+                "harnessId": "codex",
+                "role": "maker",
+                "state": "TIMED_OUT",
+                "durationMs": 151669,
+                "outputLength": 0,
+                "failureKind": "timeout"
+              }
+            ],
+            "reviews": [],
+            "verdict": "BLOCKED",
+            "note": "Maker Codex timed out with no output before review step."
+          },
+          {
+            "name": "opencode maker -> workbuddy reviewer",
+            "runId": "run_rab3KSK7-ZoB",
+            "state": "FAILED",
+            "outcome": "",
+            "mode": "lead",
+            "harnessIds": ["opencode", "workbuddy"],
+            "durationMs": 7907,
+            "tokens": { "value": 0, "source": "measured" },
+            "cost": { "value": 0, "source": "measured" },
+            "steps": [
+              {
+                "id": "stp_SOYmH4oz59PW",
+                "taskId": "a1",
+                "harnessId": "opencode",
+                "role": "maker",
+                "state": "COMPLETED",
+                "durationMs": 5059,
+                "outputLength": 3
+              },
+              {
+                "id": "stp_ByxXtclIJVv2",
+                "taskId": "a1",
+                "harnessId": "workbuddy",
+                "role": "checker",
+                "state": "FAILED",
+                "durationMs": 2737,
+                "outputLength": 78,
+                "failureKind": "not_ready"
+              }
+            ],
+            "graphTasks": [
+              {
+                "id": "a1",
+                "kind": "agent",
+                "status": "FAILED",
+                "assignedHarness": "opencode",
+                "attempts": 1,
+                "needsHuman": true,
+                "reviews": [
+                  {
+                    "status": "UNREVIEWED",
+                    "independenceOk": true,
+                    "reviewerHarnessId": "workbuddy",
+                    "executorHarnessId": "opencode",
+                    "policy": "different-harness",
+                    "issueCount": 0,
+                    "summaryLength": 0
+                  }
+                ]
+              }
+            ],
+            "quality": { "verdict": "defective", "reasonCount": 2 },
+            "verdict": "BLOCKED",
+            "note": "Explicit graph forced a real review step (opencode maker completed; workbuddy checker ran and returned not_ready). Review record is UNREVIEWED, task FAILED/needsHuman, quality defective. Not counted as review PASS."
+          }
+        ],
+        "verdict": "BLOCKED",
+        "note": "Review step reached but no real PASS/REQUEST_CHANGES verdict with findings was obtained; unit/E2E review evidence is separate and does not replace real evidence."
+      },
+      {
+        "id": "d",
+        "name": "failure isolation / single harness failure",
+        "kind": "real + controlled failure",
+        "runId": "run_mkxYT2tTLJkz",
+        "state": "COMPLETED",
+        "outcome": "partial",
+        "mode": "broadcast",
+        "harnessIds": ["opencode", "custom_gatefail"],
+        "durationMs": 4534,
+        "tokens": { "value": null, "source": "unknown" },
+        "cost": { "value": null, "source": "unknown" },
+        "steps": [
+          {
+            "id": "stp_TiGN4dpEwpGx",
+            "harnessId": "opencode",
+            "role": "member",
+            "state": "COMPLETED",
+            "durationMs": 4478,
+            "outputLength": 3
+          },
+          {
+            "id": "stp_E9CzbQ8Z5zj7",
+            "harnessId": "custom_gatefail",
+            "role": "member",
+            "state": "FAILED",
+            "durationMs": 84,
+            "outputLength": 0,
+            "failureKind": "unknown",
+            "error": "进程退出码 1"
+          }
+        ],
+        "verdict": "PASS",
+        "note": "opencode completed while temporary custom_gatefail exited 1; run stayed COMPLETED/partial. custom_gatefail is a controlled failure harness, not a real model harness; separate c-alt also shows real workbuddy not_ready isolation (run FAILED, review UNREVIEWED, needsHuman)."
+      },
+      {
+        "id": "e",
+        "name": "optional real roundtable roles / steer next-step / workspaceIsolation task real file conflict",
+        "kind": "not run",
+        "verdict": "NOT_RUN_BUDGET",
+        "note": "No extra real model calls spent; covered only by unit/E2E/controlled evidence in this round."
+      }
+    ],
+    "blocked": [
+      {
+        "item": "real independent review PASS/REQUEST_CHANGES with findings",
+        "status": "BLOCKED",
+        "reason": "Codex maker timed out twice with no output; alternate opencode maker + workbuddy reviewer hit workbuddy not_ready -> UNREVIEWED. Unit/E2E review tests pass but real verdict is not proven."
+      },
+      {
+        "item": "real relaySegments two-hop structured handoff",
+        "status": "BLOCKED",
+        "reason": "First Codex hop timed out with no output (~121s); second hop never ran. Historical 2027-01-01 old-chain relay PASS is separate."
+      },
+      {
+        "item": "runtime dynamic reassignment during execution",
+        "status": "BLOCKED",
+        "reason": "No safe low-cost real scenario constructed; no real evidence."
+      },
+      {
+        "item": "real crash/restart recovery closed loop with real harness",
+        "status": "BLOCKED",
+        "reason": "Not run against real harness; existing recovery unit/drill evidence is controlled only."
+      },
+      {
+        "item": "three real harnesses all succeeding",
+        "status": "BLOCKED",
+        "reason": "Not attempted this round; workbuddy observed not_ready again in c-alt; historical 2027-01-01 evidence was partial."
+      },
+      {
+        "item": "optional e: real roundtable roles, real steer next-step, real workspaceIsolation task conflict/merge",
+        "status": "BLOCKED",
+        "reason": "Skipped to respect real call budget; covered by controlled/unit/E2E evidence only."
+      }
+    ],
+    "controlledOrUnitOnly": [
+      {
+        "area": "independent review policy/verdict parsing/UNREVIEWED handling",
+        "evidence": "test/review-independence.test.js via full suite PASS"
+      },
+      {
+        "area": "relaySegments and roundtableRoles contracts",
+        "evidence": "test/batch5-relay-roundtable.test.js via full suite PASS"
+      },
+      {
+        "area": "steer next-step",
+        "evidence": "test/steer.test.js via full suite PASS; e2e/b6b-steer.e2e.mjs PASS"
+      },
+      {
+        "area": "workspaceIsolation conflict/merge",
+        "evidence": "test/workspace-isolation.test.js via security suite PASS; e2e/i1-workspace-isolation.e2e.mjs PASS"
+      },
+      {
+        "area": "exploration/calibration UI+API",
+        "evidence": "e2e/exploration.e2e.mjs and e2e/calibration.e2e.mjs PASS"
+      },
+      {
+        "area": "recovery/resume",
+        "evidence": "full unit suite PASS and prior docs/evidence/phase4a-backup-restore-2027-01-02.json backup/restore drill; not real harness crash recovery"
+      }
+    ]
+  },
+  "releaseReadiness": {
+    "recommendedVersion": "3.0.0",
+    "packageJsonVersion": "2.5.0",
+    "versionBumped": false,
+    "gateResult": "NOT READY for unconditional 3.0.0 release; release preparation complete, real independent review/relaySegments/dynamic reassignment/real recovery remain BLOCKED",
+    "ownerDecisionNeeded": [
+      "confirm version 3.0.0 bump in package.json and lockfile",
+      "decide whether to accept documented real-harness limitations or rerun real review/relay after CLI readiness/timeout issue is resolved",
+      "perform build/installer/update signing and verify-release steps when releasing"
+    ]
+  }
+}

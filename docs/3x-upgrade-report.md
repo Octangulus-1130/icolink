@@ -1,9 +1,10 @@
-# iColink 3.x 升级交付报告（验收反馈修复版）
+# iColink 3.x 升级交付报告（验收反馈修复版 + 2027-01-02 门禁补齐）
 
 - 分支：`feature/icolink-3x-upgrade`（基线 `39465aa`，改动本地提交未推送）
 - 约束：未 push / 未打 tag / 未改版本号 / 未发布 Release；未修改 `main`、`D:/Apps/icolink` 或 `~/.icolink` 真实数据（旧配置的 v1→v2 评分默认迁移在应用下次正常启动时生效）
 - 基线报告：[`3x-B00-baseline.md`](3x-B00-baseline.md)
-- 真实 Harness 证据：[`3x-real-harness-acceptance-2027-01-01.md`](3x-real-harness-acceptance-2027-01-01.md)
+- 真实 Harness 证据：[`3x-real-harness-acceptance-2027-01-01.md`](3x-real-harness-acceptance-2027-01-01.md)、[`3x-gate-report.md`](3x-gate-report.md)
+- 2027-01-02 门禁证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)
 
 ## 本轮反馈修复总览
 
@@ -160,11 +161,33 @@ npm test -- test/permission.test.js test/security.test.js test/security-b1-b3.te
 
 未能在本轮证明、必须列 BLOCKED：三 Harness 全部成功、真实独立复核、运行中动态拆分、执行中改派、真实进程恢复。没有把这些项写成通过。
 
-## 未解决 / 发布门禁
+## 最终状态（2027-01-02 门禁补齐）
 
-- B07 发布门禁：**未达 3.x 正式发布标准**。需要主人决定是否继续补完真实独立复核、运行中改派、进程崩溃恢复等场景，并完成最终版本/CHANGELOG/发布包校验。
-- 960px 等窄桌面右栏仍依赖现有可读缩放最小值 90% + 平移/纵向滚动策略；这是基线取舍，未通过强行缩小文字“解决”。
-- 单节点画布的空白仍存在（单节点居中显示是既有行为）；右栏宽度与编辑器可读性优先，未添加营销占位。
+### 3.x 全部已完成内容汇总
+
+- **B01–B07**：单一状态源、协作可解释性与真实图并行分组、克制视觉层、HarnessAdapter 契约与空输出/空 usage 归一、有界评分派活（默认 `assist`，`off` 可显式关闭，v1→v2 配置一次性迁移）、事件/检查点/恢复/取消链路与验收反馈修复。
+- **协作增强批次**：角色标签落盘与 finding 生命周期（批次 4 C3）；`relaySegments` 结构化接力与 `roundtableRoles` 角色化圆桌（批次 5）；`ContextSlice` 可解释上下文与只读协作时间线（6A）；受控插话 `steer` next-step（6B）；2–4 运行并排对比矩阵/任务对齐/产物与结论 diff（6C）；费用三态 `measured/estimated/unknown` 全链路加固（未知不编 0、不误判费用超限）。
+- **工作区隔离与探索/校准**：`workspaceIsolation: shared|task` 白名单种子+预算+changeSet、重叠/基线变化/越界冲突交人工（批次 7）；探索采样默认关闭、有界审计与设置控件（8A）；只读校准/评估报告（8B）。
+- **阶段 4**：治理摘要/报告/导出/诊断收口与备份恢复演练（4A）；统一 HarnessAdapter 底座、兼容矩阵 API/CLI 与诊断指引（4B）；本地评测实验室固化任务集 + 离线可复现报告 + `docs/eval-lab.md`（4C）。
+
+### 2027-01-02 门禁真实结果
+
+- **性能（离线、无阈值）**：新增 `scripts/bench-3x.mjs`；实测 `buildGraphView(32 节点)` 1.989ms、`boundGraphView` 0.316ms、`assignHarness(assist/exploration)` 0.0017ms、`buildCalibration(24 运行)` 3.155ms、`buildTimeline` 0.475ms、`buildCompareMatrix(4 运行)` 3.123ms、`buildEvalReport(72 结果)` 2.983ms（Node v26.15.1/win32，峰值 RSS 90–98MB）。
+- **全量单测**：`node scripts/test-run.mjs` → **2997 total / 2969 pass / 0 fail / 28 skip**（与基线一致）。
+- **安全专项**：20 个权限/安全/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 测试文件 → **171 total / 164 pass / 0 fail / 7 skip**；覆盖完全访问确认与权限边界、沙箱构造、资源上限、MCP 白名单、密钥/路径脱敏、审计与 provenance 导出安全、隔离路径守卫。
+- **选定 E2E**：g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration → **29/29 pass**。
+- **静态/视觉门禁**：`npm run lint` 0 error / 97 warnings（存量）；`prettier --check .` 通过；`deps:check` 0 违规（492 modules/2028 deps）；`check:secrets` 通过；`visual:check` 通过。
+- **真实 Harness（临时隔离目录，8 次调用尝试，无循环重试）**：
+  - **PASS**：双真实 Harness 并行 + 汇总（`run_jnYQ2uDwZn7F`，COMPLETED/ok，codex+opencode 并行完成、codex 汇总完成，9708 tokens measured、费用 unknown）。
+  - **PASS（受控失败隔离）**：`run_mkxYT2tTLJkz`，COMPLETED/partial，opencode 完成、临时 `custom_gatefail` exit 1 失败；另有真实 WorkBuddy `not_ready` 导致复核 UNREVIEWED/任务 FAILED/needsHuman 的真实表达（`run_rab3KSK7-ZoB`）。
+  - **BLOCKED**：`relaySegments` 两跳接力（`run_aoSJkbsxcnPH`，首棒 codex ~119s 无输出 TIMED_OUT，接力停止）；真实独立复核 verdict（`run_SdS_DkAOJT9A` codex maker 超时；`run_rab3KSK7-ZoB` workbuddy checker `not_ready` → 记录 `UNREVIEWED`，不计通过）；执行中动态改派；真实进程中断→重启恢复闭环；三 Harness 全部成功；可选真实圆桌角色化/真实 steer/真实隔离冲突合并（额度纪律未跑）。受控/单测/E2E 证据与真实证据已在 `docs/3x-gate-report.md` 分表列出。
+- **安全评审/修复记录**：沿用 3.x 既有安全加固（草稿/权限/完全访问确认门、GraphPatch 校验、Harness 启动最小环境与取消通道 ACL/链接预检、事件落盘仅状态字段、报告/导出去正文与路径/密钥脱敏、隔离目录真实路径复核与拒绝链接/8.3 别名/保留名、MCP 权限白名单、预算费用三态），本轮复跑安全专项 0 fail，未新增运行时依赖或 `console.log`。
+
+### 未解决 / 发布门禁结论
+
+- 全量质量/安全/性能/静态门禁与发布准备通过；但真实独立复核、`relaySegments` 完整两跳、执行中改派、真实恢复闭环仍 **BLOCKED**，因此**不写成“完整门禁全部通过”，不建议无条件发布 3.0.0**。主人可选择补跑真实复核/接力，或显式接受已知限制后发布。
+- 版本号建议 `3.0.0`；`package.json` 保持 `2.5.0`，未 commit/push/tag/Release；发布步骤与草稿见 `docs/release-notes-3.0.0-draft.md` 与 `docs/3x-gate-report.md`。
+- 960px 等窄桌面右栏仍依赖现有可读缩放最小值 90% + 平移/纵向滚动策略（基线取舍）；单节点画布居中显示为既有行为。
 
 ## 修改文件清单
 

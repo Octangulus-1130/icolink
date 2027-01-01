@@ -3,11 +3,11 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布：3.x 工作台与多 Harness 协作升级（验收中）
+## 未发布：3.x 工作台与多 Harness 协作升级（门禁补齐与发布准备，待主人确认）
 
-2027-01-01
+2027-01-01（2027-01-02 门禁补齐）
 
-本轮按 B00–B07 顺序推进并完成验收反馈修复；具体 3.x 版本号待真实 Harness 完整门禁后再确定（未发布、不提升 package.json）：
+本轮按 B00–B07 顺序推进并完成验收反馈修复、阶段 4A–4C 与门禁补齐；版本号建议 `3.0.0`，待主人确认后才 bump/打 tag/发 Release（当前未发布、`package.json` 仍为 `2.5.0`）：
 
 - **B00 基线**：完成架构/数据流/执行时序、能力与风险盘点，保存 3.x 升级前代表视觉基线。
 - **B01 单一状态源**：计划卡 `draftPlan` 与草稿选中节点进入前端 Store，旧 `state` 通过兼容门面共用同一份权威状态。
@@ -28,7 +28,7 @@
 - **阶段 4B（统一 Harness 底座）**：新增 `src/harness-adapters.js`（所有内置 preset 与自定义 Harness 的九方法 adapter 契约薄委托现有 registry/runner/parsers，`ConfigStore.adapterFor/listAdapters` 可查询；`resume` 如实返回 `not_implemented`，不伪造恢复）；新增 `src/compat-matrix.js` 与只读 `GET /api/compat/matrix` / CLI `icolink compat matrix [--json]`（detected/版本/兼容状态/能力证据 proven-declared-absent-unknown 计数/解析降级提示/诊断指引，脱敏无密钥/绝对路径，不调用模型）；Harness 详情页补轻量能力证据、解析提示与诊断指引（中英/390）；`compat-harnesses` 脚本强化显式 `--yes` 门槛、`--plan` 冲突拒绝与 summary/失败分类；新增 `docs/harness-adapter-compat-matrix.md` 并更新 `docs/operations.md`。
 - **阶段 4C（本地评测实验室）**：新增固化合成评测任务集 `src/eval-lab/tasks.js`（8 任务/6 类：代码审查/修 bug、独立复核、证据引用、多步计划、共识/分歧、成本敏感，含 rubric/能力/复核期望元数据）与纯函数校验/指标/对比/报告引擎 `src/eval-lab/`（成功率/耗时/质量/独立复核/finding/引用/预算/Token 费用三态（未知不编 0、学校 API 仅耗时）/共识 vs 单模型/评分路由 vs 基线；每臂≥3 条才给量化差值否则 insufficient_data；确定性 inputDigest/contentHash、`synthetic`/`readOnly` 标记，不自动改权重）；只读离线 CLI `icolink eval list|report --input <fixture> [--json]`、synthetic 示例 fixture/报告（docs/evals/）、`docs/eval-lab.md` 与 README 入口；不调用模型/Harness、不耗额度，真实评测需主人批准额度按文档人工发起。
 - **B06 可靠性回归**：事件落盘/分页/跨重启、检查点/恢复、取消与 runner 收尾相关测试通过。
-- **B07 验收进展**：全量 `node scripts/test-run.mjs` 2820 total / 2792 pass / 0 fail / 28 skip；受影响 E2E 13/13 pass；`npm run visual:check` 通过；安全专项 131 pass / 6 skip；临时数据目录真实 Harness 补跑证据见 `docs/3x-real-harness-acceptance-2027-01-01.md`。独立复核、执行中改派、真实进程恢复仍未证明，**未达 3.x 发布门禁，不发布 Release**。
+- **B07 发布门禁最终状态（2027-01-02）**：全量 `node scripts/test-run.mjs` 2997 total / 2969 pass / 0 fail / 28 skip；安全专项 20 文件 171 total / 164 pass / 0 fail / 7 skip；选定 E2E 12 文件 29/29 pass；`lint` 0 error / 97 存量 warning、`prettier --check`、`deps:check`、`check:secrets`、`visual:check` 通过；新增离线性能基准 `scripts/bench-3x.mjs` 与 `docs/evidence/3x-performance-2027-01-02.json`（`buildGraphView` 1.989ms / `boundGraphView` 0.316ms / `assignHarness` 0.0017ms / `buildCalibration` 3.155ms / `buildTimeline` 0.475ms / `buildCompareMatrix` 3.123ms / `buildEvalReport` 2.983ms，无硬阈值）。临时隔离目录真实 Harness 门禁证据见 `docs/evidence/3x-gate-2027-01-02.json` 与 `docs/3x-gate-report.md`：双 Harness 并行+汇总 PASS（`run_jnYQ2uDwZn7F`，COMPLETED/ok，9708 tokens measured、费用 unknown）；受控失败隔离 PASS（`run_mkxYT2tTLJkz`，COMPLETED/partial）；真实 WorkBuddy `not_ready` 复核失败如实落盘 `UNREVIEWED`/needsHuman（`run_rab3KSK7-ZoB`）。**仍为 BLOCKED（未写成通过）**：真实独立复核 verdict（Codex 两次无输出超时、WorkBuddy 未就绪）、`relaySegments` 完整两跳（`run_aoSJkbsxcnPH` 首棒 Codex 超时 CANCELLED）、执行中动态改派、真实进程中断恢复闭环、三 Harness 全部成功、可选真实圆桌角色化/真实 steer/真实隔离冲突合并；受控/单测/E2E 证据与真实证据分表列出。发布准备已完成（`docs/release-notes-3.0.0-draft.md`、升级报告最终状态、`verify-release` 剩余步骤清单），未执行任何 commit/push/tag/Release/版本 bump；结论：质量/安全/性能通过，但因真实独立复核等仍 BLOCKED，不建议无条件发布 3.0.0，待主人决定补跑或接受已知限制后确认版本与发布动作。
 
 ## 未发布：协作增强批次 2（结构化交接黑板 v1 / C1）
 
