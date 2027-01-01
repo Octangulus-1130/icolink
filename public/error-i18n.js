@@ -501,6 +501,16 @@ const EN = {
   compare_ids_invalid: 'Provide 2–4 valid run ids (ids=a,b[,c,d]).',
   compare_ids_too_few: 'Select at least 2 runs to compare.',
   compare_ids_too_many: 'Compare at most 4 runs at a time.',
+  workspace_isolation_invalid:
+    'workspaceIsolation must be shared (one shared workspace) or task (separate directory per writing task).',
+  workspace_isolation_disabled: 'Workspace isolation is not enabled for this run.',
+  conflict_action_invalid: 'Conflict action must be keep-base, mark-resolved or accept-task.',
+  conflict_task_invalid: 'Invalid task id for conflict decision.',
+  conflict_path_invalid:
+    'The conflict path is invalid; only safe relative paths inside the workspace are allowed.',
+  conflict_missing: 'No matching merge conflict was found for this run.',
+  conflict_already_resolved: 'This merge conflict has already been resolved.',
+  conflict_apply_failed: 'Applying the task-side result failed; check the workspace state and try again.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

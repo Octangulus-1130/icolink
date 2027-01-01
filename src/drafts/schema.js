@@ -605,6 +605,10 @@ export function normalizeDefaults(raw) {
     synthesize: source.synthesize !== false,
     timeoutSec: Number.isFinite(timeout) && timeout > 0 ? intOr(timeout, 10, 3600, 0) : 0,
     budget: normalizeBudget(source.budget),
+    // 批次 7：草稿计划可保留工作区隔离覆盖（仅合法值；旧草稿缺省不补）。
+    ...(source.workspaceIsolation === 'task' || source.workspaceIsolation === 'shared'
+      ? { workspaceIsolation: source.workspaceIsolation }
+      : {}),
   };
 }
 

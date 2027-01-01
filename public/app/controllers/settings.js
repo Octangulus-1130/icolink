@@ -788,6 +788,9 @@ function syncSettingsControls(ctx) {
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  if (ui.setWorkspaceIsolation) {
+    ui.setWorkspaceIsolation.value = settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+  }
   renderSandboxCapability(ctx);
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
@@ -1163,6 +1166,9 @@ function openSettings(ctx) {
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  if (ui.setWorkspaceIsolation) {
+    ui.setWorkspaceIsolation.value = settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+  }
   renderSandboxCapability(ctx);
   renderBoundaryStatus(ctx);
   // MCP 客户端：每次打开都重新拉一次，避免显示上一次会话的旧权限。
@@ -1317,6 +1323,8 @@ async function saveSettings(ctx) {
     autoCheckUpdates: Boolean(ui.setAutoCheckUpdates?.checked),
     // P2-5：单步输出展示上限（KB → 字符，服务端再夹 100k..2M）。
     stepOutputLimitChars: clampInt(ui.setStepOutputLimit?.value, 100, 2000, 2000) * 1000,
+    // 批次 7：工作区隔离（opt-in，默认 shared；不是 OS 沙箱）。
+    workspaceIsolation: ui.setWorkspaceIsolation?.value === 'task' ? 'task' : 'shared',
     // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
     // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
     sandbox: {

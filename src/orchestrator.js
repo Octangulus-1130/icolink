@@ -82,6 +82,7 @@ import { scorecardForCore } from './harness-score/service.js';
 import { normalizeTaskType } from './harness-score/policy.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
+import { TaskWorkspaceManager } from './storage/task-workspace.js';
 import { ENTRY_TYPES, HANDOFF_BRIEF_BUDGET, KnowledgeSpace } from './knowledge.js';
 import {
   STEP_PROMPT_CAP,
@@ -571,6 +572,7 @@ export class Orchestrator {
       budget,
       relaySegments,
       roundtableRoles,
+      workspaceIsolation,
     } = spec;
     const resolvedRelaySegments = this.#resolveRelaySegments(relaySegments, effective, projectId);
 
@@ -636,6 +638,8 @@ export class Orchestrator {
         // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
         // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
         planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+        // 批次 7：工作区隔离模式（默认 shared；仅 task 模式启用任务级隔离）。
+        workspaceIsolation,
         budget: budget.toJSON(),
         // 血缘（P-302）：续跑出来的运行指回原运行，原运行保持只读。
         parentRunId: input.parentRunId,
@@ -3763,6 +3767,8 @@ export class Orchestrator {
       // 批次 6B：检查点已消费的插话段（圆桌整轮/广播全体共享）；steerAuto=false 时不再自行消费。
       steerSection = '',
       steerAuto = true,
+      // 批次 7：任务级隔离目录（仅写文件 maker 任务；未给时沿用 run.cwd）。
+      cwd = '',
     },
   ) {
     // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
@@ -3851,7 +3857,12 @@ export class Orchestrator {
       { limit: STEP_PROMPT_CAP },
     );
 
-    const once = await this.#runOnce(runId, { harness, step, fullPrompt });
+    const once = await this.#runOnce(runId, {
+      harness,
+      step,
+      fullPrompt,
+      cwd: typeof cwd === 'string' && cwd ? cwd : '',
+    });
     let { result, stderrText } = once;
     const { appliedUsage } = once;
     if (result.state === STATES.CANCELLED && isBudgetStopReason(result.reason)) {
@@ -4049,7 +4060,7 @@ export class Orchestrator {
 
   /** 拿槽 → 执行 → 归还；控制器与槽位只在同一处配对（见 finally）。 */
   // eslint-disable-next-line complexity -- 执行前校验与资源传递集中在一处
-  async #runOnce(runId, { harness, step, fullPrompt }) {
+  async #runOnce(runId, { harness, step, fullPrompt, cwd = '' }) {
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
     // 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
@@ -4115,10 +4126,12 @@ export class Orchestrator {
         });
         throw error;
       }
+      // 批次 7：隔离任务把子进程 cwd 指向任务隔离目录；仍然每次 spawn 前按真实路径校验在授权根内。
+      const stepCwd = typeof cwd === 'string' && cwd ? cwd : run.cwd;
       const result = await this.execute({
         harness: subject,
         prompt: fullPrompt,
-        cwd: run.cwd,
+        cwd: stepCwd,
         timeoutMs,
         signal: controller.signal,
         // env 型按声明的 envKeys 注入；login 型只有在 icolink 里填了可选 Key、
@@ -4137,7 +4150,7 @@ export class Orchestrator {
         maxOutputChars: this.config.settings?.stepOutputLimitChars,
         spillPath: this.dataDir ? spillFileOf(this.dataDir, runId, step.id) : '',
         // 授权时与 spawn 时可能不是同一个真实目录，启动前再核一次。
-        cwdGuard: () => this.#assertRunCwd(runId),
+        cwdGuard: () => this.#assertRunCwd(runId, stepCwd),
         onStderr: (text) => {
           // 纯文本 Harness 保留脱敏后、展示过滤前的 stderr 给失败分类：
           // 隐藏规则只影响展示，不能把鉴权/限流判断也一起吃掉。
@@ -4196,11 +4209,20 @@ export class Orchestrator {
    * 可能被换成指向工作区外的链接。Runner 会在 spawn 前调用这里，用**此刻**
    * 的 realpath 重新比对白名单。完全访问的运行只要求目录仍存在。
    */
-  #assertRunCwd(runId) {
+  #assertRunCwd(runId, requestedCwd = '') {
     const run = this.store.get(runId);
     if (!run?.cwd) return;
     const roots = this.rerunRoots.get(runId) || this.config.settings.workspaceRoots;
-    assertCwd(run.cwd, roots, {
+    const target = typeof requestedCwd === 'string' && requestedCwd ? requestedCwd : run.cwd;
+    if (target !== run.cwd) {
+      // 任务隔离目录必须在运行自己的 cwd（授权根）内，而不是仅满足全局白名单。
+      const realTarget = assertCwd(target, [run.cwd], {
+        fullAccess: false,
+      });
+      assertCwd(target, roots, { fullAccess: run.permission?.mode === 'full' });
+      return realTarget;
+    }
+    return assertCwd(run.cwd, roots, {
       fullAccess: run.permission?.mode === 'full',
     });
   }
@@ -5210,6 +5232,15 @@ export class Orchestrator {
     // O-208 模型评审默认关闭：它是一次额外完整调用，不能让所有人替它买单。
     const qualityReviewEnabled = this.#qualityReviewEnabled(qualityModelReview, roster);
     const graphController = this.#runController(runId);
+    // 批次 7：只有 run.workspaceIsolation === 'task' 才启用任务级隔离；shared 时完全不创建。
+    const taskWorkspaceManager =
+      this.store.get(runId)?.workspaceIsolation === 'task'
+        ? new TaskWorkspaceManager({
+            root: this.#runCwd(runId),
+            runId,
+            onReport: (report) => this.store.updateRun(runId, { mergeReport: report }),
+          })
+        : null;
     let outcome;
     try {
       outcome = await runGraph(parsed.graph, {
@@ -5227,6 +5258,7 @@ export class Orchestrator {
           roster,
           runStep: (harness, options) => this.#runStep(runId, harness, options),
           settings: this.config.settings,
+          resolveCwd: (task) => taskWorkspaceManager?.isolatedDirFor?.(task?.id) || '',
         }),
         resolveCitations: (graph) => this.#resolveGraphCitations(runId, graph),
         /**
@@ -5244,6 +5276,7 @@ export class Orchestrator {
           ? createQualityReviewer({
               roster,
               runStep: (harness, options) => this.#runStep(runId, harness, options),
+              resolveCwd: () => taskWorkspaceManager?.firstIsolatedDir?.() || '',
             })
           : null,
         execute: createTaskExecutor({
@@ -5267,10 +5300,21 @@ export class Orchestrator {
           skippedTasks,
           collected,
           continuation: this.continuations.get(runId) || null,
+          workspaceManager: taskWorkspaceManager,
         }),
         onProgress: this.#leadProgress(runId, nodeMap),
         onEvent: this.#leadEvent(runId),
       });
+      if (taskWorkspaceManager) {
+        try {
+          await taskWorkspaceManager.mergeAll(outcome?.graph?.tasks || []);
+        } catch {
+          // 合并失败不能假装没有冲突：保留 needsHuman 让界面把合并交给人。
+          this.store.updateRun(runId, {
+            mergeReport: { applied: [], conflicts: [], decisions: [], needsHuman: true },
+          });
+        }
+      }
     } finally {
       this.runSignals.delete(runId);
     }

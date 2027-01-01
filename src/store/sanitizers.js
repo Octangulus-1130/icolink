@@ -27,6 +27,8 @@ import { sanitizeDecisionGate } from '../decision-gate.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
 import { sanitizeSteerLog } from './steer-shape.js';
+import { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation } from './workspace-shape.js';
+export { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation };
 export { sanitizeSteerLog };
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeRunLineage } from './lineage.js';
@@ -309,6 +311,9 @@ export function sanitizeStoredRun(item) {
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
     budget: sanitizeBudget(item.budget),
     planFallback: item.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    // 批次 7：运行级工作区隔离开关与合并报告（旧记录无字段 -> shared / null）。
+    workspaceIsolation: sanitizeWorkspaceIsolation(item.workspaceIsolation),
+    mergeReport: sanitizeMergeReport(item.mergeReport),
     graph: sanitizeTaskGraph(item.graph),
     // 设计图（A-404）：读取时也要走同一套清洗，否则「存了一次、重启就没了」。
     design: sanitizeDesignGraph(item.design),
@@ -1238,6 +1243,15 @@ export function sanitizeTaskGraph(raw) {
         ...(Number.isFinite(Number(task.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
           ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
           : {}),
+        // 批次 7：隔离判定声明 + 任务工作区记录（公开安全形状，无绝对 dir）。
+        ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+        ...(typeof task.kind === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.kind.trim())
+          ? { kind: text(task.kind, 20).toLowerCase() }
+          : {}),
+        ...(typeof task.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
+          ? { role: text(task.role, 20).toLowerCase() }
+          : {}),
+        workspace: sanitizeTaskWorkspace(task.workspace),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
         outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面

@@ -123,6 +123,8 @@ export {};
  * @property {boolean} timeoutExplicit 0 是「没指定」还是「用户明确写的」
  * @property {object|null} budget 预算快照；null 表示没有记录
  * @property {'stop'|'broadcast'} planFallback 规划失败后的处置
+ * @property {'shared'|'task'} workspaceIsolation 工作区隔离模式（批次 7；默认 shared，旧记录按 shared 读）
+ * @property {object|null} mergeReport 合并报告：applied/conflicts/decisions/needsHuman（无记录为 null）
  * @property {TaskGraph|null} graph 任务图快照
  * @property {object|null} design 设计图（模板运行时才有）
  * @property {object[]|null} materials 输入材料清单（不存正文）
@@ -294,6 +296,8 @@ export {};
  * @property {number} timeoutMs
  * @property {object|null} budget
  * @property {'stop'|'broadcast'} planFallback
+ * @property {'shared'|'task'} workspaceIsolation 工作区隔离模式（默认 shared）
+ * @property {object|null} mergeReport 合并报告（applied/conflicts/decisions/needsHuman）
  * @property {TaskGraph|null} graph
  * @property {object|null} recovery
  * @property {object[]} artifacts 产物索引（`buildArtifactIndex`）
@@ -357,6 +361,10 @@ export {};
  * @property {string[]} artifacts
  * @property {object[]} [history] 每一轮的失败原因与换人记录；落盘与对外都不带
  * @property {object|null} provenance 谁产出的、什么时候、产出了哪些文件
+ * @property {boolean} [writesFiles] 节点声明的写文件白名单（模板；旧任务缺失）
+ * @property {string} [kind] 节点/task kind（可选；旧任务缺失）
+ * @property {string} [role] 本地编排角色标签（可选；旧任务缺失）
+ * @property {object|null} workspace 批次 7 任务级隔离记录（仅相对路径；默认 null）
  * @property {boolean} [ok] 执行器收尾时写的成败标记
  * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理
  * @property {boolean} [skipped] 条件不满足而跳过（与「完成」分开）

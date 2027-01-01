@@ -330,6 +330,19 @@ export class TaskGraph {
         // 是否被条件跳过。与「完成」共用状态，但界面上要分开显示：
         // 一个「跳过了」的节点和「做完了」的节点看起来一样会误导。
         skipped: task.skipped === true,
+        // 批次 7：隔离声明与任务工作区记录（只相对路径；dir 不在这里）。
+        ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+        ...(task.kind ? { kind: task.kind } : {}),
+        ...(task.role ? { role: task.role } : {}),
+        workspace: task.workspace
+          ? {
+              ...task.workspace,
+              copied: [...(task.workspace.copied || [])],
+              skipped: (task.workspace.skipped || []).map((item) => ({ ...item })),
+              changeSet: (task.workspace.changeSet || []).map((item) => ({ ...item })),
+              conflicts: (task.workspace.conflicts || []).map((item) => ({ ...item })),
+            }
+          : null,
         status: task.status,
         attempts: task.attempts,
         needsHuman: Boolean(task.needsHuman),

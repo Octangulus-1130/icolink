@@ -161,6 +161,10 @@ const TASK_OPTIONAL = [
   'assignmentReasons',
   'sharedArtifacts',
   'artifactsShared',
+  // 批次 7：可选隔离声明（旧任务/非模板任务缺失）
+  'writesFiles',
+  'kind',
+  'role',
   // 只有运行时与落盘有，对外快照裁掉
   'requires',
   'expectedOutput',

@@ -113,6 +113,18 @@ export function prepareWorkflowRun(core, template, body = {}) {
   const budget = askedBudget
     ? clampBudgetToCeiling(core.config.settings?.budget || {}, askedBudget)
     : undefined;
+  // 批次 7：模板默认或本次请求可覆盖工作区隔离；显式非法值 400（不静默降级）。
+  const isolationAsked =
+    payload.workspaceIsolation !== undefined
+      ? payload.workspaceIsolation
+      : template.defaults?.workspaceIsolation;
+  let workspaceIsolation;
+  if (isolationAsked !== undefined && isolationAsked !== null) {
+    if (isolationAsked !== 'shared' && isolationAsked !== 'task') {
+      throw new HttpError(400, 'workspaceIsolation 只支持 shared 或 task', 'workspace_isolation_invalid');
+    }
+    workspaceIsolation = isolationAsked;
+  }
 
   const workflowFingerprint = templateFingerprint(template);
   const workflowSnapshot = sanitizeWorkflowSnapshot({
@@ -130,6 +142,7 @@ export function prepareWorkflowRun(core, template, body = {}) {
     synthesize: rendered.synthesize,
     timeoutMs: rendered.timeoutMs,
     budget,
+    ...(workspaceIsolation ? { workspaceIsolation } : {}),
     graph: rendered.graph,
     // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
     design: rendered.design,

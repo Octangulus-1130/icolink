@@ -42,6 +42,8 @@ import {
   sanitizeAskUsers,
   clearOrphanApprovals,
   sanitizeSteerLog,
+  sanitizeWorkspaceIsolation,
+  sanitizeMergeReport,
 } from './store/sanitizers.js';
 import { sanitizeRunFollowup } from './store/followup-shape.js';
 import { normalizeStepUsage } from './usage-normalize.js';
@@ -603,6 +605,8 @@ export class Store {
       timeoutMs: safeTimeout(run.timeoutMs),
       timeoutExplicit: run.timeoutExplicit === true && safeTimeout(run.timeoutMs) > 0,
       planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      workspaceIsolation: sanitizeWorkspaceIsolation(run.workspaceIsolation),
+      mergeReport: sanitizeMergeReport(run.mergeReport),
       parentRunId: typeof run.parentRunId === 'string' && run.parentRunId ? text(run.parentRunId, 40) : null,
       resumedFrom: sanitizeResume(run.resumedFrom),
       branchOf: sanitizeBranch(run.branchOf),
@@ -809,6 +813,9 @@ export class Store {
       // `broadcast`（退回旧行为，把原任务发给所有人）。放在 run 上而不是
       // 全局设置里：它表达的是「这一次我认不认退化」。
       planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      // 批次 7：工作区隔离（默认 shared；仅 task 模式对写文件 maker 任务启用）。
+      workspaceIsolation: sanitizeWorkspaceIsolation(input.workspaceIsolation),
+      mergeReport: sanitizeMergeReport(input.mergeReport),
       // 任务图与质量报告：跑完还能回答「怎么拆的、派给了谁、哪步没过」。
       graph: sanitizeTaskGraph(input.graph),
       // 设计图（A-404）：模板运行时把节点类型/条件/分支/文件/坐标一起存下来，
@@ -1579,6 +1586,10 @@ export class Store {
     // 预算快照每步刷新一次：界面要在任务还在跑的时候就能看到用得怎么样，
     // 而不是等结束。清洗在这里做，避免任意对象被写进会话文件。
     if (patch.budget !== undefined) run.budget = sanitizeBudget(patch.budget);
+    if (patch.workspaceIsolation !== undefined) {
+      run.workspaceIsolation = sanitizeWorkspaceIsolation(patch.workspaceIsolation);
+    }
+    if (patch.mergeReport !== undefined) run.mergeReport = sanitizeMergeReport(patch.mergeReport);
     if (patch.graph !== undefined) run.graph = sanitizeTaskGraph(patch.graph);
     if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
     if (patch.sources !== undefined) run.sources = sanitizeSources(patch.sources);

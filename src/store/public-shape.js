@@ -21,6 +21,7 @@ import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
 import { sanitizeSteerLog } from './steer-shape.js';
+import { sanitizeMergeReport, sanitizeTaskWorkspace, sanitizeWorkspaceIsolation } from './workspace-shape.js';
 import {
   sanitizeStoredRelaySegments,
   sanitizeStoredRoundtableRoles,
@@ -481,6 +482,9 @@ export function publicRun(run) {
     // 规划失败后的处置方式（O-202）。老记录没有这一项时按 stop 读：
     // 现在默认就是停止，历史行为不该反过来影响新的判断。
     planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    // 批次 7：工作区隔离（默认 shared）与合并报告（无记录为 null）。
+    workspaceIsolation: sanitizeWorkspaceIsolation(run.workspaceIsolation),
+    mergeReport: sanitizeMergeReport(run.mergeReport),
     // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
     // 表示「这次没有记录」，不是「一切正常」。
     graph: publicGraph(run.graph),
@@ -591,6 +595,14 @@ function publicGraph(graph) {
       ...(Number.isFinite(Number(task?.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
         ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
         : {}),
+      ...(typeof task?.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
+      ...(typeof task?.kind === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.kind.trim())
+        ? { kind: cleanText(task.kind, 20).toLowerCase() }
+        : {}),
+      ...(typeof task?.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
+        ? { role: cleanText(task.role, 20).toLowerCase() }
+        : {}),
+      workspace: sanitizeTaskWorkspace(task?.workspace),
       assignmentReasons: cleanList(task?.assignmentReasons, 120),
       outputDigest: cleanText(task?.outputDigest, 120),
       when:

@@ -387,6 +387,9 @@ export const ui = {
   roArtifacts: document.getElementById('ro-artifacts'),
   roDetails: document.getElementById('ro-details'),
   roDetailsCount: document.getElementById('ro-details-count'),
+  roConflicts: document.getElementById('ro-conflicts'),
+  roConflictsCount: document.getElementById('ro-conflicts-count'),
+  roConflictsList: document.getElementById('ro-conflicts-list'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -473,6 +476,7 @@ export const ui = {
   setSandboxMode: document.getElementById('set-sandbox-mode'),
   setSandboxNetwork: document.getElementById('set-sandbox-network'),
   sandboxCapability: document.getElementById('sandbox-capability'),
+  setWorkspaceIsolation: document.getElementById('set-workspace-isolation'),
   // MCP 客户端权限（C02）
   mcpClientList: document.getElementById('mcp-client-list'),
   mcpClientId: document.getElementById('mcp-client-id'),

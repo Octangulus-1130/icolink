@@ -256,6 +256,8 @@ function designTask(task, raw = null) {
     },
     // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
     when: task.when ? { ...task.when } : null,
+    // 批次 7：节点声明的写文件白名单（旧模板没有就不落字段）。
+    ...(typeof task.writesFiles === 'boolean' ? { writesFiles: task.writesFiles === true } : {}),
     // 崩溃恢复（A-406）：标了它，恢复时这一步允许自动重跑。
     recoverySafe: task.recoverySafe === true,
     ...(task.approval ? { approval: { ...task.approval } } : {}),
@@ -365,6 +367,10 @@ function normalizeDefaults(raw) {
             limits: normalizeLimits(source.budget.limits || {}),
           }
         : null,
+    // 批次 7：模板可选工作区隔离默认值（非法值不写入，回落全局 shared）。
+    ...(source.workspaceIsolation === 'task' || source.workspaceIsolation === 'shared'
+      ? { workspaceIsolation: source.workspaceIsolation }
+      : {}),
   };
 }
 
@@ -665,6 +671,7 @@ export function compileWorkflowTasks(
       when,
       join,
       recoverySafe: node.recoverySafe === true,
+      ...(typeof node.writesFiles === 'boolean' ? { writesFiles: node.writesFiles === true } : {}),
       ...(node.approval ? { approval: { ...node.approval } } : {}),
       ...(node.fanOut ? { fanOut: { ...node.fanOut } } : {}),
       ...(node.transform

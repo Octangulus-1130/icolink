@@ -405,6 +405,16 @@ export function compileDraft(core, inputDraft, options = {}) {
     ...(options.planFallback !== undefined ? { planFallback: options.planFallback } : {}),
     ...(options.synthesizerId ? { synthesizerId: options.synthesizerId } : {}),
     ...(options.qualityModelReview === true ? { qualityModelReview: true } : {}),
+    ...((options.workspaceIsolation !== undefined
+      ? options.workspaceIsolation
+      : draft.defaults?.workspaceIsolation) !== undefined
+      ? {
+          workspaceIsolation:
+            options.workspaceIsolation !== undefined
+              ? options.workspaceIsolation
+              : draft.defaults.workspaceIsolation,
+        }
+      : {}),
     graph: { tasks: normalized.tasks, nodeMap },
     design,
     draftId: draft.id,

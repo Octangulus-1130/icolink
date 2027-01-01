@@ -49,6 +49,7 @@ import {
   sanitizeSecrets,
   sanitizeStaticArgs,
 } from './config/harness-schema.js';
+import { normalizeWorkspaceIsolation } from './workspace-isolation-policy.js';
 import { normalizeSandboxPolicy } from './sandbox/policy.js';
 import { normalizeResourceLimits } from './sandbox/limits.js';
 // MCP 客户端的权限表（A-402）。清洗函数放在权限模块里：配置层与运行期读的
@@ -102,6 +103,9 @@ function defaultSettings() {
     // 系统级沙箱（A-407）。默认关闭：大多数人在本机跑自己的 CLI，加沙箱会改行为。
     // 打开后按探测到的机制执行；`required` 在本机没有机制时**拒绝启动**。
     sandbox: { mode: 'off', allowNetwork: true },
+    // 批次 7：工作区隔离（C2）。默认 shared（关闭）；task 仅对写文件 maker 任务建独立目录。
+    // 它是文件可见范围/冲突控制，不是 OS 安全沙箱，也不会自动删除隔离目录。
+    workspaceIsolation: 'shared',
     // 资源上限（A-407）。0 = 不限；非 0 时要求本机有 systemd-run，否则拒绝启动。
     resourceLimits: { memoryMb: 0, tasks: 0, cpuPercent: 0 },
     // 引用策略（A-408）：warn = 结论没引用材料时记一条提示；strict = 再试一次
@@ -349,6 +353,8 @@ function sanitizeSettings(raw) {
     // 沙箱是安全开关：非法 mode 回落到 off（不是 required），并把原因留给调用方；
     // allowNetwork 只认严格 false——「关掉网络」这种事不能靠字符串推断。
     sandbox: normalizeSandboxPolicy(source.sandbox, base.sandbox),
+    // 批次 7：非法值回落默认 shared（设置 PATCH 路由会另行 400 拒绝显式非法值）。
+    workspaceIsolation: normalizeWorkspaceIsolation(source.workspaceIsolation, base.workspaceIsolation),
     resourceLimits: normalizeResourceLimits(source.resourceLimits, base.resourceLimits),
     // 只认三个已知值；写错就回落到默认，避免一个拼写错误把「不检查」静默生效。
     citationPolicy: ['warn', 'strict', 'off'].includes(source.citationPolicy)

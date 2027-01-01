@@ -840,6 +840,13 @@
                 查看已有产物
               </button>
             </div>
+            <details class="ro-details" id="ro-conflicts" hidden>
+              <summary>
+                <span data-i18n="合并冲突">Merge conflicts</span>
+                <span class="chip" id="ro-conflicts-count"></span>
+              </summary>
+              <div class="ro-conflicts" id="ro-conflicts-list"></div>
+            </details>
             <!-- 原「任务」页签并入运行概况：按步骤/任务列出执行者、耗时与失败原因，
                  点有输出的行跳到对话卡片；不再单独占一个顶级视图，也不再另设
                  重复的「查看任务」按钮。 -->
@@ -5047,6 +5054,29 @@
                 </label>
               </div>
               <p class="field-note" id="sandbox-capability">—</p>
+            </section>
+            <section class="field-group" data-tier="advanced" id="settings-workspace-isolation-group">
+              <div class="group-head">
+                <h3 data-i18n="工作区隔离">工作区隔离</h3>
+                <span class="risk-badge" data-i18n="高级">高级</span>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="写文件任务目录">写文件任务目录</span>
+                  <select id="set-workspace-isolation">
+                    <option value="shared" data-i18n="共享工作目录（默认）">共享工作目录（默认）</option>
+                    <option value="task" data-i18n="每个写文件任务独立目录">每个写文件任务独立目录</option>
+                  </select>
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的 .icolink/tasks 下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。"
+              >
+                这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的
+                .icolink/tasks
+                下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。
+              </p>
             </section>
             <section class="field-group" id="settings-boundary-group">
               <div class="group-head">

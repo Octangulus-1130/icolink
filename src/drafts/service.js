@@ -424,6 +424,19 @@ async function buildDraftPlan(core, body, target, options = {}) {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
   if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
+  // 批次 7：计划阶段也校验工作区隔离显式值（入口与确认运行口径一致）。
+  if (
+    body.workspaceIsolation !== undefined &&
+    body.workspaceIsolation !== null &&
+    body.workspaceIsolation !== 'shared' &&
+    body.workspaceIsolation !== 'task'
+  ) {
+    throw new HttpError(
+      400,
+      'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+      'workspace_isolation_invalid',
+    );
+  }
   const materials = normalizeMaterialsInput(body.materials);
   if (body.templateId) {
     const templateId = String(body.templateId);
@@ -457,6 +470,9 @@ async function buildDraftPlan(core, body, target, options = {}) {
     }
     const draftDefaults = template.defaults ? { ...template.defaults } : {};
     if (overrideHarnessIds.length) draftDefaults.harnesses = overrideHarnessIds;
+    if (body.workspaceIsolation !== undefined && body.workspaceIsolation !== null) {
+      draftDefaults.workspaceIsolation = body.workspaceIsolation;
+    }
     const draftRaw = normalizeDraft(
       {
         schema: 1,
@@ -613,6 +629,12 @@ async function buildDraftPlan(core, body, target, options = {}) {
   targetFound.dependsOnRuns = Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : [];
   planned.draft.target = targetFound;
   planned.draft.materials = materials;
+  if (body.workspaceIsolation !== undefined && body.workspaceIsolation !== null) {
+    planned.draft.defaults = {
+      ...(planned.draft.defaults || {}),
+      workspaceIsolation: body.workspaceIsolation,
+    };
+  }
   return planned;
 }
 
@@ -2897,6 +2919,18 @@ export async function runDraft(
 ) {
   ensureDraftStores(core);
   if (body.confirm !== true) throw new HttpError(400, '运行草稿需要显式 confirm:true', 'confirm_required');
+  if (
+    body.workspaceIsolation !== undefined &&
+    body.workspaceIsolation !== null &&
+    body.workspaceIsolation !== 'shared' &&
+    body.workspaceIsolation !== 'task'
+  ) {
+    throw new HttpError(
+      400,
+      'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+      'workspace_isolation_invalid',
+    );
+  }
   const rev = Number(body.confirmedRevision);
   if (!Number.isInteger(rev) || rev < 1 || rev > 9999) {
     throw new HttpError(400, 'confirmedRevision 必须是正整数', 'draft_revision_invalid');
@@ -3046,6 +3080,7 @@ export async function runDraft(
         ...(typeof body.synthesize === 'boolean' ? { synthesize: body.synthesize } : {}),
         ...(typeof body.synthesizerId === 'string' ? { synthesizerId: body.synthesizerId } : {}),
         ...(body.qualityModelReview === true ? { qualityModelReview: true } : {}),
+        ...(body.workspaceIsolation !== undefined ? { workspaceIsolation: body.workspaceIsolation } : {}),
         confirmedBy: 'local-user',
         confirmedAt: now,
         confirmedHash: currentHash,
@@ -4269,6 +4304,7 @@ export async function runPromptViaDraft(core, body = {}, { trial = false } = {})
       ...(typeof body.synthesize === 'boolean' ? { synthesize: body.synthesize } : {}),
       ...(typeof body.synthesizerId === 'string' ? { synthesizerId: body.synthesizerId } : {}),
       ...(body.qualityModelReview === true ? { qualityModelReview: true } : {}),
+      ...(body.workspaceIsolation !== undefined ? { workspaceIsolation: body.workspaceIsolation } : {}),
       trial: trial === true,
     },
     { trial: trial === true },

@@ -65,7 +65,7 @@ function unreviewed(meta, reason) {
  * @param {(harness:object, options:object)=>Promise<object>} deps.runStep
  * @returns {(task:object, ctx:object)=>Promise<object|null>}
  */
-export function createTaskReviewer({ roster, runStep, settings = null }) {
+export function createTaskReviewer({ roster, runStep, settings = null, resolveCwd = null }) {
   return async (task, { executorId, previousReview, output, artifacts }) => {
     // 条件跳过（A-404）：任务根本没执行，占位输出不是「待复核的成果」。
     // 不挡住的话，验证节点会对「【已跳过】…」启动一次完整复核，复核不过
@@ -94,6 +94,9 @@ export function createTaskReviewer({ roster, runStep, settings = null }) {
       settings,
     });
     const budget = resolveContextBudget({ harness: reviewer, settings });
+    // 批次 7：复核写文件任务时切到该任务的隔离目录（由编排层校验根内），
+    // 否则复核者只看得到基线旧/缺文件；非隔离/共享任务保持原 cwd 不变。
+    const reviewCwd = typeof resolveCwd === 'function' ? resolveCwd(task) : '';
     const step = await runStep(reviewer, {
       prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
       role: 'checker',
@@ -102,6 +105,7 @@ export function createTaskReviewer({ roster, runStep, settings = null }) {
       deliverable: false,
       taskId: task.id || '',
       context: contextRecordForSlice(slice, { budgetSource: budget.source }),
+      ...(reviewCwd ? { cwd: reviewCwd } : {}),
     });
     if (step.state !== STATES.COMPLETED) {
       return {
@@ -133,14 +137,16 @@ export function createTaskReviewer({ roster, runStep, settings = null }) {
  * @param {(harness:object, options:object)=>Promise<object>} deps.runStep
  * @returns {(summary:string)=>Promise<object|null>}
  */
-export function createQualityReviewer({ roster, runStep }) {
+export function createQualityReviewer({ roster, runStep, resolveCwd = null }) {
   return async (summary) => {
     const reviewer = roster[0];
+    const reviewCwd = typeof resolveCwd === 'function' ? resolveCwd() : '';
     const step = await runStep(reviewer, {
       prompt: buildQualityPrompt(summary),
       role: 'verifier',
       label: '结果质量评审',
       deliverable: false,
+      ...(reviewCwd ? { cwd: reviewCwd } : {}),
     });
     if (step.state !== STATES.COMPLETED) return null;
     return parseQualityReview(step.output);

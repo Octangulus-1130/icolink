@@ -292,12 +292,25 @@ export function createSettingsRoutes({ core, publicHarness }) {
       // 沙箱与资源上限的「降级」比开完全访问更隐蔽：required→off 之后每次
       // 运行都裸跑，而界面上只是少了一行提示。变更必须进审计。
       const beforeSandbox = core.config.settings.sandbox?.mode || 'off';
+      const beforeWorkspaceIsolation = core.config.settings.workspaceIsolation === 'task' ? 'task' : 'shared';
       const beforeLimits = core.config.settings.resourceLimits?.mode || 'off';
       const beforeRoots = Array.isArray(core.config.settings.workspaceRoots)
         ? core.config.settings.workspaceRoots.length
         : 0;
       const settingsPatch = { ...(body || {}) };
       delete settingsPatch.cwd;
+      // 批次 7：工作区隔离模式显式给非法值时明确 400（不是静默回落默认）。
+      if (
+        Object.prototype.hasOwnProperty.call(settingsPatch, 'workspaceIsolation') &&
+        settingsPatch.workspaceIsolation !== 'shared' &&
+        settingsPatch.workspaceIsolation !== 'task'
+      ) {
+        throw new HttpError(
+          400,
+          'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+          'workspace_isolation_invalid',
+        );
+      }
       // G3.1 / 原子性：在写入配置或密钥前先校验 cwd 是否存在且在允许范围；
       // 不存在/过宽（例如 C:\）直接拒绝，不留下“报错但配置已改”的半保存状态。
       let resolvedCwd;
@@ -411,6 +424,15 @@ export function createSettingsRoutes({ core, publicHarness }) {
               after: afterLimits,
               roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
             },
+          });
+        }
+        const afterWorkspaceIsolation = settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+        if (afterWorkspaceIsolation !== beforeWorkspaceIsolation) {
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'workspaceIsolation',
+            detail: { before: beforeWorkspaceIsolation, after: afterWorkspaceIsolation },
           });
         }
         const afterRoots = Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0;

@@ -6730,6 +6730,59 @@ body[data-view='triggers'] .toolbar {
   outline-offset: 2px;
   border-radius: var(--radius-xs);
 }
+.ro-conflicts {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: 8px;
+}
+.ro-conflict-note {
+  margin: 0;
+  color: var(--content-3);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.conflict-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  min-width: 0;
+}
+.conflict-row.is-resolved {
+  opacity: 0.72;
+}
+.conflict-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.conflict-path {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-size: var(--text-sm);
+  color: var(--content);
+}
+.conflict-meta {
+  min-width: 0;
+  color: var(--content-3);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.conflict-done {
+  color: var(--content-3);
+  font-size: var(--text-xs);
+}
 .run-tasks {
   flex: none;
   padding: 14px 18px;

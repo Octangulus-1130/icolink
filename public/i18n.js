@@ -4761,6 +4761,32 @@ const EN = {
   同分支族: 'Same branch family',
   同提示词: 'Same prompt',
   同模板版本: 'Same workflow version',
+  /* ── 批次 7：工作区隔离与合并冲突 ───────────────────────── */
+  工作区隔离: 'Workspace isolation',
+  写文件任务目录: 'Writing-task workspace',
+  '共享工作目录（默认）': 'Shared workspace (default)',
+  每个写文件任务独立目录: 'Separate directory per writing task',
+  '这是一个默认关闭的 opt-in 选项：只有开启后，写文件的 maker 任务才会在授权工作区根内的 .icolink/tasks 下拥有独立目录，并在结束时按路径合并。它只是文件可见范围与冲突控制，不是操作系统安全沙箱（沙箱在上方单独设置）；不会自动删除隔离目录，冲突会交给人处理。':
+    'This opt-in option is off by default. Only when enabled do writing maker tasks get a separate directory under .icolink/tasks inside the authorized workspace root, merged by path when the run finishes. It is a file visibility and conflict-control mechanism, not an OS security sandbox (sandbox is configured separately above); isolated directories are never deleted automatically and conflicts are handed to a human.',
+  '隔离：{n} 项变更': 'Isolated: {n} change(s)',
+  '{n} 个冲突': '{n} conflict(s)',
+  '跳过 {n} 项': '{n} skipped',
+  合并冲突: 'Merge conflicts',
+  '{n} 个待处理': '{n} pending',
+  保留基线: 'Keep baseline',
+  采用任务结果: 'Accept task result',
+  重叠写入: 'Overlapping write',
+  基线已变化: 'Baseline changed',
+  目标路径不安全: 'Unsafe target path',
+  任务文件缺失: 'Task file missing',
+  任务文件已变化: 'Task file changed',
+  合并失败: 'Merge failed',
+  回滚未完成: 'Rollback incomplete',
+  其他冲突: 'Other conflict',
+  '另一任务：{id}': 'Other task: {id}',
+  '冲突不会自动覆盖；请选择保留基线、采用任务结果或标记已处理。工作区隔离只是文件可见范围与冲突控制，不是安全沙箱。':
+    'Conflicts are never overwritten automatically. Choose keep baseline, accept task result, or mark resolved. Workspace isolation is file visibility and conflict control, not a security sandbox.',
+  已记录: 'Recorded',
 };
 
 let locale = 'zh';

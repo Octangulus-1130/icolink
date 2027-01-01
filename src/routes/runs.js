@@ -59,6 +59,8 @@ import {
   runPromptViaDraft,
 } from '../drafts/service.js';
 import { followupRun, getFollowupState } from '../followup/service.js';
+import { normalizeRelativePath, pathKey } from '../storage/workspace-guard.js';
+import { applyAcceptTaskConflict } from '../storage/task-workspace.js';
 
 const DEPRECATED_HEADERS = { 'X-Icolink-Deprecated': 'legacy-run-api' };
 const DEPRECATED_BODY = { use: 'POST /api/threads' };
@@ -81,7 +83,7 @@ const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
 const STEER_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steer$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework|\/conflicts)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -251,6 +253,7 @@ function legacyPlanBody(body, target) {
     synthesize: typeof body.synthesize === 'boolean' ? body.synthesize : undefined,
     synthesizerId: typeof body.synthesizerId === 'string' ? body.synthesizerId : undefined,
     qualityModelReview: body.qualityModelReview === true,
+    ...(body.workspaceIsolation !== undefined ? { workspaceIsolation: body.workspaceIsolation } : {}),
   };
 }
 
@@ -260,6 +263,18 @@ async function postRun(req, res, { core, checkRate }) {
   assertNoLegacyCollabInput(body);
   const target = resolveRunTarget(core, body);
   assertRunRefs(body);
+  if (
+    body.workspaceIsolation !== undefined &&
+    body.workspaceIsolation !== null &&
+    body.workspaceIsolation !== 'shared' &&
+    body.workspaceIsolation !== 'task'
+  ) {
+    throw new HttpError(
+      400,
+      'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
+      'workspace_isolation_invalid',
+    );
+  }
   const planBody = legacyPlanBody(body, target);
   // Phase 1 确认门：旧 /api/run 无 confirm:true 只创建草稿，绝不启动 run。
   if (body.confirm !== true) {
@@ -1707,6 +1722,158 @@ function getTimeline(req, res, { core, runId, url, checkReadRate }) {
   return true;
 }
 
+// 批次 7 / C2：合并冲突查看与人工决定。
+// 可见信息只给相对路径、taskId、原因与哈希；不接受路径原文之外的任何写操作，
+// 只有 accept-task 会在严格校验根内/无链接/哈希后原子写回。
+function getConflicts(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  if (run) assertProjectScope(core, run.projectId, run.cwd);
+  sendJson(res, 200, {
+    workspaceIsolation: run.workspaceIsolation === 'task' ? 'task' : 'shared',
+    mergeReport: run.mergeReport || null,
+  });
+  return true;
+}
+
+async function postConflictDecision(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  if ((run.workspaceIsolation === 'task' ? 'task' : 'shared') !== 'task') {
+    throw new HttpError(409, '这次运行没有启用工作区隔离', 'workspace_isolation_disabled');
+  }
+  const action = stringOf(body?.action).trim();
+  if (!['keep-base', 'mark-resolved', 'accept-task'].includes(action)) {
+    throw new HttpError(
+      400,
+      'action 只支持 keep-base / mark-resolved / accept-task',
+      'conflict_action_invalid',
+    );
+  }
+  const taskId = stringOf(body?.taskId).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(taskId)) {
+    throw new HttpError(400, '任务 id 不合法', 'conflict_task_invalid');
+  }
+  let rel = normalizeRelativePath(stringOf(body?.path));
+  if (!rel) throw new HttpError(400, '冲突路径不合法', 'conflict_path_invalid');
+  const note = typeof body?.note === 'string' ? redactBoundedText(body.note, 200) : '';
+  const report = run.mergeReport;
+  if (!report || !Array.isArray(report.conflicts) || !report.conflicts.length) {
+    throw new HttpError(404, '这次运行没有合并冲突', 'conflict_missing');
+  }
+  const conflicts = report.conflicts.map((item) => ({ ...item }));
+  const index = conflicts.findIndex((item) => item.taskId === taskId && pathKey(item.path) === pathKey(rel));
+  if (index < 0) throw new HttpError(404, '找不到这条合并冲突', 'conflict_missing');
+  if (conflicts[index].resolved === true) {
+    throw new HttpError(409, '这条冲突已经处理过了', 'conflict_already_resolved');
+  }
+  const conflict = conflicts[index];
+  // 以冲突记录里的规范相对路径为准（再经 normalize 复核）；请求体大小写不一致明确拒绝，
+  // 避免大小写不敏感平台之外的误匹配，也避免把请求里的非规范写法写回/写审计。
+  const canonicalPath = normalizeRelativePath(conflict.path);
+  if (!canonicalPath || canonicalPath !== rel) {
+    throw new HttpError(400, '冲突路径与记录不一致', 'conflict_path_invalid');
+  }
+  rel = canonicalPath;
+  let applied = false;
+  let appliedSha = '';
+  if (action === 'accept-task') {
+    try {
+      const root = authorizeCwd(run.cwd, [run.cwd], { fullAccess: false }).real;
+      const result = await applyAcceptTaskConflict({
+        root,
+        runId,
+        taskId,
+        path: rel,
+        conflict,
+      });
+      applied = result.applied === true;
+      appliedSha = result.sha256 || '';
+    } catch (error) {
+      const code = String(error?.code || '');
+      if (code === 'unsafe_path' || code === 'unsafe_target' || code === 'conflict_unresolvable') {
+        throw new HttpError(400, error.message || '冲突路径不合法', code || 'conflict_path_invalid');
+      }
+      if (
+        code === 'conflict_source_missing' ||
+        code === 'conflict_source_changed' ||
+        code === 'target_changed'
+      ) {
+        throw new HttpError(409, error.message || '冲突状态已变化，请重新检查', code);
+      }
+      throw new HttpError(409, '采用任务侧结果失败，请检查工作区状态后重试', 'conflict_apply_failed');
+    }
+  }
+  const at = new Date().toISOString();
+  conflicts[index] = { ...conflict, resolved: true };
+  const decisions = Array.isArray(report.decisions) ? [...report.decisions] : [];
+  decisions.push({
+    path: rel,
+    taskId,
+    action,
+    note,
+    at,
+    ...(applied ? { applied: true, sha256: appliedSha } : {}),
+  });
+  const nextReport = {
+    ...report,
+    applied: Array.isArray(report.applied) ? report.applied : [],
+    conflicts,
+    decisions: decisions.slice(-100),
+    needsHuman: conflicts.some((item) => item.resolved !== true),
+  };
+  // 同步任务图里该任务的冲突解决状态；只有「隔离冲突全部解决且任务已完成」才撤掉 needsHuman。
+  const patch = { mergeReport: nextReport };
+  if (run.graph && Array.isArray(run.graph.tasks)) {
+    patch.graph = {
+      ...run.graph,
+      tasks: run.graph.tasks.map((task) => {
+        if (!task || task.id !== taskId || !task.workspace) return task;
+        const taskConflicts = (task.workspace.conflicts || []).map((item) =>
+          pathKey(item.path) === pathKey(rel) ? { ...item, resolved: true } : item,
+        );
+        const allResolved = taskConflicts.every((item) => item.resolved === true);
+        return {
+          ...task,
+          workspace: { ...task.workspace, conflicts: taskConflicts },
+          needsHuman: allResolved && task.status === 'COMPLETED' ? false : task.needsHuman === true,
+        };
+      }),
+    };
+  }
+  const updated = core.store.updateRun(runId, patch) || { ...run, ...patch };
+  try {
+    core.audit?.append?.({
+      type: 'run',
+      event: 'workspace.conflict_decision',
+      scope: { runId, projectId: run.projectId || '' },
+      outcome: 'ok',
+      actor: { kind: 'user' },
+      reason: action,
+      detail: {
+        taskId,
+        path: rel,
+        action,
+        applied,
+        hasNote: Boolean(note),
+        ...(applied ? { sha256: appliedSha } : {}),
+      },
+    });
+  } catch {
+    /* 审计写入失败不推翻已记录的决定；测试另有审计用例 */
+  }
+  sendJson(res, 200, {
+    decision: decisions[decisions.length - 1],
+    mergeReport: updated.mergeReport || nextReport,
+    run: publicRun(updated),
+  });
+  return true;
+}
+
 function getAskUsers(req, res, { core, runId, checkReadRate }) {
   checkReadRate(req);
   const run = core.store?.get?.(runId);
@@ -1731,6 +1898,7 @@ const RUN_ACTIONS = {
   '/budget': { POST: postBudget },
   '/knowledge': { GET: getKnowledge, POST: postKnowledge },
   '/findings': { GET: getFindings, POST: postFindings },
+  '/conflicts': { GET: getConflicts, POST: postConflictDecision },
   '/timeline': { GET: getTimeline },
   '/workflow': { POST: postWorkflow },
   '/decision': { POST: postDecision },

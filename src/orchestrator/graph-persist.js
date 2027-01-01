@@ -43,7 +43,7 @@ export function persistGraph({ runId, outcome, nodeMap = null, store, setOutcome
       tasks.length > 0 && tasks.every((task) => task.status === 'FAILED' || task.status === 'BLOCKED'),
   });
 
-  const needsHuman = tasks.filter((task) => task.needsHuman);
+  const needsHuman = tasks.filter((task) => task.needsHuman && !(task.workspace?.conflicts?.length > 0));
   if (needsHuman.length) {
     // 追加而不是覆盖：这次运行可能同时「预算用尽」，两条原因都要留下——
     // 后一条顶掉前一条，用户就只看到一半的事实。

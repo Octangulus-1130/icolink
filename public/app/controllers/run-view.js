@@ -552,6 +552,7 @@ function renderRunOverview(run, rows) {
   renderOverviewProgress(counts);
   renderOverviewNotes(counts, list);
   renderOverviewProblem(run, list);
+  renderRunConflicts(run);
 
   const canTasks = list.length > 0;
   if (ui.roDetails) ui.roDetails.hidden = !canTasks;
@@ -563,11 +564,126 @@ function renderRunOverview(run, rows) {
   if (ui.roActions) ui.roActions.hidden = !hasArtifacts;
 }
 
+const CONFLICT_REASON_TEXT = {
+  overlap: '重叠写入',
+  base_changed: '基线已变化',
+  unsafe_path: '路径不安全',
+  unsafe_target: '目标路径不安全',
+  source_missing: '任务文件缺失',
+  source_changed: '任务文件已变化',
+  merge_failed: '合并失败',
+  merge_rollback_failed: '回滚未完成',
+  conflict: '其他冲突',
+};
+
+function conflictReasonText(reason) {
+  return t(CONFLICT_REASON_TEXT[reason] || CONFLICT_REASON_TEXT.conflict);
+}
+
+function renderRunConflicts(run) {
+  if (!ui.roConflicts) return;
+  const conflicts = Array.isArray(run?.mergeReport?.conflicts) ? run.mergeReport.conflicts : [];
+  ui.roConflicts.hidden = conflicts.length === 0;
+  if (!conflicts.length) {
+    ui.roConflictsList?.replaceChildren();
+    if (ui.roConflictsList) ui.roConflictsList.dataset.sig = '';
+    return;
+  }
+  const open = conflicts.filter((item) => item && item.resolved !== true).length;
+  if (ui.roConflictsCount) {
+    ui.roConflictsCount.textContent = open ? t('{n} 个待处理', { n: open }) : t('已处理');
+  }
+  if (!ui.roConflictsList) return;
+  const sig = JSON.stringify(
+    conflicts.map((item) => [
+      item.path,
+      item.taskId,
+      item.otherTaskId || '',
+      item.reason,
+      item.resolved === true,
+    ]),
+  );
+  if (ui.roConflictsList.dataset.sig === sig) return;
+  ui.roConflictsList.dataset.sig = sig;
+  const frag = document.createDocumentFragment();
+  const note = document.createElement('p');
+  note.className = 'ro-conflict-note';
+  note.textContent = t(
+    '冲突不会自动覆盖；请选择保留基线、采用任务结果或标记已处理。工作区隔离只是文件可见范围与冲突控制，不是安全沙箱。',
+  );
+  frag.append(note);
+  for (const item of conflicts) {
+    const row = document.createElement('div');
+    row.className = `conflict-row${item.resolved === true ? ' is-resolved' : ''}`;
+    row.dataset.conflictPath = item.path || '';
+    row.dataset.conflictTask = item.taskId || '';
+    const head = document.createElement('div');
+    head.className = 'conflict-head';
+    const pathEl = document.createElement('code');
+    pathEl.className = 'conflict-path';
+    pathEl.textContent = item.path || '';
+    const meta = document.createElement('span');
+    meta.className = 'conflict-meta';
+    meta.textContent = [
+      conflictReasonText(item.reason),
+      t('任务：{id}', { id: item.taskId || '' }),
+      item.otherTaskId ? t('另一任务：{id}', { id: item.otherTaskId }) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    head.append(pathEl, meta);
+    row.append(head);
+    const actions = document.createElement('div');
+    actions.className = 'conflict-actions';
+    if (item.resolved === true) {
+      const done = document.createElement('span');
+      done.className = 'conflict-done';
+      done.textContent = t('已处理');
+      actions.append(done);
+    } else {
+      const choices = [
+        ['keep-base', '保留基线'],
+        ['accept-task', '采用任务结果'],
+        ['mark-resolved', '标记已处理'],
+      ];
+      for (const [action, label] of choices) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn btn-quiet btn-sm conflict-action-${action}`;
+        btn.dataset.conflictAction = action;
+        btn.textContent = t(label);
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          const runId = state.currentRunId || run.id;
+          try {
+            const data = await api(`/api/runs/${encodeURIComponent(runId)}/conflicts`, {
+              method: 'POST',
+              body: { taskId: item.taskId, path: item.path, action },
+            });
+            if (data?.run) applyRun(data.run);
+            else await loadRun(runId);
+            toast(t('已记录'));
+          } catch (error) {
+            toast(errText(error), 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        actions.append(btn);
+      }
+    }
+    row.append(actions);
+    frag.append(row);
+  }
+  ui.roConflictsList.replaceChildren(frag);
+}
+
 /** 舞台被 resetStage 清空时作废渲染指纹（R2-16）：否则重开同一条运行会跳过重建。 */
 function resetRenderCaches() {
   tasksSig = '';
   roCountsSig = '';
   roProgressSig = '';
+  if (ui.roConflictsList) ui.roConflictsList.dataset.sig = '';
   evidenceController?.reset();
   decisionController?.render(state.run);
 }
@@ -629,6 +745,11 @@ function buildTaskList(tasks) {
       bits.push(t('汇合：{label}', { label: t(join.label) + (join.count ? ` ${join.count}` : '') }));
     }
     if (row.artifactCount) bits.push(t('{n} 个产物', { n: row.artifactCount }));
+    if (row.workspace) {
+      if (row.workspace.changeCount) bits.push(t('隔离：{n} 项变更', { n: row.workspace.changeCount }));
+      if (row.workspace.conflictCount) bits.push(t('{n} 个冲突', { n: row.workspace.conflictCount }));
+      if (row.workspace.skippedCount) bits.push(t('跳过 {n} 项', { n: row.workspace.skippedCount }));
+    }
     meta.textContent = bits.join(' · ');
     main.append(title, meta);
     const waitText = taskWaitLine(row);
