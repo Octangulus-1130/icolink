@@ -1,8 +1,8 @@
 # iColink 3.x 发布门禁报告（2027-01-02）
 
-- 分支/提交：`feature/icolink-3x-upgrade` @ `352fbc1`；`package.json` 保持 `2.5.0`（未 bump、未 commit/push/tag/Release）。
-- 结构化证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)。
-- 门禁结论：**质量/安全/性能/构建准备通过；真实 Harness 门禁仅部分通过，仍不建议无条件进入 3.0.0 正式发布**（详见第 6 节）。
+- 分支/提交：`feature/icolink-3x-upgrade` @ `352fbc1`（2027-01-02 补充门禁基于 `1574c30` + round B 修复（随后已本地提交，未 push）；`package.json` 保持 `2.5.0`，未 bump、未 commit/push/tag/Release）。
+- 结构化证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)（2027-01-02 补充真实 Harness 攻坚）、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)。
+- 门禁结论：**质量/安全/性能/构建准备通过；2027-01-02 补充门禁后，真实独立复核（A）、`relaySegments` 两跳（B）、运行中动态改派（C）、真实服务进程中断→重启恢复闭环（D）与真实 steer 下一步（F）已 PASS；三 Harness 全部成功（E）仍因外部 Codex 网络/流不稳定与 WorkBuddy 临时环境未登录而 BLOCKED，可选真实圆桌角色化/task 隔离冲突未跑。** 是否进入 3.0.0 发布见第 6 节结论（需主人接受 E 的外部环境限制或待其恢复后补跑）。
 
 ## 1. 环境与隔离
 
@@ -83,3 +83,55 @@
   3. 签名：Windows 当前仅自签名测试证书、无正式 OV/EV 证书；macOS 仅 ad-hoc、无 Developer ID/公证；更新清单 `SHA256SUMS.txt.sig` 需用发布私钥 `scripts/sign-update.mjs` 签名（私钥在仓库外并已单独备份）；
   4. `node scripts/verify-release.mjs --dir <发布目录>`（未签名试用才可 `--skip-signature`）核对必需资产/哈希/签名；macOS 另跑 `--mac <arch>`；
   5. GitHub Release/CI：推送分支/合并、打 tag、上传 `update.zip`、安装包/便携包、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`（所有发布动作均留给主人明确执行）。
+
+## 7. 2027-01-02 补充真实 Harness 攻坚（round B）
+
+- 证据 JSON：[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)。
+- 环境：Windows x64 / Node `v26.15.1`；全部真实调用使用 `%TEMP%/opencode/icolink-gate-b/*` 独立临时 `ICOLINK_HOME` 与空临时工作区，结束后清理；`secrets={}`、`workspaceRoots=[临时工作区]`、`planner.llm.enabled=off`、`empiricalScoring.enabled=false`、`sandbox.mode=off`、`autoResume=false`；仅按需在临时配置加入非敏感 `overrides.dsh.model=deepseek-flash`（让 DSH headless 使用其真实 profile 中的 westlake provider 与自带凭据库；未复制/输出密钥、未修改真实 `~/.icolink` 或真实 Harness 配置、未读写真实备份/签名材料）。
+- 真实调用纪律：共 15 次短调用尝试（3 次根因探测 + 4 次首轮 A/E 含 Codex 自动重试一次 + 3 次二轮 A/E + 2 次 relay + 3 次 C/D/F 联合）；无循环重试；后续显式 `maxAttempts=1` 限界；费用未回报处一律 `unknown`（不编 0），测到 tokens 处标 `measured`。
+
+### 7.1 根因诊断（Codex / WorkBuddy / DSH）
+
+| 对象 | 真实证据 | 根因与结论 | 是否产品修复 |
+| --- | --- | --- | --- |
+| Codex 无输出超时 | 成功短探测 `run_gZ0XOaOmMfu0` COMPLETED 16.6s / 47 tokens measured / stdinMode=false；后续 3 次失败：`run_5IsyNTiDbgP7` 首步 TIMED_OUT 64.2s 仅输出 `ERROR: Reconnecting... 1/5`，自动重试 10.9s 输出 `stream disconnected before completion: stream closed before response.completed`；`run_Bf9mL65FbLQi` peer 45s 全程 0 字 TIMED_OUT | 上游 Codex 流式网络不稳定（重连/断流/无输出）；argv 启动参数、stdin/stdio、提示词长度与 45s/60s 超时设置均无产品 bug（成功探测同一启动路径） | 否（记录环境根因） |
+| WorkBuddy `not_ready` | 探测 `run_053HvuEZBBLo` FAILED 2.1s，输出 78 字 `Authentication required. Please use /login command to sign in to your account`，失败分类 `not_ready` | 临时隔离配置没有有效 WorkBuddy 登录态；运行期 `not_ready` 分类正确、不是误判；`list` 的 `authStatus=ready` 只按凭据文件存在判断属显示层误报（已知探测局限）；WorkBuddy 经 portable `node.exe` 触发解释器安全规则走 stdin（现有文档注明 stdin 实测可用），非本次失败原因 | 否（未削弱安全规则） |
+| DSH 401 | 首轮 `run_5IsyNTiDbgP7` dsh checker FAILED `auth`（401）；加临时非敏感模型覆盖后探测 `run_bNm7PdSs9lTA` COMPLETED 3.35s / 7017 tokens measured / cost unknown | 最小临时配置未选模型时 DSH headless 回落 `deepseek-official` 并 401；选择 `deepseek-flash` 后按其本机 profile 的 westlake provider 与自身凭据库正常完成 | 否（记录配置前提，未改默认口径） |
+
+### 7.2 真实场景结果（round B）
+
+| 场景 | Run ID | 状态 / 关键数据 | 判定 |
+| --- | --- | --- | --- |
+| A 真实独立复核（显式图） | `run_Bf9mL65FbLQi` | opencode maker COMPLETED 4528ms len 3；dsh checker COMPLETED 6646ms len 347 / 7804 tokens measured / cost unknown；review `PASS`、`independenceOk=true`、`policy=different-harness`、executor=opencode / reviewer=dsh、issues 0、criteria 2（0 FAIL）、unverified 0；run COMPLETED/partial 48234ms（codex peer 超时属 E） | **PASS** |
+| B 真实 `relaySegments` 两跳 | `run_aSgUENW2W1wj` | COMPLETED/ok 14342ms；两槽契约字段均落盘非空（role 5/5、objective 46/20、deliverable 13/4、boundaries 25/16、handoffContract 26/15）；opencode COMPLETED 7695ms len 229（tokens unknown），dsh COMPLETED 6047ms len 3 / 8044 tokens measured / cost unknown；第一棒结构化交接摘要 45 字、证据 3、待办 2、风险 2，四段标记识别为真 | **PASS** |
+| C 运行中动态改派（真实 HTTP API） | parent `run_03-ynHjJcGVu` | 审批等待期间 `POST /api/runs/:id/nodes/t2/reassign {harnessId:dsh}` 返回 200，t2 由 codex 改派 dsh；实际执行 step `stp_EQXb4Cg2b5tH` harness=dsh COMPLETED 2345ms len 3 / 7516 tokens measured / cost unknown；审计 `node.reassigned {nodeId:t2,harnessId:dsh,hasNote:true}` 且不含备注正文 | **PASS（含产品修复）** |
+| D 真实进程中断→重启恢复 | parent `run_03-ynHjJcGVu` → child `run_mvhezfXJTMmt` | t1 审批完成、t2(dsh) 完成、t3(opencode) 运行中；`taskkill /T /F` 仅杀本次子服务进程树（server 373836 + 5 后代，杀后存活 0/孤儿 0）；新进程启动后原运行被孤儿收尾为 FAILED；`GET /api/recovery` 返回 `action=manual`、`needsConfirmation=true`、reuse 2 / interrupted 1（t3）；无 force `POST` 返回 409 `recovery_needs_confirmation`；`{force:true}` 返回 201 子运行；子运行 COMPLETED/ok，仅重跑 t3（opencode COMPLETED 3589ms len 3），t1/t2 未重跑；父运行 `recovery.state=resumed`；关闭第二服务树后存活 0/孤儿 0 | **PASS** |
+| E 三 Harness 全部成功 | `run_5IsyNTiDbgP7`、`run_Bf9mL65FbLQi` | 两次真实三 Harness 协作尝试：opencode+dsh 成功（含 A 的真实 PASS），但 Codex 分别出现重连超时/断流失败/45s 零输出超时；WorkBuddy 临时环境未登录；DSH 在模型覆盖后成功 | **BLOCKED（外部环境；未写成通过）** |
+| F 可选：真实 steer 下一步 | parent `run_03-ynHjJcGVu` | 审批等待期向 t2 排队 `steer`（201，target=t2，queued，17 字），t2 开始时自动应用：steerLog `applied` 且 `appliedStepId=stp_EQXb4Cg2b5tH`，审计 `steer.queued` + `steer.applied`（只记 ID/目标/字符数/步骤 ID，不含正文）；t2 实际输出匹配插话提示（响应命中为真，正文不落证据） | **PASS（steer）**；真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（额度控制），仅单测/E2E/受控证据 |
+
+### 7.3 产品修复（C 场景根因）
+
+- **根因**：`orchestrator.reassignNode` 只更新落盘 `run.graph`，正在执行的调度器 `TaskGraph` 仍持有旧 `assignedHarness`，导致运行中改派“记录改了但实际仍跑旧执行者”；且 HTTP 路由此前没有改派入口。
+- **修复**：
+  - `src/orchestrator.js`：新增 `activeTaskGraphs`（runId → 运行中任务数组），`reassignNode` 同时更新内存任务 `assignedHarness`；按活动任务状态校验 `PENDING/QUEUED`；新增 `harness_not_participant`（只能改派到本运行参与者，安全有界）；保留 `node.reassigned` 审计仅记 ID 与 `hasNote`；运行收尾/异常 `finally` 清理映射。
+  - `src/routes/runs.js`：新增 `POST /api/runs/:runId/nodes/:nodeId/reassign`（经统一令牌/Origin/限流/项目范围校验，项目不匹配返回 `reassign_project_mismatch`，与 CLI/MCP 共用 `orchestrator.reassignNode` 口径）。
+  - `public/error-i18n.js`：补齐两个新错误码英文映射。
+  - `test/node-reassign.test.js`：新增 3 个测试覆盖内存图传播与真实执行执行者、拒绝未知/非参与者/已启动节点、持久化与审计不含备注正文、HTTP API 成功与错误码。
+
+### 7.4 复核质量门禁（round B 修改后实跑）
+
+| 检查 | 真实结果 |
+| --- | --- |
+| 全量单测 `node scripts/test-run.mjs` | **3000 total / 2972 pass / 0 fail / 28 skip**（比基线 +3 个新改派测试，92.7s） |
+| 选定 E2E（g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration） | **29 total / 29 pass / 0 fail / 0 skip**（59.8s） |
+| `npm run lint` | 0 errors / 97 warnings（存量） |
+| `npx prettier --check .` | 通过 |
+| `npm run deps:check` | 0 违规（492 modules / 2028 dependencies） |
+| `npm run check:secrets` | 通过 |
+| `npm run visual:check` | 通过（无溢出/越界/遮罩） |
+
+### 7.5 round B 门禁结论
+
+- **已真实通过**：A 独立复核 PASS（opencode→dsh）、B `relaySegments` 两跳结构化交接 COMPLETED/ok、C 运行中改派真实按新执行者运行且审计正确（产品修复 + 回归）、D 真实杀服务进程树后重启恢复（需确认 409 → force 续跑、已完成不重跑、0 孤儿）、F steer 下一步真实生效。
+- **仍 BLOCKED / 未跑**：E 三 Harness 全部成功（外部 Codex 网络/流不稳定 + WorkBuddy 临时环境无登录；非产品误判或启动 bug）；可选 F 的真实 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未跑（仅单测/E2E/受控证据）。
+- **发布建议**：质量/安全/性能/静态门禁全绿，A–D 与 steer 真实闭环已补齐；E 属外部 Harness 可用性限制且有明确真实根因与失败分类。若主人接受“三 Harness 全部成功需 Codex 网络与 WorkBuddy 登录均可用时再补跑”这一已知限制，可进入 3.0.0 发布准备最终步骤；否则先在 Codex/WorkBuddy 恢复后补跑 E。版本号仍 `2.5.0`，本轮未 commit/push/tag/Release。

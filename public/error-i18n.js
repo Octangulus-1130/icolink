@@ -489,6 +489,8 @@ const EN = {
   node_missing: 'Node not found in this run.',
   node_not_pending: 'The node has already started or finished and cannot be changed.',
   node_reassign_unavailable: 'Node reassignment is not available.',
+  harness_not_participant: 'The harness is not a participant of this run.',
+  reassign_project_mismatch: 'Node reassignment must stay in the original project.',
   node_rerun_unavailable: 'Node rerun is not available.',
   node_steer_unavailable: 'Node steering is not available.',
   steer_text_invalid: 'Steer text is empty or too long.',

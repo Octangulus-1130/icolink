@@ -82,6 +82,7 @@ const ASK_USER_ANSWER_PATH =
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
 const STEER_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steer$/;
+const NODE_REASSIGN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/nodes\/([A-Za-z0-9_-]{1,40})\/reassign$/;
 const RUN_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework|\/conflicts)?$/;
 
@@ -1640,6 +1641,39 @@ async function postSteer(req, res, { core, runId, checkRate }) {
   return true;
 }
 
+// Phase 4 / 运行中改派：只改未启动节点（PENDING/QUEUED）；最终校验在 orchestrator.reassignNode，
+// 与 CLI/MCP 共用同一口径（所有权、参与者名单、审计 node.reassigned）。
+async function postNodeReassign(req, res, { core, runId, nodeId, checkRate }) {
+  checkRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const body = await readJsonBody(req);
+  const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const askedProject = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+  if (askedProject && askedProject !== (run.projectId || '')) {
+    throw new HttpError(409, '改派必须留在原来的项目里', 'reassign_project_mismatch');
+  }
+  const harnessId = typeof payload.harnessId === 'string' ? payload.harnessId.trim().slice(0, 40) : '';
+  if (!harnessId) throw new HttpError(400, '必须指定执行者', 'harness_required');
+  if (typeof core.orchestrator?.reassignNode !== 'function') {
+    throw new HttpError(409, '当前服务不支持节点改派', 'node_reassign_unavailable');
+  }
+  const result = core.orchestrator.reassignNode(
+    runId,
+    nodeId,
+    harnessId,
+    typeof payload.note === 'string' ? payload.note : '',
+  );
+  sendJson(res, 200, {
+    ok: true,
+    run: publicRun(result.run),
+    nodeId: result.nodeId,
+    harnessId: result.harnessId,
+  });
+  return true;
+}
+
 function getSteer(req, res, { core, runId, checkReadRate }) {
   checkReadRate(req);
   const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
@@ -1973,6 +2007,16 @@ const TABLE = [
     method: 'GET',
     pattern: FOLLOWUP_PATH,
     handle: (req, res, ctx) => getFollowup(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'POST',
+    pattern: NODE_REASSIGN_PATH,
+    handle: (req, res, ctx) =>
+      postNodeReassign(req, res, {
+        ...ctx,
+        runId: ctx.params[0],
+        nodeId: ctx.params[1],
+      }),
   },
   {
     method: 'POST',

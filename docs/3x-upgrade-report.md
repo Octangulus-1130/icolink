@@ -4,7 +4,7 @@
 - 约束：未 push / 未打 tag / 未改版本号 / 未发布 Release；未修改 `main`、`D:/Apps/icolink` 或 `~/.icolink` 真实数据（旧配置的 v1→v2 评分默认迁移在应用下次正常启动时生效）
 - 基线报告：[`3x-B00-baseline.md`](3x-B00-baseline.md)
 - 真实 Harness 证据：[`3x-real-harness-acceptance-2027-01-01.md`](3x-real-harness-acceptance-2027-01-01.md)、[`3x-gate-report.md`](3x-gate-report.md)
-- 2027-01-02 门禁证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)
+- 2027-01-02 门禁证据：[`docs/evidence/3x-gate-2027-01-02.json`](evidence/3x-gate-2027-01-02.json)、[`docs/evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)（round B 真实 Harness 攻坚）、[`docs/evidence/3x-performance-2027-01-02.json`](evidence/3x-performance-2027-01-02.json)
 
 ## 本轮反馈修复总览
 
@@ -170,10 +170,22 @@ npm test -- test/permission.test.js test/security.test.js test/security-b1-b3.te
 - **工作区隔离与探索/校准**：`workspaceIsolation: shared|task` 白名单种子+预算+changeSet、重叠/基线变化/越界冲突交人工（批次 7）；探索采样默认关闭、有界审计与设置控件（8A）；只读校准/评估报告（8B）。
 - **阶段 4**：治理摘要/报告/导出/诊断收口与备份恢复演练（4A）；统一 HarnessAdapter 底座、兼容矩阵 API/CLI 与诊断指引（4B）；本地评测实验室固化任务集 + 离线可复现报告 + `docs/eval-lab.md`（4C）。
 
+### 2027-01-02 round B：真实 Harness 攻坚与运行中改派修复
+
+- **真实结果（详见 [`3x-gate-report.md`](3x-gate-report.md) 第 7 节与 [`evidence/3x-gate-2027-01-02-b.json`](evidence/3x-gate-2027-01-02-b.json)）**：
+  - **A 真实独立复核 PASS**：`run_Bf9mL65FbLQi`，opencode maker → dsh checker 独立复核（`PASS`、`independenceOk=true`、`different-harness`、issues 0、criteria 2 通过，7804 tokens measured、cost unknown）。
+  - **B 真实 `relaySegments` 两跳 PASS**：`run_aSgUENW2W1wj`，COMPLETED/ok，两槽契约字段落盘非空；opencode 首棒 229 字含四段结构化交接（摘要/证据 3/待办 2/风险 2），dsh 次棒完成（8044 tokens measured、cost unknown）。
+  - **C 运行中动态改派 PASS（含产品修复）**：`run_03-ynHjJcGVu` 审批等待期间通过 HTTP `POST /api/runs/:id/nodes/:nodeId/reassign` 将待执行 t2 从 codex 改派为 dsh，t2 实际由 dsh 执行完成（2345ms / 7516 tokens measured）；审计 `node.reassigned` 仅含 ID/执行者/hasNote。根因是 `reassignNode` 只写落盘图、不更新调度器内存 `TaskGraph`，且无 HTTP 改派路由；已最小补齐内存传播、参与者校验（`harness_not_participant`）、HTTP 路由与错误码映射，并新增 `test/node-reassign.test.js`。
+  - **D 真实中断→重启恢复闭环 PASS**：同一次运行中 t3(opencode) 运行期间 `taskkill /T /F` 仅杀本次子服务进程树（5 后代，杀后存活 0/孤儿 0）；重启后 `/api/recovery` 判 `manual`/需确认，无 force 返回 409 `recovery_needs_confirmation`；force 后子运行 `run_mvhezfXJTMmt` COMPLETED/ok，仅重跑 t3（3589ms），已完成 t1/t2 未重跑；关闭第二服务树后 0 孤儿。
+  - **F steer 下一步真实 PASS**：同一运行中 `POST /steer` 向 t2 排队（201）并在 t2 启动时应用（`steer.applied`、appliedStepId 对应），响应命中提示；`roundtableRoles` 与 `workspaceIsolation:task` 真实模型调用因额度控制未跑，仅单测/E2E/受控证据。
+  - **E 三 Harness 全部成功仍 BLOCKED**：opencode+dsh 成功，但 Codex 上游网络/流不稳定（成功探测 `run_gZ0XOaOmMfu0` 16.6s 后，后续真实运行出现 `Reconnecting...` 超时/`stream disconnected before completion`/45s 零输出超时）；WorkBuddy 临时隔离环境未登录（CLI 返回 `Authentication required...`，`not_ready` 分类正确，`authStatus=ready` 为探测误报）；DSH 需在临时配置选非敏感模型 `deepseek-flash` 才会走其 westlake provider（否则回落 deepseek-official 401），此前 `run_bNm7PdSs9lTA` 已完成。均非 icolink 启动/超时/错误分类产品 bug，未写为通过。
+  - **根因结论**：Codex 超时为外部网络/流问题；WorkBuddy `not_ready` 为真实未登录而非产品误判；DSH 401 为临时配置未选模型；三 Harness 全部成功待外部环境恢复后补跑。
+- **门禁复跑**：全量单测 **3000 total / 2972 pass / 0 fail / 28 skip**；选定 E2E **29/29 pass**；`lint` 0 error / 97 存量 warning；`prettier --check .`、`deps:check`、`check:secrets`、`visual:check` 通过。真实调用共 15 次有界短调用（含 3 次根因探测与首轮失败尝试，无循环重试），临时目录已清理、无残留进程。
+
 ### 2027-01-02 门禁真实结果
 
 - **性能（离线、无阈值）**：新增 `scripts/bench-3x.mjs`；实测 `buildGraphView(32 节点)` 1.989ms、`boundGraphView` 0.316ms、`assignHarness(assist/exploration)` 0.0017ms、`buildCalibration(24 运行)` 3.155ms、`buildTimeline` 0.475ms、`buildCompareMatrix(4 运行)` 3.123ms、`buildEvalReport(72 结果)` 2.983ms（Node v26.15.1/win32，峰值 RSS 90–98MB）。
-- **全量单测**：`node scripts/test-run.mjs` → **2997 total / 2969 pass / 0 fail / 28 skip**（与基线一致）。
+- **全量单测**：`node scripts/test-run.mjs`（round B 修改后）→ **3000 total / 2972 pass / 0 fail / 28 skip**（基线 2997/2969/0/28 + 3 个改派测试）。
 - **安全专项**：20 个权限/安全/沙箱/MCP/脱敏/审计/provenance/资源限制/工作区隔离/adapter 测试文件 → **171 total / 164 pass / 0 fail / 7 skip**；覆盖完全访问确认与权限边界、沙箱构造、资源上限、MCP 白名单、密钥/路径脱敏、审计与 provenance 导出安全、隔离路径守卫。
 - **选定 E2E**：g1/g3/g4/g5/c3-findings/f3-blackboard/g6-timeline/b6b-steer/c6-compare/i1-workspace-isolation/exploration/calibration → **29/29 pass**。
 - **静态/视觉门禁**：`npm run lint` 0 error / 97 warnings（存量）；`prettier --check .` 通过；`deps:check` 0 违规（492 modules/2028 deps）；`check:secrets` 通过；`visual:check` 通过。
@@ -185,7 +197,8 @@ npm test -- test/permission.test.js test/security.test.js test/security-b1-b3.te
 
 ### 未解决 / 发布门禁结论
 
-- 全量质量/安全/性能/静态门禁与发布准备通过；但真实独立复核、`relaySegments` 完整两跳、执行中改派、真实恢复闭环仍 **BLOCKED**，因此**不写成“完整门禁全部通过”，不建议无条件发布 3.0.0**。主人可选择补跑真实复核/接力，或显式接受已知限制后发布。
+- **round B 更新**：真实独立复核、`relaySegments` 两跳、运行中改派、真实服务进程中断恢复闭环与 steer 下一步均已真实 PASS（见上文 round B 小节）；**仍 BLOCKED 的只剩 E 三 Harness 全部成功（外部 Codex 网络/流不稳定 + WorkBuddy 临时环境未登录；均非产品 bug）**，以及可选的 F 真实圆桌角色化/task 隔离冲突（仅单测/E2E/受控证据，额度控制未跑）。
+- 质量/安全/性能/静态与全量/选定 E2E 门禁全部通过；若主人接受 E 的外部 Harness 可用性限制或待其恢复后补跑，可进入 3.0.0 发布最终步骤；否则先补跑 E 再发布。
 - 版本号建议 `3.0.0`；`package.json` 保持 `2.5.0`，未 commit/push/tag/Release；发布步骤与草稿见 `docs/release-notes-3.0.0-draft.md` 与 `docs/3x-gate-report.md`。
 - 960px 等窄桌面右栏仍依赖现有可读缩放最小值 90% + 平移/纵向滚动策略（基线取舍）；单节点画布居中显示为既有行为。
 

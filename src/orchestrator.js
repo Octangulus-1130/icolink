@@ -487,6 +487,9 @@ export class Orchestrator {
     // 任务图的最终判定（O-207）：run.steps 只看得到「执行成功」，看不到
     // 「复核没过」。这份结论单独记，收尾判定时才不会把未过审的运行报成完成。
     this.graphOutcomes = new Map();
+    // 运行中改派：runId → 正在执行的任务图任务数组（与 TaskGraph 共用同一批任务对象）。
+    // reassignNode 只改落盘记录不够——调度器读的是内存图；这里让改派同步生效。
+    this.activeTaskGraphs = new Map();
     // 任务产出解析出的引用（含无效项）：汇总引用重算质量时与任务级结果合并，
     // 避免汇总只引用合法材料就把任务里的无效引用从质量报告中抹掉。
     this.qualityCitations = new Map();
@@ -3045,8 +3048,14 @@ export class Orchestrator {
     }
     const key = typeof nodeId === 'string' ? nodeId.slice(0, 40) : '';
     const task = (run.graph?.tasks || []).find((t) => t.id === key);
-    if (!task) throw new HttpError(404, '找不到这个节点', 'node_missing');
-    if (task.status && !['PENDING', 'QUEUED'].includes(task.status)) {
+    const activeTasks = this.activeTaskGraphs.get(runId);
+    const activeTask =
+      Array.isArray(activeTasks) && typeof activeTasks.find === 'function'
+        ? activeTasks.find((t) => t && t.id === key) || null
+        : null;
+    if (!task && !activeTask) throw new HttpError(404, '找不到这个节点', 'node_missing');
+    const status = activeTask?.status || task?.status || '';
+    if (status && !['PENDING', 'QUEUED'].includes(status)) {
       throw new HttpError(409, '这个节点已经开始或结束，不能再改派', 'node_not_pending');
     }
     const wanted = typeof harnessId === 'string' ? harnessId.trim().slice(0, 40) : '';
@@ -3054,8 +3063,15 @@ export class Orchestrator {
     if (typeof this.config?.findHarness === 'function' && !this.config.findHarness(wanted)) {
       throw new HttpError(400, `执行者不存在：${wanted}`, 'harness_unknown');
     }
+    const runHarnessIds = Array.isArray(run.harnessIds) ? run.harnessIds : [];
+    if (runHarnessIds.length && !runHarnessIds.includes(wanted)) {
+      throw new HttpError(400, `执行者不在本次运行的参与者名单中：${wanted}`, 'harness_not_participant');
+    }
     const tasks = (run.graph?.tasks || []).map((t) => (t.id === key ? { ...t, assignedHarness: wanted } : t));
     this.store.updateRun(runId, { graph: { ...(run.graph || {}), tasks } });
+    // 正在执行的运行：调度器持有内存 TaskGraph（与 activeTask 同一对象引用），
+    // 只改 store 会被下一个节点快照覆盖，实际仍派给旧执行者；这里同步更新内存任务。
+    if (activeTask) activeTask.assignedHarness = wanted;
     try {
       this.audit?.append?.({
         type: 'run',
@@ -3685,6 +3701,7 @@ export class Orchestrator {
     this.runSems.delete(runId);
     this.fileClaims.delete(runId);
     this.graphOutcomes.delete(runId);
+    this.activeTaskGraphs.delete(runId);
     this.qualityCitations.delete(runId);
     this.budgetGates.settle(runId, false);
     this.decisionGates.finish(runId, this.store.get(runId));
@@ -5259,6 +5276,7 @@ export class Orchestrator {
           })
         : null;
     let outcome;
+    this.activeTaskGraphs.set(runId, parsed.graph.tasks);
     try {
       outcome = await runGraph(parsed.graph, {
         // 运行级取消：cancel() 会 abort 这个信号，runGraph 据此停止派发，
@@ -5333,6 +5351,7 @@ export class Orchestrator {
         }
       }
     } finally {
+      this.activeTaskGraphs.delete(runId);
       this.runSignals.delete(runId);
     }
 
