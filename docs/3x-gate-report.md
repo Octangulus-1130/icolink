@@ -79,7 +79,7 @@
   - 发布前门禁真实复跑：全量单测 **3000 total / 2972 pass / 0 fail / 28 skip**；选定 E2E **29 total / 29 pass / 0 fail / 0 skip**；`lint` 0 error / 97 存量 warning；`prettier --check`、`deps:check`（0 违规，492 modules / 2028 deps）、`check:secrets`、`visual:check` 通过。
   - 发布资产（新目录 `dist/3.0.0/`；旧 2.5.0 资产原样归档至 `dist/2.5.0-archive/`，未覆盖）：`icolink-3.0.0-update.zip`、`icolink-3.0.0-portable-win-x64.zip`、`icolink-3.0.0-setup-x64.exe`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`（Ed25519，使用既有发布私钥）。`node scripts/verify-release.mjs --dir dist/3.0.0 --version 3.0.0` 通过（3 个资产哈希一致、清单签名校验通过）。
   - 签名/公证现状：Windows 安装包使用自签名测试证书 `CN=icolink beta (self-signed)`（无正式 OV/EV 证书，不受公共信任，`Get-AuthenticodeSignature` 为 `UnknownError`）；macOS 仅 ad-hoc 签名、无 Developer ID 与公证，本机 Windows 未构建 macOS 产物（仓库提供 `mac-arm64.yml` 与 `ci.yml` macOS 构建工作流，产物同样仅 ad-hoc 签名）。
-  - 已合并至 `main` 并推送，打 annotated tag `v3.0.0` 并创建 GitHub Release：https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 （旧 2.5.0 Release 与资产未改动）。
+  - 已合并至 `main` 并推送（发布提交 `682bafa` `chore(release): 3.0.0`；`--no-ff` 合并提交 `ab31fdfc6f30667b967d3a65b8410708a8dd9872`，与发布提交 tree 一致），打 annotated tag `v3.0.0`（tag 对象 `57db250a2baf3b37cbc1483226e4d953223b4436` 指向 `ab31fdf`）并创建 GitHub Release：https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 （旧 2.5.0 Release 与资产未改动）。
 
 ## 7. 2027-01-02 补充真实 Harness 攻坚（round B）
 
