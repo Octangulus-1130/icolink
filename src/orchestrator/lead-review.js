@@ -16,6 +16,8 @@ import {
   selectReviewer,
 } from '../task-graph/review.js';
 import { buildQualityPrompt, parseQualityReview } from '../task-graph/quality.js';
+import { buildContextSlice, contextRecordForSlice } from '../context-slice.js';
+import { resolveContextBudget } from '../context-budget.js';
 import { STATES } from '../status.js';
 
 /** 把复核者选择结果整理成 verdict/记录共用的一组身份与策略字段。 */
@@ -63,7 +65,7 @@ function unreviewed(meta, reason) {
  * @param {(harness:object, options:object)=>Promise<object>} deps.runStep
  * @returns {(task:object, ctx:object)=>Promise<object|null>}
  */
-export function createTaskReviewer({ roster, runStep }) {
+export function createTaskReviewer({ roster, runStep, settings = null }) {
   return async (task, { executorId, previousReview, output, artifacts }) => {
     // 条件跳过（A-404）：任务根本没执行，占位输出不是「待复核的成果」。
     // 不挡住的话，验证节点会对「【已跳过】…」启动一次完整复核，复核不过
@@ -82,12 +84,24 @@ export function createTaskReviewer({ roster, runStep }) {
       (worker) => candidateId(worker) === selection.reviewerId,
     );
     if (!reviewer) return unreviewed(meta, `找不到复核者 ${selection.reviewerId}`);
+    // 批次 6A：checker 切片只含任务原文/预期产出/产物清单/输出摘要，不含 maker 全上下文。
+    const slice = buildContextSlice({
+      role: 'checker',
+      task,
+      artifacts: Array.isArray(artifacts) ? artifacts : task.artifacts,
+      output,
+      harness: reviewer,
+      settings,
+    });
+    const budget = resolveContextBudget({ harness: reviewer, settings });
     const step = await runStep(reviewer, {
       prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
       role: 'checker',
       label: `复核 ${task.title}`.slice(0, 40),
       // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
       deliverable: false,
+      taskId: task.id || '',
+      context: contextRecordForSlice(slice, { budgetSource: budget.source }),
     });
     if (step.state !== STATES.COMPLETED) {
       return {

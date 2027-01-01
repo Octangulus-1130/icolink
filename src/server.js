@@ -216,6 +216,10 @@ export const STATIC_FILES = new Map([
   ],
   ['/app/controllers/inbox.js', ['app/controllers/inbox.js', 'text/javascript; charset=utf-8']],
   [
+    '/app/controllers/collab-timeline.js',
+    ['app/controllers/collab-timeline.js', 'text/javascript; charset=utf-8'],
+  ],
+  [
     '/app/controllers/blackboard-summary.js',
     ['app/controllers/blackboard-summary.js', 'text/javascript; charset=utf-8'],
   ],

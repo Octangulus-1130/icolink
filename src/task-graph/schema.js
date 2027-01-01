@@ -224,6 +224,10 @@ export function normalizeTask(raw, index = 0) {
   // 备用执行者（O-206 第 4 条）：重试时换一个人试试。它同样要过能力检查，
   // 这一条由调度层负责——这里只记录意图，不做判断。
   const fallback = text(source.fallbackHarness ?? source.retryPolicy?.fallbackHarness, 40);
+  // 批次 6A：任务级上下文预算覆盖（有界；超过 MAX 由上下文切片收敛到 400k）。
+  const budgetRaw = Number(source.contextBudgetChars);
+  const contextBudgetChars =
+    Number.isFinite(budgetRaw) && budgetRaw >= 1_000 ? Math.min(400_000, Math.floor(budgetRaw)) : 0;
   const fallbackChain = stringList(
     Array.isArray(source.retryPolicy?.fallbackChain) ? source.retryPolicy.fallbackChain : [],
     4,
@@ -247,6 +251,8 @@ export function normalizeTask(raw, index = 0) {
     requires: stringList(source.requires ?? source.capabilities, 9),
     // 批次 5：任务类型/领域（可选；旧任务/旧模板没有该字段，保持既有形状）。
     ...(text(source.taskType, 40) ? { taskType: text(source.taskType, 40) } : {}),
+    // 批次 6A：任务级上下文预算覆盖（可选；旧任务没有该字段）。
+    ...(contextBudgetChars ? { contextBudgetChars } : {}),
     expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
     inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。

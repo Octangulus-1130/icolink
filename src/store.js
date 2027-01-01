@@ -1837,6 +1837,29 @@ export class Store {
   }
 
   /**
+   * 批次 6A：追加一条带代码的事件（assignment.decided / review.finding 等）。
+   *
+   * 与状态迁移事件共用同一个 200 条窗口与可选落盘通道；只接收调用方已收敛的
+   * 代码/ID/计数，不在这里塞自由正文。返回入队后的事件（含 seq/at）。
+   */
+  recordRunEvent(runId, event = {}) {
+    const run = this.runs.get(runId);
+    if (!run || !event || typeof event !== 'object' || Array.isArray(event)) return null;
+    const base = {
+      kind: 'run',
+      id: '',
+      name: '',
+      harnessId: '',
+      from: null,
+      state: '',
+      reason: '',
+      ...event,
+    };
+    if (!base.at) base.at = nowIso();
+    return this.#pushEvent(run, base);
+  }
+
+  /**
    * 这次运行到底有没有隔离（A-407 × A-410）。
    *
    * 沙箱结论只存在内存计划里（`sandboxPlans`），运行结束就没了。审计如果

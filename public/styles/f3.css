@@ -834,3 +834,151 @@
   border-color: var(--f1-border-strong, #c2c2c2);
   color: var(--f1-text, #222);
 }
+
+/* 批次 6A：只读协作时间线（默认折叠、冷灰低饱和、无渐变、390 可换行） */
+.stage > .collab-timeline {
+  width: 100%;
+  max-width: 860px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.collab-timeline[hidden] {
+  display: none !important;
+}
+.collab-timeline-box {
+  border: 1px solid var(--f1-border);
+  border-radius: 8px;
+  background: transparent;
+  font-family: var(--font-ui);
+}
+.collab-timeline-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-height: 32px;
+  padding: 5px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--f1-text-2);
+  font: 400 13px/1.4 var(--font-ui);
+}
+.collab-timeline-line::-webkit-details-marker {
+  display: none;
+}
+.collab-timeline-line::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  flex: none;
+}
+.collab-timeline-box[open] > .collab-timeline-line::before {
+  transform: rotate(90deg);
+}
+.collab-timeline-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--f1-accent);
+  flex: none;
+}
+.collab-timeline-title {
+  color: var(--f1-text);
+  font-weight: 500;
+}
+.collab-timeline-meta {
+  color: var(--f1-text-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.collab-timeline-body {
+  padding: 2px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.collab-timeline-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.collab-timeline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font: 400 13px/1.45 var(--font-ui);
+  color: var(--f1-text);
+}
+.collab-timeline-time {
+  flex: none;
+  min-width: 42px;
+  color: var(--f1-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.collab-timeline-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 批次 6A：节点检查器「这一步实际看到了什么」上下文切片摘要 */
+.context-slice-box summary {
+  cursor: pointer;
+  color: var(--content);
+  font: 500 13px/1.4 var(--font-ui);
+}
+.context-slice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.context-slice-meta {
+  margin: 0;
+  color: var(--content-2);
+  font: 400 12px/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.context-slice-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  color: var(--content);
+  font: 400 13px/1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.context-slice-list li {
+  overflow-wrap: anywhere;
+}
+.inspector-context-raw summary {
+  cursor: pointer;
+  color: var(--content-2);
+  font: 500 12px/1.4 var(--font-ui);
+  margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .collab-timeline-line {
+    align-items: flex-start;
+  }
+  .collab-timeline-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .collab-timeline-time {
+    min-width: 0;
+  }
+}

@@ -4604,25 +4604,53 @@ export class Orchestrator {
     // 都重复扫描历史运行与聚合账本（慢盘/大工作区下会放大派活延迟）。
     const scoreCache = new Map();
     const core = { store: this.store, config: this.config, scoreLedger: this.scoreLedger };
-    return createAssigner(async (task) => {
-      // B05：默认 assist（低权重辅助派活）；显式 off / enabled=false 时不读历史与账本。
-      const scores = assignmentScoresFor(core, {
-        settings,
-        run,
-        taskType: task?.taskType || '',
-        cache: scoreCache,
-      });
-      return {
-        candidates: workers,
-        profiles,
-        scores,
-        // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
-        // 数字分活，把新活继续堆给已经满载的那个人。
-        load: Object.fromEntries(
-          workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
-        ),
-      };
-    });
+    return createAssigner(
+      async (task) => {
+        // B05：默认 assist（低权重辅助派活）；显式 off / enabled=false 时不读历史与账本。
+        const scores = assignmentScoresFor(core, {
+          settings,
+          run,
+          taskType: task?.taskType || '',
+          cache: scoreCache,
+        });
+        return {
+          candidates: workers,
+          profiles,
+          scores,
+          // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
+          // 数字分活，把新活继续堆给已经满载的那个人。
+          load: Object.fromEntries(
+            workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
+          ),
+        };
+      },
+      {
+        // 批次 6A：assignment.decided 只记代码/ID/计数（候选数、拒绝数、理由条数）。
+        onDecided: (info) => {
+          if (!runId || typeof this.store?.recordRunEvent !== 'function') return;
+          const taskId = typeof info?.task?.id === 'string' ? info.task.id.slice(0, 40) : '';
+          const prefer = String(info?.prefer || '');
+          const harnessId = String(info?.harnessId || '');
+          const reasonCode = !harnessId ? 'no_candidate' : prefer && harnessId === prefer ? 'prefer' : 'auto';
+          const candidates = Array.isArray(info?.candidates) ? info.candidates.length : 0;
+          const rejected = Array.isArray(info?.rejected) ? info.rejected.length : 0;
+          const reasons = Array.isArray(info?.reasons) ? info.reasons.length : 0;
+          this.store.recordRunEvent(runId, {
+            kind: 'task',
+            code: 'assignment.decided',
+            taskId,
+            harnessId,
+            role: 'lead',
+            action: 'auto',
+            reason: reasonCode,
+            count: candidates,
+            detail: `candidates=${candidates},rejected=${rejected},reasons=${reasons}`,
+            attempt: Number(info?.ctx?.attempt) || 0,
+            revision: Number(info?.ctx?.revision) || 0,
+          });
+        },
+      },
+    );
   }
 
   /** 模型评审是额外一次完整调用：只有显式打开且确实有参与者才启用。 */
@@ -4645,6 +4673,27 @@ export class Orchestrator {
   /** 任务级事件只做两件事：失败连带说明、复核改满提示。 */
   #leadEvent(runId) {
     return (event) => {
+      if (event.type === 'review_finding' && Array.isArray(event.changes)) {
+        // 批次 6A：finding 生命周期变化进入 run.events/审计（只代码/ID/计数，有界）。
+        if (typeof this.store?.recordRunEvent === 'function') {
+          for (const change of event.changes.slice(0, 8)) {
+            this.store.recordRunEvent(runId, {
+              kind: 'finding',
+              code: 'review.finding',
+              taskId: typeof event.taskId === 'string' ? event.taskId.slice(0, 40) : '',
+              findingId: typeof change?.id === 'string' ? change.id.slice(0, 40) : '',
+              role: 'checker',
+              fromStatus: typeof change?.from === 'string' ? change.from.slice(0, 24) : '',
+              status: typeof change?.to === 'string' ? change.to.slice(0, 24) : '',
+              severity: typeof change?.severity === 'string' ? change.severity.slice(0, 12) : '',
+              category: typeof change?.category === 'string' ? change.category.slice(0, 24) : '',
+              revision: Number(event.revision) || 0,
+              action: change?.from ? 'transition' : 'opened',
+              origin: 'review',
+            });
+          }
+        }
+      }
       if (event.type === 'task_failed' && event.blocked?.length) {
         this.store.updateRun(
           runId,
@@ -4868,6 +4917,7 @@ export class Orchestrator {
         review: createTaskReviewer({
           roster,
           runStep: (harness, options) => this.#runStep(runId, harness, options),
+          settings: this.config.settings,
         }),
         resolveCitations: (graph) => this.#resolveGraphCitations(runId, graph),
         /**

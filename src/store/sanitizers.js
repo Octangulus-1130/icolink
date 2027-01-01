@@ -35,6 +35,7 @@ import {
   sanitizeRoleFindings,
   sanitizeRoleVote,
 } from '../collab-inputs.js';
+import { sanitizeSliceSummary } from '../context-slice.js';
 export { sanitizeRunLineage };
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
@@ -1255,6 +1256,10 @@ export function sanitizeTaskGraph(raw) {
         ...(typeof task.taskType === 'string' && task.taskType.trim()
           ? { taskType: redact(task.taskType.trim()).slice(0, 40) }
           : {}),
+        // 批次 6A：任务级上下文预算覆盖（有界；旧任务没有该字段）。
+        ...(Number.isFinite(Number(task.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
+          ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
+          : {}),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
         outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
@@ -1385,14 +1390,16 @@ export function sanitizeContextStats(raw) {
         })
         .filter(Boolean)
     : [];
+  const slice = raw.slice ? sanitizeSliceSummary(raw.slice) : null;
   return {
     budgetChars: clampInt(raw.budgetChars, 0, 1_000_000, 0),
     usedChars: clampInt(raw.usedChars, 0, 1_000_000, 0),
     blocks: clampInt(raw.blocks, 0, 64, 0),
-    budgetSource: ['harness', 'settings', 'default'].includes(raw.budgetSource)
+    budgetSource: ['harness', 'settings', 'task', 'default'].includes(raw.budgetSource)
       ? raw.budgetSource
       : 'default',
     actions,
+    ...(slice ? { slice } : {}),
   };
 }
 

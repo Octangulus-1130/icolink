@@ -18,7 +18,8 @@ import {
 } from '../drafts/transform.js';
 import { STATES } from '../status.js';
 import { globalBrief, writeGuardHint } from './prompts.js';
-import { dependencyContext } from './context.js';
+import { buildContextSlice, contextRecordForSlice } from '../context-slice.js';
+import { resolveContextBudget } from '../context-budget.js';
 import { continuationPromptSection } from '../followup/continuation.js';
 
 /**
@@ -163,31 +164,45 @@ export function createTaskExecutor(deps) {
       return { ok: true, output: chunks.join('\n\n'), artifacts: [] };
     }
 
-    // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。
-    const fixHint = ctx.previousReview ? `\n\n## 复核意见（请据此修改后重做）\n${ctx.previousReview}` : '';
-    // 注意变量名不能叫 prompt：会把外层那个用户任务遮住，且以它自己初始化
-    // 自己（TDZ 报错）。这里用 stepPrompt 明确区分。
-    // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
-    // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
-    const contextInfo = dependencyContext({
-      graph: ctx.graph,
-      task,
-      harness,
-      settings: settings,
-    });
+    // 批次 6A：上下文按任务切片（ContextSlice）组装，取代原来只拼直接依赖的
+    // dependencyContext。任务/约束、复核意见、写保护、直接依赖（引用优先/摘要/
+    // 去重/丢弃留痕）、材料清单、话题续跑与整体约束都在一份有预算、可解释的切片
+    // 里；步骤 context 只落有界 slice 摘要，不存正文。
+    const fixHint = ctx.previousReview || '';
     // 重试/返工时把已产出的文件摆到它面前，减少重复创建（O-206 第 7 条）。
     const guard = ctx.attempt > 0 || ctx.revision > 0 ? writeGuardHint(task.artifacts) : '';
     // 整体任务只给有界摘要，不再原样复制（O-202 第 9 条 / O-211）。
-    // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
-    // 而不是把整份需求文档再读一遍。
     const overview = globalBrief(prompt);
-    // A-408：材料清单（不含正文）跟着每个子任务走。没有它，子任务只会在
-    // 整体摘要里看到「有材料」四个字——那等于让每个人都重新去找一遍。
-    const stepPrompt =
-      `${task.description}${contextInfo.text}${guard}${fixHint}` +
-      `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）` +
-      (continuationText ? `\n\n${continuationText}` : '') +
-      (materialManifest ? `\n\n${materialManifest}` : '');
+    const directDeps = (task.dependencies || [])
+      .map((id) => ctx.graph.get(id))
+      .filter((up) => up && up.status === 'COMPLETED')
+      .map((up) => ({
+        id: up.id,
+        title: up.title,
+        output: up.output,
+        artifacts: up.artifacts || [],
+      }));
+    const slice = buildContextSlice({
+      role: 'maker',
+      bucket: task.taskType || (Array.isArray(task.requires) ? task.requires[0] : '') || '',
+      task,
+      directDeps,
+      artifacts: Array.isArray(task.artifacts) ? task.artifacts : [],
+      threadSlice: continuationText,
+      materialIndex: materialManifest || '',
+      previousReview: fixHint,
+      writeGuard: guard,
+      overview,
+      harness,
+      settings,
+    });
+    const baseBudget = resolveContextBudget({ harness, settings });
+    const budgetSource = Number(task.contextBudgetChars) > 0 ? 'task' : baseBudget.source;
+    const contextInfo = {
+      text: '',
+      stats: contextRecordForSlice(slice, { budgetSource }),
+    };
+    const stepPrompt = slice.brief;
 
     const startedAtDate = new Date();
     // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的

@@ -21,6 +21,7 @@ import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
 import { applyFindingDecision, projectRunFindings } from '../task-graph/findings.js';
 import { deriveRunCheckerMetrics } from '../harness-score/checker-quality.js';
+import { TIMELINE_LIMITS, buildTimeline } from '../timeline.js';
 import {
   collectThreadSettings,
   planThreadContext,
@@ -79,7 +80,7 @@ const ASK_USER_ANSWER_PATH =
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -1127,6 +1128,20 @@ async function postFindings(req, res, { core, runId, checkRate }) {
   if (!result.ok) throw new HttpError(result.status, result.message, result.code);
   const updated = core.store.updateRun(runId, { findingDecisions: result.decisions });
   if (!updated) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  // 批次 6A：人工决策也进入 run.events/时间线（只代码/ID，审计仍由下方 finding.decision 记一次）。
+  if (typeof core.store.recordRunEvent === 'function') {
+    core.store.recordRunEvent(runId, {
+      kind: 'finding',
+      code: 'review.finding',
+      taskId: result.decision.taskId,
+      findingId: result.decision.findingId,
+      role: 'user',
+      fromStatus: before?.status || '',
+      status: result.decision.action,
+      action: 'decision',
+      origin: 'manual',
+    });
+  }
   // 审计只记事件与状态迁移，不写备注正文或 finding 描述。
   try {
     const scope = { runId };
@@ -1579,6 +1594,72 @@ function getFollowup(req, res, { core, runId, checkReadRate }) {
   return true;
 }
 
+// 批次 6A：只读协作时间线（无正文/无绝对路径/分页有界，权限与速率限制复用只读路径）。
+// eslint-disable-next-line complexity -- 参数校验/项目范围/分页分支集中一处便于核对顺序。
+function getTimeline(req, res, { core, runId, url, checkReadRate }) {
+  checkReadRate(req);
+  const run = readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const askedProject = url?.searchParams?.get('projectId');
+  if (askedProject !== null && askedProject !== undefined && askedProject !== '') {
+    const projectId = String(askedProject).trim();
+    if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+      throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
+    }
+    if (!run.projectId || run.projectId !== projectId) {
+      throw new HttpError(403, '这次运行不属于该项目', 'project_scope_denied');
+    }
+  }
+  const limitText = url?.searchParams?.get('limit');
+  let limit = TIMELINE_LIMITS.defaultLimit;
+  if (limitText !== null && limitText !== undefined && limitText !== '') {
+    if (!/^\d+$/.test(limitText)) {
+      throw new HttpError(400, 'limit 必须是 1 到 100 的整数', 'timeline_limit_invalid');
+    }
+    const parsed = Number(limitText);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > TIMELINE_LIMITS.maxLimit) {
+      throw new HttpError(400, 'limit 必须是 1 到 100 的整数', 'timeline_limit_invalid');
+    }
+    limit = parsed;
+  }
+  const offsetText = url?.searchParams?.get('offset');
+  let offset = 0;
+  if (offsetText !== null && offsetText !== undefined && offsetText !== '') {
+    if (!/^\d+$/.test(offsetText)) {
+      throw new HttpError(400, 'offset 必须是非负整数', 'timeline_offset_invalid');
+    }
+    const parsed = Number(offsetText);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new HttpError(400, 'offset 必须是非负整数', 'timeline_offset_invalid');
+    }
+    offset = parsed;
+  }
+  let knowledge = null;
+  try {
+    knowledge =
+      typeof core.orchestrator?.knowledgeOf === 'function' ? core.orchestrator.knowledgeOf(runId) : null;
+  } catch {
+    knowledge = null;
+  }
+  const timeline = buildTimeline(run, { knowledge });
+  const entries = timeline.entries.slice(offset, offset + limit);
+  const hasMore = offset + entries.length < timeline.entries.length;
+  sendJson(res, 200, {
+    ...timeline,
+    entries,
+    page: {
+      offset,
+      limit,
+      returned: entries.length,
+      total: timeline.entries.length,
+      hasMore,
+      nextOffset: hasMore ? offset + entries.length : null,
+    },
+  });
+  return true;
+}
+
 function getAskUsers(req, res, { core, runId, checkReadRate }) {
   checkReadRate(req);
   const run = core.store?.get?.(runId);
@@ -1603,6 +1684,7 @@ const RUN_ACTIONS = {
   '/budget': { POST: postBudget },
   '/knowledge': { GET: getKnowledge, POST: postKnowledge },
   '/findings': { GET: getFindings, POST: postFindings },
+  '/timeline': { GET: getTimeline },
   '/workflow': { POST: postWorkflow },
   '/decision': { POST: postDecision },
   '/confirmation': { POST: postDecision },

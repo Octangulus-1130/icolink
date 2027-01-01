@@ -167,6 +167,18 @@ export {};
  * @property {string} [detail] 恢复事件的原因（≤300 字）
  * @property {number} [attempt] 恢复的第几次
  * @property {string} [childRunId] 恢复到哪条运行
+ * @property {string} [code] 结构化事件代码（assignment.decided / review.finding）
+ * @property {string} [taskId] 关联任务 ID
+ * @property {string} [role] 关联本地编排角色
+ * @property {number} [round] 轮次
+ * @property {number} [count] 计数
+ * @property {string} [findingId] 关联 finding ID
+ * @property {string} [status] 状态码
+ * @property {string} [fromStatus] 变化前状态码
+ * @property {string} [action] 动作码
+ * @property {string} [category] finding 类别码
+ * @property {string} [severity] finding 严重级别码
+ * @property {number} [revision] 修订轮次
  */
 
 /**
@@ -319,6 +331,7 @@ export {};
  * @property {string[]} dependencies
  * @property {string[]} [requires] 能力需求（词表 key）；对外快照不带
  * @property {string} [taskType] 任务类型/领域（批次 5 起模板 domain 可带入；缺省不出现）
+ * @property {number} [contextBudgetChars] 任务级上下文预算覆盖（批次 6A；上限 400k）
  * @property {string[]} [expectedOutput] 对外快照不带
  * @property {string[]} [inputArtifacts] 落盘与对外都不带
  * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外也投影（脱敏限长）

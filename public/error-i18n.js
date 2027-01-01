@@ -250,6 +250,8 @@ const EN = {
   // P2-14：新功能与项目/知识/事件/材料/工作流错误码补齐英文。
   artifact_error: 'The artifact could not be processed.',
   bad_cursor: 'The pagination cursor is invalid; reload from the first page.',
+  timeline_limit_invalid: 'limit must be an integer between 1 and 100.',
+  timeline_offset_invalid: 'offset must be a non-negative integer.',
   bad_source: 'The requested source is invalid or unavailable.',
   branch_cwd_shared: 'The new branch cannot use a directory shared with another run.',
   cross_project_revoked: 'The cross-project share grant was revoked or is no longer valid.',

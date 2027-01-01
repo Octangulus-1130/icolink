@@ -46,6 +46,7 @@ import { createApprovalCards } from './controllers/approval-cards.js';
 import { createAskUserCards } from './controllers/ask-user-cards.js';
 import { createInboxController } from './controllers/inbox.js';
 import { createBlackboardSummary } from './controllers/blackboard-summary.js';
+import { createCollabTimeline } from './controllers/collab-timeline.js';
 
 let ui, state, store, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
@@ -90,6 +91,7 @@ let approvalCards = null,
   askUserCards = null,
   inboxController = null,
   blackboardSummary = null,
+  collabTimeline = null,
   plannerOnboardingController = null;
 let currentView = '',
   switchingView = false;
@@ -641,6 +643,7 @@ function createViewControllers() {
       approvalCards?.setRun(run, workbenchController?.getCurrentGraphView?.() || null);
       askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
+      collabTimeline?.show(run?.id || '', run);
       refreshInboxOnRunChange(run);
     },
     harnessLabel,
@@ -649,6 +652,8 @@ function createViewControllers() {
       askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
       blackboardSummary?.refresh?.({ force: true });
+      collabTimeline?.show(run?.id || '', run);
+      collabTimeline?.refresh?.({ force: true });
       refreshInboxOnRunChange(run);
     },
     notify: toast,
@@ -760,6 +765,7 @@ function createViewControllers() {
       approvalCards?.clear?.();
       askUserCards?.clear?.();
       blackboardSummary?.clear?.();
+      collabTimeline?.clear?.();
       workbenchController?.onRunCleared?.();
     },
     onStreamStart: (runId) => workbenchController?.onStreamStart?.(runId),
@@ -834,6 +840,10 @@ function createViewControllers() {
       const opened = workbenchController?.openBlackboard?.(runId, nodeId);
       if (!opened) toast(t('当前没有可定位的节点'), 'error');
     },
+  });
+  collabTimeline = createCollabTimeline({
+    host: document.getElementById('collab-timeline'),
+    request: api,
   });
   inboxController = createInboxController({
     request: api,

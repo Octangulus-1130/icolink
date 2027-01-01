@@ -334,8 +334,9 @@ export async function runGraph(
           const outcomeNeedsHuman =
             status === REVIEW_STATUS.UNREVIEWED ||
             (status === REVIEW_STATUS.REQUEST_CHANGES && revision >= maxRevisions);
+          const previousFindings = findingLedger;
           findingLedger = advanceFindings(
-            findingLedger,
+            previousFindings,
             Array.isArray(verdict?.issues) ? verdict.issues : [],
             {
               revision,
@@ -344,6 +345,16 @@ export async function runGraph(
               needsHuman: outcomeNeedsHuman,
             },
           );
+          const findingChanges = diffFindingChanges(previousFindings, findingLedger);
+          if (findingChanges.length) {
+            emit({
+              type: 'review_finding',
+              taskId: task.id,
+              revision,
+              reviewStatus: status,
+              changes: findingChanges,
+            });
+          }
           // O-207 第 10 条 + A-01/A-02：审查记录带上身份/策略/结构化结论与
           // 对应 revision；持久化时按 REVIEW_LIMITS 截断。
           const record = sanitizeReviewRecord({
@@ -662,4 +673,28 @@ function firstIssue(issues) {
   const list = Array.isArray(issues) ? issues : [];
   const first = list.find((item) => item?.description);
   return first ? String(first.description).slice(0, 200) : '未给出具体问题';
+}
+
+/** 批次 6A：finding 状态变化只带 id/状态/严重级别/类别，不含描述正文。 */
+function diffFindingChanges(previous, next) {
+  const before = new Map();
+  for (const item of Array.isArray(previous) ? previous : []) {
+    if (item && typeof item.id === 'string') before.set(item.id, String(item.status || ''));
+  }
+  const changes = [];
+  for (const item of Array.isArray(next) ? next : []) {
+    if (!item || typeof item.id !== 'string') continue;
+    const from = before.get(item.id);
+    const to = String(item.status || '');
+    if (!to || from === to) continue;
+    changes.push({
+      id: item.id.slice(0, 40),
+      from: from || '',
+      to: to.slice(0, 24),
+      severity: String(item.severity || '').slice(0, 12),
+      category: String(item.category || '').slice(0, 24),
+    });
+    if (changes.length >= 8) break;
+  }
+  return changes;
 }

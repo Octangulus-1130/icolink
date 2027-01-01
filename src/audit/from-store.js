@@ -232,6 +232,52 @@ function appendAgentFailure(audit, at, scope, event, run, entity) {
   });
 }
 
+/** 批次 6A：自动分配决定（只记代码/ID/计数，不记理由句子）。 */
+function appendAssignmentAudit(audit, at, scope, event, run) {
+  const nextScope = { ...scope };
+  if (event.taskId) nextScope.taskId = String(event.taskId).slice(0, 40);
+  if (event.harnessId) nextScope.harnessId = String(event.harnessId).slice(0, 40);
+  audit.append({
+    type: 'run',
+    event: 'assignment.decided',
+    at,
+    scope: nextScope,
+    outcome: event.harnessId ? 'ok' : 'failed',
+    reason: event.reason || '',
+    detail: {
+      taskId: String(event.taskId || '').slice(0, 40),
+      harnessId: String(event.harnessId || '').slice(0, 40),
+      action: String(event.action || '').slice(0, 24),
+      reason: String(event.reason || '').slice(0, 24),
+      candidates: Number(event.count) || 0,
+      ...(Number.isFinite(Number(event.revision)) ? { revision: Number(event.revision) || 0 } : {}),
+      ...(Number.isFinite(Number(event.attempt)) ? { attempt: Number(event.attempt) || 0 } : {}),
+    },
+  });
+}
+
+/** 批次 6A：复核 finding 状态变化（不含描述/证据/建议正文）。 */
+function appendReviewFindingAudit(audit, at, scope, event, run) {
+  const nextScope = { ...scope };
+  if (event.taskId) nextScope.taskId = String(event.taskId).slice(0, 40);
+  audit.append({
+    type: 'run',
+    event: 'review.finding',
+    at,
+    scope: nextScope,
+    outcome: 'ok',
+    detail: {
+      taskId: String(event.taskId || '').slice(0, 40),
+      findingId: String(event.findingId || '').slice(0, 40),
+      fromStatus: String(event.fromStatus || '').slice(0, 24),
+      status: String(event.status || '').slice(0, 24),
+      severity: String(event.severity || '').slice(0, 12),
+      category: String(event.category || '').slice(0, 24),
+      revision: Number(event.revision) || 0,
+    },
+  });
+}
+
 /** 恢复：run.recovery 上的 blocked/reuse/forced 只在收尾后才有值。 */
 function appendRecoveryAudit(audit, at, event, run) {
   // 事件只带了 state/from/attempt；blocked/rerun/reused/forced 只在
@@ -391,6 +437,14 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
       return appendAgentAudit(audit, at, scope, event, run);
     }
     if (event.kind === 'recovery') return appendRecoveryAudit(audit, at, event, run);
+    if (event.kind === 'task' && event.code === 'assignment.decided') {
+      return appendAssignmentAudit(audit, at, scope, event, run);
+    }
+    if (event.kind === 'finding' && event.code === 'review.finding') {
+      // 人工 finding 决策已由路由写 finding.decision 审计，这里只记自动生命周期变化，避免重复。
+      if (event.origin === 'manual' || event.action === 'decision') return;
+      return appendReviewFindingAudit(audit, at, scope, event, run);
+    }
   }
 
   function onUpdate(run, patch) {

@@ -330,6 +330,8 @@ const AUDIT_EVENT_TEXT = {
   'recovery.resume': '恢复续跑',
   'knowledge.review': '知识裁决',
   'finding.decision': '复核问题人工处理',
+  'assignment.decided': '自动分配执行者',
+  'review.finding': '复核问题状态变化',
 };
 
 function setTab(ctx, name) {

@@ -556,22 +556,156 @@ export function createNodeInspector({
     return section('产物', ...children);
   }
 
+  const SLICE_SOURCE_LABEL = {
+    task: '任务要求',
+    directDeps: '直接依赖',
+    handoffBrief: '交接摘要',
+    materialIndex: '材料清单',
+    artifacts: '产物清单',
+    threadSlice: '话题上下文',
+    previousReview: '复核意见',
+    writeGuard: '写保护提示',
+    overview: '整体目标与约束',
+    expectedOutput: '预期产出',
+    outputDigest: '输出摘要',
+    rules: '验收标准与规则',
+    commands: '命令约束',
+    sources: '来源索引',
+    source: '来源摘要',
+    knowledge: '知识交接',
+  };
+  const SLICE_REASON_LABEL = {
+    required: '必须保留',
+    direct_dependency: '直接依赖',
+    verification_priority: '验证条目优先',
+    handoff: '相关交接',
+    material_index: '材料索引（不含正文）',
+    reference_only: '只给引用路径',
+    budget_limited: '预算不足，已压缩',
+    task_original: '任务原文',
+    acceptance: '验收要求',
+    deliverable_list: '产物清单',
+    output_digest: '输出摘要',
+    acceptance_rules: '验收标准/规则',
+    command_constraints: '命令约束',
+    source_index: '来源索引',
+    source_digest: '每来源摘要',
+    task_summary: '任务摘要',
+    global_constraints: '整体约束',
+    review_feedback: '复核意见',
+    write_guard: '写保护',
+    continuation: '续跑上下文',
+    duplicate: '重复内容',
+  };
+  const SLICE_OMIT_LABEL = {
+    missing: '未提供',
+    role_independence: '保持复核独立性',
+    budget_exhausted: '预算不足',
+    count_limit: '超出条数上限',
+  };
+  const SLICE_ACTION_LABEL = {
+    summary: '已压缩为摘要',
+    truncate: '已截断',
+    reference: '改为引用文件',
+    dedupe: '重复内容已合并',
+    drop: '未放入',
+  };
+
+  function sliceSourceLabel(source) {
+    const key = String(source || '');
+    if (key.startsWith('dep:')) return t('直接依赖');
+    if (key.startsWith('source:')) return t('来源摘要');
+    return t(SLICE_SOURCE_LABEL[key] || '其他上下文');
+  }
+
+  function renderContextSlice(slice) {
+    const included = Array.isArray(slice.included) ? slice.included : [];
+    const omitted = Array.isArray(slice.omitted) ? slice.omitted : [];
+    const details = elem('details', 'context-slice-box');
+    details.id = 'inspector-context-slice';
+    const summary = elem('summary', 'context-slice-summary');
+    summary.id = 'inspector-context-slice-summary';
+    const countBits = [t('包含 {n} 项来源', { n: included.length })];
+    if (omitted.length) countBits.push(t('省略 {m} 项', { m: omitted.length }));
+    summary.textContent = `${t('这一步实际看到了什么')} · ${countBits.join(' · ')}`;
+    details.append(summary);
+    const body = elem('div', 'context-slice-body');
+    const role = slice.role ? roleLabel(slice.role) : '';
+    const metaBits = [];
+    if (role) metaBits.push(t('角色：{role}', { role }));
+    if (Number.isFinite(Number(slice.budgetChars))) {
+      metaBits.push(t('预算 {n} 字', { n: Math.round(Number(slice.budgetChars)) }));
+    }
+    if (Number.isFinite(Number(slice.usedChars))) {
+      metaBits.push(t('实际 {n} 字', { n: Math.round(Number(slice.usedChars)) }));
+    }
+    if (metaBits.length) body.append(elem('p', 'context-slice-meta', metaBits.join(' · ')));
+    if (included.length) {
+      body.append(elem('h4', 'inspector-section-title', t('看到的来源')));
+      const list = elem('ul', 'context-slice-list context-slice-included');
+      for (const item of included.slice(0, 16)) {
+        const li = elem('li', null);
+        li.dataset.sliceIncluded = String(item.source || '');
+        const bits = [
+          sliceSourceLabel(item.source),
+          t(SLICE_REASON_LABEL[item.reason] || '其他'),
+          item.action ? t(SLICE_ACTION_LABEL[item.action] || '其他') : '',
+          t('{n} 字', { n: Math.max(0, Math.round(Number(item.chars) || 0)) }),
+        ].filter(Boolean);
+        li.textContent = bits.join(' · ');
+        list.append(li);
+      }
+      body.append(list);
+    }
+    if (omitted.length) {
+      body.append(elem('h4', 'inspector-section-title', t('省略的来源')));
+      const list = elem('ul', 'context-slice-list context-slice-omitted');
+      for (const item of omitted.slice(0, 16)) {
+        const li = elem('li', null);
+        li.dataset.sliceOmitted = String(item.source || '');
+        li.textContent = `${sliceSourceLabel(item.source)} · ${t(SLICE_OMIT_LABEL[item.reason] || '已省略')}`;
+        list.append(li);
+      }
+      body.append(list);
+    }
+    details.append(body);
+    return details;
+  }
+
   function renderContext() {
     const step = currentStep();
     const children = [];
     const context = step?.context;
     if (context && typeof context === 'object') {
-      const pre = elem('pre', 'inspector-pre');
-      pre.id = 'inspector-context-text';
-      let text = '';
-      try {
-        text = JSON.stringify(context, null, 2);
-      } catch {
-        text = '';
+      const slice = context.slice && typeof context.slice === 'object' ? context.slice : null;
+      if (slice) {
+        children.push(renderContextSlice(slice));
+        const raw = elem('details', 'inspector-context-raw');
+        raw.append(elem('summary', null, t('原始上下文记录')));
+        const pre = elem('pre', 'inspector-pre');
+        pre.id = 'inspector-context-text';
+        let text = '';
+        try {
+          text = JSON.stringify(context, null, 2);
+        } catch {
+          text = '';
+        }
+        pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
+        raw.append(pre);
+        children.push(raw);
+      } else {
+        const pre = elem('pre', 'inspector-pre');
+        pre.id = 'inspector-context-text';
+        let text = '';
+        try {
+          text = JSON.stringify(context, null, 2);
+        } catch {
+          text = '';
+        }
+        pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
+        children.push(elem('p', 'field-note', t('上下文记录')));
+        children.push(pre);
       }
-      pre.textContent = text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text;
-      children.push(elem('p', 'field-note', t('上下文记录')));
-      children.push(pre);
     } else {
       children.push(elem('p', 'field-note', t('没有上下文记录。')));
     }

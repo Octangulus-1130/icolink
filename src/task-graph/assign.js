@@ -238,7 +238,7 @@ export function assignHarness(
  *
  * `resolve` 由调用方提供，返回 `{candidates, profiles, load, history}`。
  */
-export function createAssigner(resolve) {
+export function createAssigner(resolve, { onDecided = null } = {}) {
   if (typeof resolve !== 'function') throw new Error('createAssigner 需要 resolve 回调');
   return async (task, ctx = {}) => {
     const resolved = await resolve(task);
@@ -255,6 +255,21 @@ export function createAssigner(resolve) {
     }
     if (!picked.harnessId && picked.rejected.length) {
       task.assignmentRejected = picked.rejected;
+    }
+    if (typeof onDecided === 'function') {
+      try {
+        onDecided({
+          task,
+          ctx,
+          prefer,
+          harnessId: picked.harnessId || '',
+          candidates: Array.isArray(resolved?.candidates) ? resolved.candidates : [],
+          reasons: Array.isArray(picked.reasons) ? picked.reasons : [],
+          rejected: Array.isArray(picked.rejected) ? picked.rejected : [],
+        });
+      } catch {
+        /* 观察回调失败不影响分配结果 */
+      }
     }
     return picked.harnessId;
   };

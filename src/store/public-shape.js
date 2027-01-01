@@ -189,6 +189,7 @@ function publicProvenance(raw) {
  * @param {object} event
  * @returns {import('../types.js').PublicEvent|null}
  */
+// eslint-disable-next-line complexity -- 上下文事件字段按白名单逐项投影，集中一处便于审计。
 export function publicEvent(event) {
   if (!event || typeof event !== 'object') return null;
   return {
@@ -210,6 +211,33 @@ export function publicEvent(event) {
     ...(Number(event.attempt) > 0 ? { attempt: Number(event.attempt) } : {}),
     ...(typeof event.childRunId === 'string' && event.childRunId
       ? { childRunId: cleanText(event.childRunId, 40) }
+      : {}),
+    // 批次 6A：代码/ID/计数类事件字段（只保留结构化短值，不接收正文）。
+    ...(typeof event.code === 'string' && event.code ? { code: cleanText(event.code, 48) } : {}),
+    ...(typeof event.taskId === 'string' && event.taskId ? { taskId: cleanText(event.taskId, 40) } : {}),
+    ...(typeof event.role === 'string' && event.role ? { role: cleanText(event.role, 24) } : {}),
+    ...(Number.isFinite(Number(event.round)) && Number(event.round) > 0
+      ? { round: Math.min(999, Math.floor(Number(event.round))) }
+      : {}),
+    ...(Number.isFinite(Number(event.count)) && event.count !== null && event.count !== undefined
+      ? { count: Math.max(0, Math.min(1_000_000, Math.floor(Number(event.count)))) }
+      : {}),
+    ...(typeof event.findingId === 'string' && event.findingId
+      ? { findingId: cleanText(event.findingId, 40) }
+      : {}),
+    ...(typeof event.status === 'string' && event.status ? { status: cleanText(event.status, 24) } : {}),
+    ...(typeof event.fromStatus === 'string' && event.fromStatus
+      ? { fromStatus: cleanText(event.fromStatus, 24) }
+      : {}),
+    ...(typeof event.action === 'string' && event.action ? { action: cleanText(event.action, 24) } : {}),
+    ...(typeof event.category === 'string' && event.category
+      ? { category: cleanText(event.category, 24) }
+      : {}),
+    ...(typeof event.severity === 'string' && event.severity
+      ? { severity: cleanText(event.severity, 12) }
+      : {}),
+    ...(Number.isFinite(Number(event.revision)) && event.revision !== null && event.revision !== undefined
+      ? { revision: Math.max(0, Math.min(999, Math.floor(Number(event.revision)))) }
       : {}),
   };
 }
@@ -522,6 +550,9 @@ function publicGraph(graph) {
       history: sanitizeTaskHistory(task?.history),
       ...(typeof task?.taskType === 'string' && task.taskType
         ? { taskType: cleanText(task.taskType, 40) }
+        : {}),
+      ...(Number.isFinite(Number(task?.contextBudgetChars)) && Number(task.contextBudgetChars) >= 1_000
+        ? { contextBudgetChars: Math.min(400_000, Math.floor(Number(task.contextBudgetChars))) }
         : {}),
       assignmentReasons: cleanList(task?.assignmentReasons, 120),
       outputDigest: cleanText(task?.outputDigest, 120),
