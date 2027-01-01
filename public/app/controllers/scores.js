@@ -209,7 +209,7 @@ function renderScores(ctx, scores) {
     select.value = types.includes(current) ? current : '';
   }
   ui.scoresNote.textContent = t(
-    '诚实口径：未知不估算、小样本仅参考；评分展示默认开启且不影响派活（assignInfluence=off）。关闭入口：PATCH /api/settings（empiricalScoring.enabled=false）；聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。',
+    '诚实口径：未知不估算、小样本仅参考；评分默认以可信下界低权重辅助派活（assist），可在 设置 → 运行与执行 → 评分与派活 切换为仅展示（off）。聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。',
   );
   if (scores.disabled) {
     ui.scoresBody.replaceChildren(elem('p', 'hint', t('评分展示已关闭（设置 → empiricalScoring）。')));

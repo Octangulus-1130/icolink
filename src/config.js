@@ -59,7 +59,7 @@ export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
 // 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
 // 混进 config.json 时，一次「恢复默认配置」就会把画像一起清掉。
 export const CAPABILITIES_FILE = path.join(HOME_DATA_DIR, 'capabilities.json');
-const CONFIG_VERSION = 1;
+const CONFIG_VERSION = 2;
 
 function defaultSettings() {
   return {
@@ -121,7 +121,7 @@ function defaultSettings() {
     decisionGate: { ...DECISION_GATE_DEFAULT },
     // C3：事件窗口按需落盘。默认关闭，关闭时绝不创建事件文件。
     events: { ...EVENTS_PERSIST_DEFAULT },
-    // 批次 1：Harness 实证评分只读展示（默认开启展示；assignInfluence 固定 off）。
+    // Harness 实证评分：展示默认开启；assignInfluence 默认 assist（可信下界低权重辅助派活），可显式设 off。
     empiricalScoring: { ...DEFAULT_EMPIRICAL_SCORING, excludeHarnesses: [] },
     // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
     safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
@@ -680,6 +680,18 @@ export class ConfigStore {
     const raw = readJsonFile(this.file, null);
     const source = raw && typeof raw === 'object' ? raw : {};
     const rawSettings = source.settings && typeof source.settings === 'object' ? source.settings : {};
+    // 3.x：此前 empiricalScoring.assignInfluence 被策略强制固定为 off（用户无从选择），
+    // 旧版配置里落盘的 off 是旧默认值而不是用户选择；升级到 v2 一次性迁移为默认 assist。
+    // v2 之后用户显式切换并保存的 off 会原样保留。
+    if (
+      Number(source.version || 0) < 2 &&
+      rawSettings.empiricalScoring &&
+      typeof rawSettings.empiricalScoring === 'object' &&
+      rawSettings.empiricalScoring.assignInfluence !== 'assist'
+    ) {
+      rawSettings.empiricalScoring = { ...rawSettings.empiricalScoring, assignInfluence: 'assist' };
+      this.rewriteNeeded = true;
+    }
     // 旧版全局 envPassthrough 迁移：原文搬进 legacyEnvPassthrough 存档，
     // 但绝不复制给任何 Harness —— 那会把「用户当年为某一个 CLI 放行过
     // GITHUB_TOKEN」变成「所有 CLI 都能读到」。要生效就逐个 Harness 重新授权。

@@ -17,6 +17,8 @@ export const initialState = Object.freeze({
   threads: { byId: {} },
   drafts: { byThread: {}, activeId: '' },
   deltas: {},
+  /** 当前未确认计划卡的 UI 状态；右侧草稿图仍从 graphViews[draft:<id>] 读取。 */
+  draftPlan: null,
   ui: {
     layout: 'split',
     splitRatio: 0.6,
@@ -24,6 +26,7 @@ export const initialState = Object.freeze({
     graphFullscreen: false,
     selectedNodeId: null,
     selectedStepId: null,
+    draftSelectedNodeId: '',
     inspectorOpen: false,
     inspectorTab: 'overview',
     paletteOpen: false,
@@ -401,6 +404,13 @@ export function reduce(state = initialState, action = {}) {
         },
       };
     }
+    case 'draftPlan/set':
+      return { ...state, draftPlan: action.plan && typeof action.plan === 'object' ? action.plan : null };
+    case 'ui/setDraftSelectedNode':
+      return {
+        ...state,
+        ui: { ...state.ui, draftSelectedNodeId: action.nodeId ? String(action.nodeId) : '' },
+      };
     case 'sync/status':
       return {
         ...state,

@@ -5,7 +5,8 @@
  * 设置 `empiricalScoring` 白名单清洗。评分引擎、账本、API/CLI 都从这里读同一份
  * 定义，避免「接口显示一套、内部算另一套」。
  *
- * 批次 1 固定 `assignInfluence: 'off'`：评分只做只读展示，不影响派活。
+ * 评分默认以 `assignInfluence: 'assist'` 低权重辅助派活：只使用可信下界，
+ * 低置信度不加分；用户仍可显式设为 `off` 完全关闭影响。
  */
 
 import { createHash } from 'node:crypto';
@@ -99,7 +100,7 @@ export const RATIO_DIMS = Object.freeze(
 /** 默认设置与可接受范围。 */
 export const DEFAULT_EMPIRICAL_SCORING = Object.freeze({
   enabled: true,
-  assignInfluence: 'off',
+  assignInfluence: 'assist',
   halfLifeDays: 30,
   thetaPrior: 4,
   resetAt: '',
@@ -286,7 +287,7 @@ export function parseSelection({ bucket = '', role = '', mode = '', taskType = '
   return { ok: true, selection: out };
 }
 
-/** 严格清洗 `empiricalScoring` 设置；未知键丢弃，assignInfluence 固定 off。 */
+/** 严格清洗 `empiricalScoring` 设置；未知键丢弃，assignInfluence 只保留 assist/off（默认 assist）。 */
 export function sanitizeEmpiricalScoring(raw) {
   const base = { ...DEFAULT_EMPIRICAL_SCORING, excludeHarnesses: [] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
@@ -317,8 +318,8 @@ export function sanitizeEmpiricalScoring(raw) {
   }
   return {
     enabled,
-    // 批次 1 固定只读展示：无论输入写什么都归 off，不会改变派活。
-    assignInfluence: 'off',
+    // 默认低权重辅助派活；只有显式 off 才关闭评分对派活的影响。
+    assignInfluence: raw.assignInfluence === 'off' ? 'off' : 'assist',
     halfLifeDays,
     thetaPrior,
     resetAt,
@@ -355,7 +356,7 @@ export function buildPolicy(settings = DEFAULT_EMPIRICAL_SCORING) {
       collab_handoff: theta,
     },
     versionDriftWeight: 0.3,
-    assignInfluence: 'off',
+    assignInfluence: clean.assignInfluence,
     excludeHarnesses: [...clean.excludeHarnesses],
     formulas: {
       reliability:

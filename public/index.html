@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="/styles/g1.css" />
     <link rel="stylesheet" href="/styles/g4.css" />
     <link rel="stylesheet" href="/styles/g5.css" />
+    <link rel="stylesheet" href="/styles/v3.css" />
   </head>
   <body>
     <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -4560,6 +4561,26 @@
                   只对明确单步、只读问答或纯文本变换生效，并在隔离的临时空目录里只读运行、不接触你的项目与材料；任何带动作、文件、桌面、消息、命令、下载或代码的请求仍需先确认计划。
                 </p>
               </div>
+            </section>
+            <section class="field-group" id="settings-scoring-group">
+              <h3 data-i18n="评分与派活">评分与派活</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="评分如何影响派活">评分如何影响派活</span>
+                  <select id="set-score-assign">
+                    <option value="assist" data-i18n="根据历史评分低权重辅助派活（推荐）">
+                      根据历史评分低权重辅助派活（推荐）
+                    </option>
+                    <option value="off" data-i18n="仅展示评分，不影响派活">仅展示评分，不影响派活</option>
+                  </select>
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。"
+              >
+                评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。
+              </p>
             </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>

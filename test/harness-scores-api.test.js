@@ -166,7 +166,7 @@ test('API 评分卡：鉴权、参数校验、项目隔离与无敏感正文', a
     '只包含所选项目的 Harness',
   );
   assert.equal(scoped.scores.harnesses[0].score != null, true);
-  assert.equal(scoped.scores.policy.assignInfluence, 'off');
+  assert.equal(scoped.scores.policy.assignInfluence, 'assist');
   const scopedText = JSON.stringify(scoped);
   for (const secret of [
     SECRET_PROMPT,
@@ -198,7 +198,7 @@ test('API 评分卡：鉴权、参数校验、项目隔离与无敏感正文', a
   assert.equal(autoExplain.explain.source.aggregate, 'disk');
   assert.equal(autoExplain.explain.score, autoAlpha.score);
 
-  // 设置严格清洗：assignInfluence 强制 off
+  // 设置严格清洗：assignInfluence 只保留 assist/off（未知值回 assist，显式 off 保留）
   const patched = await fetch(`${base}/api/settings`, {
     method: 'PATCH',
     headers: json,
@@ -216,12 +216,21 @@ test('API 评分卡：鉴权、参数校验、项目隔离与无敏感正文', a
   const saved = await patched.json();
   assert.deepEqual(saved.settings.empiricalScoring, {
     enabled: false,
-    assignInfluence: 'off',
+    assignInfluence: 'assist',
     halfLifeDays: 10,
     thetaPrior: 6,
     resetAt: '',
     excludeHarnesses: ['beta'],
   });
+  const offPatched = await fetch(`${base}/api/settings`, {
+    method: 'PATCH',
+    headers: json,
+    body: JSON.stringify({
+      empiricalScoring: { ...saved.settings.empiricalScoring, assignInfluence: 'off' },
+    }),
+  });
+  assert.equal(offPatched.status, 200);
+  assert.equal((await offPatched.json()).settings.empiricalScoring.assignInfluence, 'off');
   const disabled = await (await fetch(`${base}/api/harness-scores?days=30`, { headers: auth })).json();
   assert.equal(disabled.scores.disabled, true);
   assert.deepEqual(disabled.scores.harnesses, []);
@@ -248,7 +257,7 @@ test('API 解释：维度公式/先验与实证权重/样本摘要无正文、�
   assert.equal(typeof reliability.empiricalWeight, 'number');
   assert.ok(Math.abs(reliability.priorWeight + reliability.empiricalWeight - 1) < 1e-3);
   assert.equal(explain.dimensions.find((dim) => dim.key === 'review').weight, 0.16);
-  assert.equal(explain.policy.assignInfluence, 'off');
+  assert.equal(explain.policy.assignInfluence, 'assist');
   assert.ok(explain.policy.formulas.shrinkage);
   assert.deepEqual(explain.rejectedReasons, []);
   assert.equal(explain.rejectedNote, 'assignment_audit_not_available');

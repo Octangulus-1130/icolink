@@ -313,7 +313,10 @@ export function createGraphCanvas({
     const head = elem('span', 'gn-head');
     const kindIcon = elem('span', 'gn-kind-icon');
     kindIcon.setAttribute('aria-hidden', 'true');
-    kindIcon.hidden = true;
+    const kindGlyph = svgEl('svg');
+    const kindUse = svgEl('use');
+    kindGlyph.append(kindUse);
+    kindIcon.append(kindGlyph);
     const kind = elem('span', 'gn-kind');
     const title = elem('span', 'gn-title');
     const status = elem('span', 'gn-status');
@@ -349,7 +352,7 @@ export function createGraphCanvas({
         select(node.id, { notify: true });
       }
     });
-    return { el, refs: { kindIcon, kind, title, status, statusLabel, meta } };
+    return { el, refs: { kindIcon, kindGlyph, kindUse, kind, title, status, statusLabel, meta } };
   }
 
   function graphNodeTitle(node) {
@@ -386,6 +389,7 @@ export function createGraphCanvas({
     const tone = nodeStatusTone(node.status);
     entry.el.dataset.status = tone;
     entry.el.dataset.nodeStatus = String(node.status || '');
+    entry.el.dataset.kind = String(node.kind || 'agent');
     entry.el.classList.toggle('is-selected', node.id === selectedId);
     entry.el.classList.toggle('is-human', node.needsHuman === true);
     entry.el.classList.toggle('is-legacy', node.legacy === true);
@@ -400,11 +404,20 @@ export function createGraphCanvas({
     const kindText = KIND_LABEL[kindKey] ? t(KIND_LABEL[kindKey]) : '';
     const specialKind = kindKey && kindKey !== 'agent' && kindKey !== 'step' ? kindText : '';
     entry.el.classList.toggle('is-trigger', Boolean(triggerView));
-    entry.refs.kindIcon.hidden = !triggerView;
-    if (triggerView) {
-      entry.refs.kindIcon.textContent = '⚡';
-      entry.refs.kindIcon.title = triggerView.typeLabel;
-    }
+    const iconKind = triggerView
+      ? 'trigger'
+      : ['verify', 'review'].includes(kindKey)
+        ? 'verify'
+        : ['condition', 'switch'].includes(kindKey)
+          ? 'condition'
+          : ['join', 'aggregate', 'summary'].includes(kindKey)
+            ? 'join'
+            : ['input', 'output', 'subflow'].includes(kindKey)
+              ? kindKey
+              : 'agent';
+    entry.refs.kindIcon.hidden = false;
+    entry.refs.kindUse.setAttribute('href', `#i-kind-${iconKind}`);
+    if (triggerView) entry.refs.kindIcon.title = triggerView.typeLabel;
     entry.refs.kind.hidden = !specialKind && !triggerView;
     entry.refs.kind.textContent = triggerView ? triggerView.typeLabel : specialKind;
     if (triggerView) {
@@ -539,14 +552,16 @@ export function createGraphCanvas({
       const text =
         group.kind === 'round'
           ? t('第 {n} 轮 · {done}/{total} 完成', { n: group.round, done, total: members.length })
-          : t('并行组 {n} · {done}/{total} 完成', { n: members.length, done, total: members.length });
+          : group.kind === 'parallel-layer'
+            ? t('并行 · {done}/{total}', { done, total: members.length })
+            : t('并行组 {n} · {done}/{total} 完成', { n: members.length, done, total: members.length });
       entry.label.textContent = text;
       entry.arrow.textContent = collapsed ? '▸' : '▾';
       entry.head.setAttribute('aria-expanded', String(!collapsed));
       entry.head.setAttribute('aria-label', `${text} · ${collapsed ? t('展开分组') : t('收起分组')}`);
       entry.el.classList.toggle('is-collapsed', collapsed);
       entry.el.style.left = `${minX - 10}px`;
-      entry.el.style.top = `${minY - 30}px`;
+      entry.el.style.top = `${minY - 16}px`;
       entry.el.style.width = `${maxX - minX + 20}px`;
       entry.el.style.height = `${collapsed ? 28 : maxY - minY + 40}px`;
     }

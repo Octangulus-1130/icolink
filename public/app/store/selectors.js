@@ -101,3 +101,12 @@ export function selectCompatRunState(state) {
     viewedRunId: selectViewedRunId(state),
   };
 }
+
+/** 当前计划卡草稿（含规划阶段/风险确认等 UI 元数据），与草稿图共享同一 Store。 */
+export function selectDraftPlan(state) {
+  return state?.draftPlan || null;
+}
+
+export function selectDraftSelectedNodeId(state) {
+  return state?.ui?.draftSelectedNodeId || '';
+}

@@ -75,6 +75,7 @@ import { STATES, isTerminal } from './status.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
+import { scorecardForCore } from './harness-score/service.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { ENTRY_TYPES, HANDOFF_BRIEF_BUDGET, KnowledgeSpace } from './knowledge.js';
@@ -284,6 +285,36 @@ function originalStepPolicies(run) {
     }
   }
   return { sandboxEnforced, allowNetwork, limitsEnforced, limits };
+}
+
+/**
+ * 计算一次派活交给分配器的实证评分卡（3.x B05）。
+ *
+ * - 默认 assist：读取当前项目的评分卡并按任务类别缓存（一次运行内静态输入）；
+ * - 显式 assignInfluence='off' 或 enabled=false：完全不读历史/账本，返回空对象；
+ * - 评分读取失败只是辅助信号失效，不阻断派活。
+ * 单独导出便于测试「assist 传入 / off 不读」两条分支。
+ */
+export function assignmentScoresFor(core, { settings = {}, run = null, taskType = '', cache = null } = {}) {
+  const scoring = settings?.empiricalScoring || {};
+  if (scoring.enabled === false || scoring.assignInfluence === 'off') return {};
+  const category = String(taskType || '');
+  if (cache && cache.has(category)) return cache.get(category);
+  const scores = {};
+  try {
+    const card = scorecardForCore(core, {
+      projectId: run?.projectId || '',
+      days: 30,
+      taskType: category,
+      includeTrials: false,
+      source: 'auto',
+    });
+    for (const item of card.harnesses || []) scores[item.harnessId] = item;
+  } catch {
+    /* 评分是辅助信号：读不到历史时继续按能力与负载分配 */
+  }
+  if (cache) cache.set(category, scores);
+  return scores;
 }
 
 export class Orchestrator {
@@ -4363,7 +4394,7 @@ export class Orchestrator {
    * ConfigStore、单测里的假配置），退回「规划里必须写清楚执行者」的老规矩，
    * 而不是凭一个空画像去猜。**猜错的代价是整批任务悄悄派给了不合适的 CLI。**
    */
-  #buildAssigner(workers) {
+  #buildAssigner(workers, runId = '') {
     let profiles;
     try {
       profiles = this.config?.capabilityProfiles?.();
@@ -4371,17 +4402,31 @@ export class Orchestrator {
       return null;
     }
     if (!profiles || !Object.keys(profiles).length) return null;
-    return createAssigner(async () => ({
-      candidates: workers,
-      profiles,
-      // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
-      // 数字分活，把新活继续堆给已经满载的那个人。
-      load: Object.fromEntries(
-        workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
-      ),
-      // 历史完成率暂时不传：`sessions.json` 里没有按 Harness 汇总的成功/失败，
-      // 编一个 0.5 会让排序看起来有依据，其实是假的。等统计（P-310）出来再接。
-    }));
+    const settings = this.config?.settings || {};
+    const run = runId ? this.store.get(runId) : null;
+    // 一次运行、同一任务类别的评分卡是静态输入：按类别缓存，避免大图每个节点
+    // 都重复扫描历史运行与聚合账本（慢盘/大工作区下会放大派活延迟）。
+    const scoreCache = new Map();
+    const core = { store: this.store, config: this.config, scoreLedger: this.scoreLedger };
+    return createAssigner(async (task) => {
+      // B05：默认 assist（低权重辅助派活）；显式 off / enabled=false 时不读历史与账本。
+      const scores = assignmentScoresFor(core, {
+        settings,
+        run,
+        taskType: task?.taskType || '',
+        cache: scoreCache,
+      });
+      return {
+        candidates: workers,
+        profiles,
+        scores,
+        // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
+        // 数字分活，把新活继续堆给已经满载的那个人。
+        load: Object.fromEntries(
+          workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
+        ),
+      };
+    });
   }
 
   /** 模型评审是额外一次完整调用：只有显式打开且确实有参与者才启用。 */
@@ -4564,7 +4609,7 @@ export class Orchestrator {
     // 对每个 Harness 都非空），每个任务都会被判「没有满足任务要求的执行者」——
     // execute 一次都不会被调用。测试里的假配置没有能力画像，正好绕过了这条路径。
     const roster = preset ? harnesses : workers;
-    const assigner = this.#buildAssigner(roster);
+    const assigner = this.#buildAssigner(roster, runId);
     // 有分配器时允许规划里不写执行者（由能力匹配决定）；没有时必须写全。
     const planOpts = { requireHarness: !assigner };
 

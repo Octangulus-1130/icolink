@@ -1,0 +1,37 @@
+{
+  "generatedAt": "2027-01-01T07:36:11.774Z",
+  "node": "v26.15.1",
+  "platform": "win32",
+  "view": {
+    "nodes": 32,
+    "edges": 28,
+    "bytes": 21532,
+    "boundedBytes": 21532
+  },
+  "benchmarks": [
+    {
+      "label": "buildGraphView(32 nodes)",
+      "iterations": 2000,
+      "totalMs": 3243.74,
+      "avgMs": 1.6219
+    },
+    {
+      "label": "boundGraphView(32 nodes)",
+      "iterations": 2000,
+      "totalMs": 313.08,
+      "avgMs": 0.1565
+    },
+    {
+      "label": "buildGraphGroups(32 nodes)",
+      "iterations": 10000,
+      "totalMs": 84.81,
+      "avgMs": 0.0085
+    },
+    {
+      "label": "assignHarness(with bounded scores)",
+      "iterations": 20000,
+      "totalMs": 14.39,
+      "avgMs": 0.0007
+    }
+  ]
+}

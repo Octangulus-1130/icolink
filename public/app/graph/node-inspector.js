@@ -52,6 +52,12 @@ export function createNodeInspector({
   root.hidden = true;
   root.setAttribute('aria-label', t('节点检查器'));
 
+  // 桌面宽度下把画布让出一列给检查器，避免浮层盖住下游/汇总节点；
+  // 窄屏由 CSS 回退为覆盖式全宽抽屉。
+  function syncLayoutClass(open) {
+    root.parentElement?.classList.toggle('has-node-inspector', open);
+  }
+
   const header = elem('header', 'inspector-head');
   const titleBox = elem('div', 'inspector-title-box');
   const title = elem('h3', 'inspector-title');
@@ -408,6 +414,15 @@ export function createNodeInspector({
       budget.append(button);
       children.push(budget);
     }
+    const assignmentReasons = Array.isArray(node.assignmentReasons) ? node.assignmentReasons : [];
+    if (assignmentReasons.length) {
+      const why = elem('div', 'inspector-decision');
+      why.append(elem('p', 'inspector-decision-title', t('为什么选择这个执行者')));
+      const list = elem('ul', 'inspector-reasons');
+      for (const reason of assignmentReasons.slice(0, 6)) list.append(elem('li', null, String(reason)));
+      why.append(list);
+      children.push(why);
+    }
     const tech = elem('details', 'inspector-tech');
     tech.append(
       elem('summary', null, t('技术信息')),
@@ -744,10 +759,12 @@ export function createNodeInspector({
   function render(force = false) {
     if (!current) {
       root.hidden = true;
+      syncLayoutClass(false);
       renderKey = '';
       return;
     }
     root.hidden = false;
+    syncLayoutClass(true);
     const bbBtn = tabButtons.get('blackboard');
     if (bbBtn) {
       const has = detail?.usable === true && blackboardHasData();
@@ -877,6 +894,7 @@ export function createNodeInspector({
     renderKey = '';
     loadSeq += 1;
     root.hidden = true;
+    syncLayoutClass(false);
     const target = lastFocus;
     lastFocus = null;
     if (target && typeof target.focus === 'function' && document.contains(target)) target.focus();
@@ -890,6 +908,7 @@ export function createNodeInspector({
     loadSeq += 1;
     cache.clear();
     root.hidden = true;
+    syncLayoutClass(false);
   }
 
   closeBtn.addEventListener('click', () => close());

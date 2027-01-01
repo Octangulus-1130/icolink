@@ -98,7 +98,9 @@ test('评分数学：Beta 分位数、可信区间与时间衰减', () => {
   assert.equal(decayFactor(60, 30), 0.25);
 });
 
-test('评分口径：默认权重、设置清洗与 assignInfluence 固定 off', () => {
+test('评分口径：默认权重、设置清洗与 assignInfluence 默认 assist（显式 off 保留）', () => {
+  assert.equal(DEFAULT_EMPIRICAL_SCORING.assignInfluence, 'assist');
+  assert.equal(buildPolicy().assignInfluence, 'assist');
   assert.deepEqual(buildPolicy().weights, {
     reliability: 0.24,
     quality: 0.28,
@@ -117,13 +119,16 @@ test('评分口径：默认权重、设置清洗与 assignInfluence 固定 off',
     evil: 'ignored',
   });
   assert.equal(clean.enabled, false);
-  assert.equal(clean.assignInfluence, 'off');
+  assert.equal(clean.assignInfluence, 'assist');
   assert.equal(clean.halfLifeDays, 180);
   assert.equal(clean.thetaPrior, 0.5);
   assert.equal(clean.resetAt, '');
   assert.deepEqual(clean.excludeHarnesses, ['codex', 'dsh']);
   assert.equal(Object.hasOwn(clean, 'evil'), false);
   assert.deepEqual(sanitizeEmpiricalScoring(null), DEFAULT_EMPIRICAL_SCORING);
+  assert.equal(sanitizeEmpiricalScoring({ assignInfluence: 'off' }).assignInfluence, 'off');
+  assert.equal(sanitizeEmpiricalScoring({ assignInfluence: 'assist' }).assignInfluence, 'assist');
+  assert.equal(buildPolicy({ assignInfluence: 'off' }).assignInfluence, 'off');
   assert.equal(buildPolicy().alphas.review, 2);
   assert.equal(buildPolicy().alphas.reliability, 4);
 });

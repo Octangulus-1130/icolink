@@ -4,12 +4,12 @@
  */
 
 export const CANVAS_NODE = Object.freeze({
-  width: 172,
-  height: 78,
-  gapX: 16,
-  gapY: 34,
-  padX: 8,
-  padY: 12,
+  width: 184,
+  height: 88,
+  gapX: 20,
+  gapY: 40,
+  padX: 20,
+  padY: 24,
 });
 export const CANVAS_ZOOM = Object.freeze({ min: 0.35, max: 1.5, step: 1.15 });
 // fit 优先按宽度且不小于可读缩放（0.9）；高度超出时保持可读并允许纵向滚动。
@@ -251,9 +251,44 @@ export function moveSelection(nodes, currentId, delta) {
 }
 
 /** 旧模式投影的组/迭代摘要：广播并行成员一组；圆桌按 round 分组。 */
+// eslint-disable-next-line complexity -- 显式图分组按层/父节点分桶，旧模式另按并行/轮次分组。
 export function buildGraphGroups(view) {
-  if (!view || !view.legacy) return [];
+  if (!view) return [];
   const nodes = Array.isArray(view.nodes) ? view.nodes : [];
+  if (!view.legacy) {
+    // 显式图/草稿：同层且拥有同一组直接上游的节点才是并行分支；
+    // 依据真实依赖边，不根据像素位置猜测。根节点也可形成并行组。
+    const edges = Array.isArray(view.edges) ? view.edges : [];
+    const parentsOf = (id) =>
+      [...new Set(edges.filter((edge) => edge?.to === id && edge?.from).map((edge) => edge.from))].sort();
+    const buckets = new Map();
+    for (const node of nodes) {
+      if (!node || !node.id) continue;
+      if (node.kind === 'summary' || node.kind === 'join' || node.kind === 'aggregate') continue;
+      const layer = Math.floor(Number(node.layer));
+      if (!Number.isFinite(layer) || layer < 0) continue;
+      const parents = parentsOf(node.id);
+      const key = `${layer}|${parents.join('\u0001')}`;
+      if (!buckets.has(key)) buckets.set(key, { layer, parents, nodes: [] });
+      buckets.get(key).nodes.push(node.id);
+    }
+    const groups = [];
+    let index = 0;
+    for (const bucket of [...buckets.values()].sort(
+      (a, b) => a.layer - b.layer || a.nodes[0].localeCompare(b.nodes[0]),
+    )) {
+      if (bucket.nodes.length < 2) continue;
+      groups.push({
+        id: `layer-${bucket.layer}-${index}`,
+        kind: 'parallel-layer',
+        layer: bucket.layer,
+        parents: bucket.parents,
+        nodes: bucket.nodes,
+      });
+      index += 1;
+    }
+    return groups;
+  }
   const groups = [];
   const parallel = nodes.filter((node) => node && node.parallel === true);
   if (parallel.length > 1) {

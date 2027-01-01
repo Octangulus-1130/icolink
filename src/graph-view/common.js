@@ -416,6 +416,7 @@ function nodeFromParts(parts) {
     endedAt: text(current?.endedAt || '', 40) || null,
     error: text(errorRaw, 200),
     join: normalizeJoin(task?.join),
+    assignmentReasons: safeList(task?.assignmentReasons || design?.assignmentReasons, 6, 240),
     legacy,
     ...(extra.trigger ? { trigger: true } : {}),
   };

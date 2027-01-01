@@ -19,6 +19,7 @@ import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
 import { SPILL_LIMITS, createSpillWriter } from './output-spill.js';
+import { normalizeHarnessResult } from './harness-adapter.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -1263,38 +1264,40 @@ export function executeHarness({
               ...(spillInfo.spillError ? { spillError: spillInfo.spillError } : {}),
             }
           : null;
-      resolve({
-        state,
-        exitCode: typeof exitCode === 'number' ? exitCode : null,
-        reason,
-        output: output.slice(0, softLimitChars),
-        // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
-        // 编排层据此收集知识条目与引用，不改变用户看到的正文。
-        knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
-        // P0-1 / P0-2：脱敏后、展示过滤前的原文与 stderr；由编排层写进独立 sidecar，
-        // 不进运行记录与公开快照。
-        raw: rawOutCapture.value,
-        stderr: rawErrCapture.value,
-        rawTruncated: rawOutCapture.truncated || outputLimitKind !== '' || softOverflow,
-        stderrTruncated: rawErrCapture.truncated,
-        filtering: filteringSummary(),
-        outputLimit,
-        // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
-        thinking: thinking.slice(0, softLimitChars),
-        error: error || '',
-        durationMs: Date.now() - startedAt,
-        truncated,
-        stdinMode: invocation?.stdioPrompt ?? false,
-        shim: invocation?.shim ?? false,
-        // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
-        // 否则界面只能显示「不知道」。
-        sandbox: sandboxInfo,
-        // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
-        limits: limitsInfo,
-        // Harness 回报的用量（DSH --json / WorkBuddy result / Codex & Aider 输出页脚）；
-        // 没回报时字段为 null，费用另有独立三态口径。
-        usage: { ...usage },
-      });
+      resolve(
+        normalizeHarnessResult({
+          state,
+          exitCode: typeof exitCode === 'number' ? exitCode : null,
+          reason,
+          output: output.slice(0, softLimitChars),
+          // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
+          // 编排层据此收集知识条目与引用，不改变用户看到的正文。
+          knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
+          // P0-1 / P0-2：脱敏后、展示过滤前的原文与 stderr；由编排层写进独立 sidecar，
+          // 不进运行记录与公开快照。
+          raw: rawOutCapture.value,
+          stderr: rawErrCapture.value,
+          rawTruncated: rawOutCapture.truncated || outputLimitKind !== '' || softOverflow,
+          stderrTruncated: rawErrCapture.truncated,
+          filtering: filteringSummary(),
+          outputLimit,
+          // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
+          thinking: thinking.slice(0, softLimitChars),
+          error: error || '',
+          durationMs: Date.now() - startedAt,
+          truncated,
+          stdinMode: invocation?.stdioPrompt ?? false,
+          shim: invocation?.shim ?? false,
+          // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
+          // 否则界面只能显示「不知道」。
+          sandbox: sandboxInfo,
+          // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
+          limits: limitsInfo,
+          // Harness 回报的用量（DSH --json / WorkBuddy result / Codex & Aider 输出页脚）；
+          // 没回报时字段为 null，费用另有独立三态口径。
+          usage: { ...usage },
+        }),
+      );
     };
 
     /**

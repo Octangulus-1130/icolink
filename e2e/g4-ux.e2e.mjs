@@ -438,6 +438,45 @@ test('G4.3/G4.5 设置规划模型：两列布局、Key 状态完整、清除已
   assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join('\n')}`);
 });
 
+test('G4.3b 设置→评分与派活：默认 assist、可切换 off 保存生效并可切回', async (t) => {
+  const ready = await boot(t, {
+    settings: { onboarding: { plannerDone: true }, planner: { llm: { enabled: 'off' } } },
+  });
+  const opened = await openPage(t, ready);
+  if (!opened) return;
+  const { page, errors } = opened;
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  const initial = await page.evaluate(() => {
+    const sel = document.getElementById('set-score-assign');
+    const group = document.getElementById('settings-scoring-group');
+    return {
+      value: sel?.value || '',
+      visible: Boolean(sel && sel.getClientRects().length),
+      text: group?.innerText || '',
+    };
+  });
+  assert.equal(initial.value, 'assist', '默认按评分低权重辅助派活');
+  assert.equal(initial.visible, true, '设置中评分派活开关可见');
+  assert.match(initial.text, /评分与派活/);
+  await page.selectOption('#set-score-assign', 'off');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.getElementById('settings-dialog')?.open, null, {
+    timeout: 8000,
+  });
+  assert.equal(ready.core.config.settings.empiricalScoring.assignInfluence, 'off');
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]');
+  assert.equal(await page.locator('#set-score-assign').inputValue(), 'off', '保存后重开保持 off');
+  await page.selectOption('#set-score-assign', 'assist');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.getElementById('settings-dialog')?.open, null, {
+    timeout: 8000,
+  });
+  assert.equal(ready.core.config.settings.empiricalScoring.assignInfluence, 'assist');
+  assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join('\n')}`);
+});
+
 test('G4.4 工作目录：保存 test1 后 saved list 含 test1/当前项、输入框从头可读、toast 短名、刷新与下一轮 cwd 保持', async (t) => {
   const ready = await boot(t, {
     settings: { planner: { llm: { enabled: 'off' } }, onboarding: { plannerDone: true } },

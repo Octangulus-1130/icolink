@@ -7,6 +7,8 @@
  */
 
 const EN = {
+  为什么选择这个执行者: 'Why this executor was selected',
+  '并行 · {done}/{total}': 'Parallel · {done}/{total}',
   '计划卡模块不可用，无法生成草稿': 'Plan card is unavailable; cannot create a draft.',
   '已选模型集合不足以组成并行/讨论，已降级为单任务；不会自动使用未勾选 Harness，可在计划卡手动改派。':
     'The selected harness subset is too small for a parallel/discussion workflow; downgraded to a single task. Unselected harnesses are not used automatically; you can still reassign manually in the plan card.',
@@ -1011,14 +1013,23 @@ const EN = {
   '样本摘要：暂无数据（样本不足）': 'Sample summary: no data yet (insufficient samples)',
   '被拒/淘汰原因：暂无（当前批次未采集派活审计）。':
     'Rejection/elimination reasons: none (assignment audit is not collected in this batch).',
-  '诚实口径：未知不估算、小样本仅参考；评分展示默认开启且不影响派活（assignInfluence=off）。关闭入口：PATCH /api/settings（empiricalScoring.enabled=false）；聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。':
-    'Honest scoring: unknown is never estimated and small samples are reference-only; score display is on by default and does not affect assignment (assignInfluence=off). To disable it, PATCH /api/settings (empiricalScoring.enabled=false); the aggregate ledger stores local counts only, never content, and resetting it is deferred to a later batch.',
+  '诚实口径：未知不估算、小样本仅参考；评分默认以可信下界低权重辅助派活（assist），可在 设置 → 运行与执行 → 评分与派活 切换为仅展示（off）。聚合账本只存本机计数、不含正文，重置聚合账本留待后续批次。':
+    'Honest scoring: unknown is never estimated and small samples are reference-only; by default scores assist assignment with a bounded weight on the credible lower bound (assist). Switch to display-only (off) in Settings → Run & execution → Scoring & assignment. The aggregate ledger stores local counts only, never content, and resetting it is deferred to a later batch.',
   '评分展示已关闭（设置 → empiricalScoring）。': 'Score display is disabled (Settings → empiricalScoring).',
   '数据来源：聚合账本（本机长期计数）。': 'Source: aggregate ledger (long-term local counts).',
   '数据来源：历史运行派生（仅保留最近记录，更早样本请依赖聚合账本）。':
     'Source: derived from run history (recent records only; rely on the aggregate ledger for older samples).',
   '评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。':
     'Scores are display-only and do not affect assignment (assignInfluence=off); unknown dimensions are not estimated and small samples are reference-only.',
+  '评分以低权重辅助派活（assignInfluence=assist）；只使用可信下界，低置信度不加分，未知不估算。':
+    'Scores assist assignment with a bounded weight (assignInfluence=assist); only the credible lower bound is used, low-confidence samples add no bonus, and unknown dimensions are not estimated.',
+  评分与派活: 'Scoring & assignment',
+  评分如何影响派活: 'How scores affect assignment',
+  '根据历史评分低权重辅助派活（推荐）':
+    'Use historical scores as a lightweight assist when assigning (recommended)',
+  '仅展示评分，不影响派活': 'Show scores only; do not affect assignment',
+  '评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。':
+    'By default, scores assist assignment with a bounded weight on the credible lower bound (assist): insufficient samples add no bonus, preliminary samples are lightly weighted, and only stable samples count fully. A harness you name explicitly still wins. When switched to display-only (off), scores no longer affect assignment.',
   '评分展示已关闭；可在设置中重新开启。': 'Score display is off; re-enable it in Settings.',
   '样本不足，仅参考': 'Insufficient samples; reference only',
   质量覆盖不完整: 'Quality coverage incomplete',

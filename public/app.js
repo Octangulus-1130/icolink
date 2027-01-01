@@ -229,7 +229,8 @@ const state = {
   detailId: null,
 };
 
-// 单一 store（批次 1a）：旧 state.run 通过 getter/setter 门面与 store 保持同一份数据。
+// 单一 store（批次 1a）：旧 state.run / draftPlan / draftSelectedNodeId 通过
+// getter/setter 门面指向 Store，控制器保留旧读写语法但不再维护第二份权威值。
 const store = createStore({ reducer: reduce, initialState });
 let legacyRun = null;
 Object.defineProperty(state, 'run', {
@@ -244,6 +245,28 @@ Object.defineProperty(state, 'run', {
     legacyRun = value || null;
     if (value && value.id) store.dispatch({ type: 'compat/run', run: value });
     else store.dispatch({ type: 'compat/clear' });
+  },
+});
+
+Object.defineProperty(state, 'draftPlan', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return store.getState().draftPlan;
+  },
+  set(value) {
+    store.dispatch({ type: 'draftPlan/set', plan: value || null });
+  },
+});
+
+Object.defineProperty(state, 'draftSelectedNodeId', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return store.getState().ui.draftSelectedNodeId || '';
+  },
+  set(value) {
+    store.dispatch({ type: 'ui/setDraftSelectedNode', nodeId: value || '' });
   },
 });
 

@@ -758,7 +758,11 @@ export function buildScorecard(runs = [], options = {}) {
   const { buckets, facets } = buildBucketsAndFacets(stats, query, selection, excluded);
   const notes = [];
   if (disabled) notes.push('评分展示已关闭；可在设置中重新开启。');
-  notes.push('评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。');
+  notes.push(
+    policy.assignInfluence === 'off'
+      ? '评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。'
+      : '评分以低权重辅助派活（assignInfluence=assist）；只使用可信下界，低置信度不加分，未知不估算。',
+  );
   if (exclusions.trial > 0) notes.push(`试运行已排除 ${exclusions.trial} 次，不计入正式评分。`);
   if (exclusions.budgetTruncated > 0)
     notes.push(`预算截断 ${exclusions.budgetTruncated} 项未计为 Harness 失败。`);

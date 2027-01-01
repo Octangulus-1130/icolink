@@ -762,3 +762,27 @@ test('splitChunkText 按大小上限切分且不丢字符', () => {
   assert.deepEqual(splitChunkText('', 100), []);
   assert.deepEqual(splitChunkText('short', 100), ['short']);
 });
+
+test('B02：真实 assignmentReasons 被有界投影到 GraphView，供检查器追踪派活依据', () => {
+  const run = baseRun({
+    mode: 'lead',
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '分析',
+          status: 'RUNNING',
+          assignedHarness: 'dsh',
+          dependencies: [],
+          assignmentReasons: ['本机已实测确认它支持这项任务需要的全部能力', '当前有 1 个任务在跑'],
+        },
+      ],
+      nodeMap: {},
+    },
+  });
+  const view = buildGraphView(run);
+  assert.deepEqual(view.nodes[0].assignmentReasons, [
+    '本机已实测确认它支持这项任务需要的全部能力',
+    '当前有 1 个任务在跑',
+  ]);
+});

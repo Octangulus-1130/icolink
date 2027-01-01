@@ -105,7 +105,11 @@ test('nodeStatusTone / nodeSignature / edgePath', () => {
   assert.match(path, /^M /);
   assert.ok(path.includes('C'));
   const vertical = edgePath({ x: 0, y: 0 }, { x: 0, y: 112 });
-  assert.match(vertical, /^M 86 78 C /, '自上而下依赖从源底部连到下游顶部');
+  assert.match(
+    vertical,
+    new RegExp(`^M ${CANVAS_NODE.width / 2} ${CANVAS_NODE.height} C `),
+    '自上而下依赖从源底部连到下游顶部',
+  );
 });
 
 test('方向键选节点：按几何最近邻移动，边界不越界', () => {
@@ -192,4 +196,28 @@ test('命令面板：键盘上下移动循环，越界安全', () => {
   assert.equal(moveActiveIndex(-1, 1, 3), 0);
   assert.equal(moveActiveIndex(5, 1, 3), 0);
   assert.equal(moveActiveIndex(0, 1, 0), -1);
+});
+
+test('B03：显式图按真实 layer 识别并行层分组，且不把存在依赖边的同层节点误判为并行', () => {
+  const view = {
+    legacy: false,
+    nodes: [
+      { id: 'p', kind: 'agent', layer: 0 },
+      { id: 'a', kind: 'agent', layer: 1 },
+      { id: 'b', kind: 'verify', layer: 1 },
+      { id: 'c', kind: 'agent', layer: 1 },
+      { id: 'j', kind: 'join', layer: 2 },
+    ],
+    edges: [
+      { from: 'p', to: 'a' },
+      { from: 'p', to: 'b' },
+      { from: 'a', to: 'c' },
+    ],
+  };
+  const groups = buildGraphGroups(view);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].kind, 'parallel-layer');
+  assert.equal(groups[0].layer, 1);
+  assert.deepEqual(groups[0].parents, ['p']);
+  assert.deepEqual(groups[0].nodes, ['a', 'b']);
 });

@@ -53,8 +53,10 @@ const WEIGHTS = Object.freeze({
   unknown: -5,
   /** 当前负载（正在跑的任务数）每多一个，减分——避免把活全堆给一个人。 */
   load: 3,
-  /** 历史成功率（0..1）最多加这么多分。 */
+  /** 历史成功率（0..1）最多加这么多分；小样本按样本量缩放。 */
   history: 12,
+  /** 实证评分只作为低权重辅助：使用 scoreLower 并受置信度限制，避免过拟合。 */
+  empirical: 6,
 });
 
 /**
@@ -66,13 +68,15 @@ const WEIGHTS = Object.freeze({
  * @param {Record<string, object>} [ctx.profiles] harnessId → 能力画像
  * @param {Record<string, number>} [ctx.load] harnessId → 当前在跑的任务数
  * @param {Record<string, {ok: number, total: number}>} [ctx.history] harnessId → 历史完成情况
+ * @param {Record<string, {score?: number, scoreLower?: number, confidence?: string, nEff?: number}>} [ctx.scores]
+ *   harnessId → 实证评分卡；只有达到 preliminary/stable 才进入排序
  * @param {string} [ctx.prefer] 用户点名的执行者；只要它没被硬性淘汰就一定选它
  * @returns {{harnessId: string|null, reasons: string[], rejected: object[], ranking: object[]}}
  */
 export function assignHarness(
   task,
   candidates,
-  { profiles = {}, load = {}, history = {}, prefer = '' } = {},
+  { profiles = {}, load = {}, history = {}, scores = {}, prefer = '' } = {},
 ) {
   const roster = Array.isArray(candidates) ? candidates : [];
   const requires = Array.isArray(task?.requires) ? task.requires : [];
@@ -105,7 +109,26 @@ export function assignHarness(
     const unknown = requires.filter((key) => evidence[key] === EVIDENCE.UNKNOWN).length;
     const busy = Number(load[candidate.id] || 0);
     const past = history[candidate.id];
-    const successRate = past && past.total > 0 ? past.ok / past.total : null;
+    const historyTotal = Math.max(0, Math.floor(Number(past?.total) || 0));
+    const historyOk = Math.max(0, Math.min(historyTotal, Math.floor(Number(past?.ok) || 0)));
+    const successRate = historyTotal > 0 ? historyOk / historyTotal : null;
+    // 小样本完成率不当作稳定结论：1/10 远弱于 500/1000。
+    const historyWeight = successRate === null ? 0 : Math.min(1, historyTotal / 5);
+
+    const empiricalRaw = scores?.[candidate.id] || null;
+    const empiricalConfidence = String(empiricalRaw?.confidence || 'insufficient');
+    const empiricalLower = Number(empiricalRaw?.scoreLower);
+    const empiricalUsable =
+      empiricalRaw && empiricalConfidence !== 'insufficient' && Number.isFinite(empiricalLower);
+    // stable 用完整低权重；preliminary 只保留四分之一。低于 50 的下界不会硬淘汰。
+    const empiricalWeight =
+      empiricalConfidence === 'stable' ? 1 : empiricalConfidence === 'preliminary' ? 0.25 : 0;
+    const empiricalBonus = empiricalUsable
+      ? Math.max(
+          -WEIGHTS.empirical,
+          Math.min(WEIGHTS.empirical, (empiricalLower / 100 - 0.5) * 12 * empiricalWeight),
+        )
+      : 0;
 
     const score =
       50 +
@@ -113,7 +136,8 @@ export function assignHarness(
       declared * WEIGHTS.declared +
       unknown * WEIGHTS.unknown -
       busy * WEIGHTS.load +
-      (successRate === null ? 0 : successRate * WEIGHTS.history);
+      (successRate === null ? 0 : successRate * WEIGHTS.history * historyWeight) +
+      empiricalBonus;
 
     ranking.push({
       id: candidate.id,
@@ -124,6 +148,17 @@ export function assignHarness(
       unknown,
       load: busy,
       successRate,
+      historySamples: historyTotal,
+      empirical: empiricalRaw
+        ? {
+            used: empiricalUsable && empiricalBonus !== 0,
+            confidence: empiricalConfidence,
+            score: Number.isFinite(Number(empiricalRaw.score)) ? Number(empiricalRaw.score) : null,
+            scoreLower: Number.isFinite(empiricalLower) ? empiricalLower : null,
+            nEff: Number.isFinite(Number(empiricalRaw.nEff)) ? Number(empiricalRaw.nEff) : null,
+            bonus: Math.round(empiricalBonus * 100) / 100,
+          }
+        : null,
       // 给用户看的证据摘要：哪几项是本机确认的、哪几项只是听说。
       verifiedKeys: requires.filter((key) => evidence[key] === EVIDENCE.PROVEN),
       unverifiedKeys: requires.filter((key) => evidence[key] !== EVIDENCE.PROVEN),
@@ -172,7 +207,17 @@ export function assignHarness(
   }
   if (top.load > 0) reasons.push(`当前有 ${top.load} 个任务在跑`);
   if (top.successRate !== null) {
-    reasons.push(`历史完成率 ${Math.round(top.successRate * 100)}%`);
+    const low = top.historySamples < 5 ? '（样本少，仅轻量参考）' : '';
+    reasons.push(`历史完成率 ${Math.round(top.successRate * 100)}%（${top.historySamples} 条）${low}`);
+  }
+  if (top.empirical?.used) {
+    reasons.push(
+      `实证评分下界 ${Math.round(top.empirical.scoreLower)}/100（${top.empirical.confidence}，有效样本 ${top.empirical.nEff ?? '未知'}）`,
+    );
+  } else if (top.empirical && top.empirical.confidence === 'insufficient') {
+    reasons.push('实证样本不足，本次未用评分影响排序');
+  } else if (top.empirical && top.empirical.confidence === 'preliminary') {
+    reasons.push('实证样本仍在积累，评分只作轻量参考');
   }
   if (ranking.length > 1) {
     reasons.push(`另有 ${ranking.length - 1} 个候选，按分数排序`);

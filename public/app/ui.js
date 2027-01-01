@@ -425,6 +425,7 @@ export const ui = {
   setArtifactDays: document.getElementById('set-artifact-days'),
   setSynth: document.getElementById('set-synth'),
   setSimpleAutoRun: document.getElementById('set-simple-auto-run'),
+  setScoreAssign: document.getElementById('set-score-assign'),
   setPlannerSource: document.getElementById('set-planner-source'),
   setPlannerHarness: document.getElementById('set-planner-harness'),
   setPlannerHarnessField: document.getElementById('set-planner-harness-field'),

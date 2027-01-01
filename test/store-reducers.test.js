@@ -22,6 +22,8 @@ import {
   selectNodeByStepId,
   selectCompatRunState,
   selectThreadTurns,
+  selectDraftPlan,
+  selectDraftSelectedNodeId,
 } from '../public/app/store/selectors.js';
 import { createGraphSync, seqDecision, mapServerEvent } from '../public/app/store/sync.js';
 
@@ -463,4 +465,17 @@ test('sync：清空会话/切换运行后丢弃在途的旧 graph 响应，不�
   await resyncPending;
   assert.equal(store.getState().graphViews.r2, undefined);
   assert.equal(store.getState().sync.statusByRun.r2 === 'error', false, '已停止的旧请求不应再写入错误状态');
+});
+
+test('B01：计划卡与草稿选中节点归属单一 store，旧 state 门面读写不产生副本', () => {
+  const store = createStore({ reducer: reduce, initialState, scheduler: () => {} });
+  const plan = { threadId: 'thr_1', phase: 'ready', draft: { id: 'drf_1', revision: 2 } };
+  store.dispatch({ type: 'draftPlan/set', plan });
+  store.dispatch({ type: 'ui/setDraftSelectedNode', nodeId: 'n2' });
+  assert.equal(selectDraftPlan(store.getState()), plan, 'draftPlan 保持对象身份，异步阶段比较仍可靠');
+  assert.equal(selectDraftSelectedNodeId(store.getState()), 'n2');
+  store.dispatch({ type: 'ui/setDraftSelectedNode', nodeId: '' });
+  assert.equal(selectDraftSelectedNodeId(store.getState()), '');
+  store.dispatch({ type: 'draftPlan/set', plan: null });
+  assert.equal(selectDraftPlan(store.getState()), null);
 });

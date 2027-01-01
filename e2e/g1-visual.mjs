@@ -259,7 +259,10 @@ async function main() {
         }, scheme);
         await page.goto(`${base}/#t=${token}`, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#harness-picker-btn', { timeout: 10_000 });
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => document.getElementById('boot')?.hidden === true, null, {
+          timeout: 10_000,
+        });
+        await page.waitForTimeout(350);
         const prefix = `${scheme}-g1`;
 
         // 主界面 + 隐藏的技术面板检查

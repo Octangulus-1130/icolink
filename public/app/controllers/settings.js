@@ -753,9 +753,16 @@ function fillEventsSettings(ui, settings) {
   }
 }
 
+function fillScoringSettings(ui, settings) {
+  if (ui.setScoreAssign) {
+    ui.setScoreAssign.value = settings?.empiricalScoring?.assignInfluence === 'off' ? 'off' : 'assist';
+  }
+}
+
 function syncSettingsControls(ctx) {
   const { state, ui, clampInt } = ctx;
   const settings = state.settings || {};
+  fillScoringSettings(ui, settings);
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
@@ -1105,6 +1112,7 @@ function openSettings(ctx) {
   const { state, ui, prefs, clampInt } = ctx;
   const settings = state.settings || {};
   fillPlannerSettings(ctx, settings, clampInt);
+  fillScoringSettings(ui, settings);
   const version = state.app?.version || '';
   const label = version ? `v${version}` : '';
   ui.settingsVersion.textContent = label || '—';
@@ -1267,6 +1275,11 @@ async function saveSettings(ctx) {
     artifactRetentionDays: clampInt(ui.setArtifactDays.value, 0, 3650, 30),
     synthesizeByDefault: ui.setSynth.checked,
     simpleAutoRun: ui.setSimpleAutoRun ? ui.setSimpleAutoRun.checked : true,
+    // 评分派活开关：默认 assist（低权重辅助）；显式 off 仅展示评分。
+    empiricalScoring: {
+      ...(state.settings?.empiricalScoring || {}),
+      assignInfluence: ui.setScoreAssign?.value === 'off' ? 'off' : 'assist',
+    },
     // 规划模型与自有 API：密钥只在用户输入新值时随请求写入，不回显。
     planner: plannerPayloadFromForm(ctx, state.settings, clampInt),
     onboarding: {
