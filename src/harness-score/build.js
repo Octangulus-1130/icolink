@@ -561,6 +561,7 @@ function policySummary(policy) {
     alphas: policy.alphas,
     versionDriftWeight: policy.versionDriftWeight,
     assignInfluence: policy.assignInfluence,
+    explorationRate: policy.explorationRate,
     formulas: policy.formulas,
     dimensionLabels: DIMENSION_LABELS,
   };

@@ -221,6 +221,7 @@ test('API 评分卡：鉴权、参数校验、项目隔离与无敏感正文', a
     thetaPrior: 6,
     resetAt: '',
     excludeHarnesses: ['beta'],
+    explorationRate: 0,
   });
   const offPatched = await fetch(`${base}/api/settings`, {
     method: 'PATCH',

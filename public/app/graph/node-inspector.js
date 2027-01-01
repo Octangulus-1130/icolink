@@ -478,7 +478,9 @@ export function createNodeInspector({
       const why = elem('div', 'inspector-decision');
       why.append(elem('p', 'inspector-decision-title', t('为什么选择这个执行者')));
       const list = elem('ul', 'inspector-reasons');
-      for (const reason of assignmentReasons.slice(0, 6)) list.append(elem('li', null, String(reason)));
+      for (const reason of assignmentReasons.slice(0, 6)) {
+        list.append(elem('li', null, t(String(reason))));
+      }
       why.append(list);
       children.push(why);
     }

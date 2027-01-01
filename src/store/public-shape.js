@@ -11,6 +11,7 @@ import { redactValue, redactBoundedText } from '../redact-value.js';
 import { sanitizeQuality } from './quality-shape.js';
 import { sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { publicAssignmentAuditSummary } from '../task-graph/assignment-audit.js';
 import { sanitizeStepRole } from '../roles.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
@@ -275,6 +276,11 @@ export function publicEvent(event) {
     ...(typeof event.stepId === 'string' && event.stepId ? { stepId: cleanText(event.stepId, 40) } : {}),
     ...(Number.isFinite(Number(event.chars)) && event.chars !== null && event.chars !== undefined
       ? { chars: Math.max(0, Math.min(1_000_000, Math.floor(Number(event.chars)))) }
+      : {}),
+    // 批次 8A：派活探索标记与代码（只布尔/短代码，不含正文）。
+    ...(typeof event.exploration === 'boolean' ? { exploration: event.exploration === true } : {}),
+    ...(typeof event.reasonCode === 'string' && event.reasonCode
+      ? { reasonCode: cleanText(event.reasonCode, 40) }
       : {}),
   };
 }
@@ -602,8 +608,13 @@ function publicGraph(graph) {
       ...(typeof task?.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
         ? { role: cleanText(task.role, 20).toLowerCase() }
         : {}),
+      ...(typeof task?.riskLevel === 'string' && /^(low|medium|high)$/i.test(task.riskLevel.trim())
+        ? { riskLevel: cleanText(task.riskLevel, 12).toLowerCase() }
+        : {}),
       workspace: sanitizeTaskWorkspace(task?.workspace),
       assignmentReasons: cleanList(task?.assignmentReasons, 120),
+      // 批次 8A：公开只给派活审计摘要（无候选明细、无正文）。
+      assignmentAudit: publicAssignmentAuditSummary(task?.assignmentAudit),
       outputDigest: cleanText(task?.outputDigest, 120),
       when:
         task?.when && typeof task.when === 'object'

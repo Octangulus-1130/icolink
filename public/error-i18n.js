@@ -503,6 +503,8 @@ const EN = {
   compare_ids_too_many: 'Compare at most 4 runs at a time.',
   workspace_isolation_invalid:
     'workspaceIsolation must be shared (one shared workspace) or task (separate directory per writing task).',
+  exploration_rate_invalid:
+    'explorationRate must be a finite number between 0 and 0.5 (0 turns exploration sampling off).',
   workspace_isolation_disabled: 'Workspace isolation is not enabled for this run.',
   conflict_action_invalid: 'Conflict action must be keep-base, mark-resolved or accept-task.',
   conflict_task_invalid: 'Invalid task id for conflict decision.',

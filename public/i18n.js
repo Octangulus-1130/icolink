@@ -1030,6 +1030,16 @@ const EN = {
   '仅展示评分，不影响派活': 'Show scores only; do not affect assignment',
   '评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。':
     'By default, scores assist assignment with a bounded weight on the credible lower bound (assist): insufficient samples add no bonus, preliminary samples are lightly weighted, and only stable samples count fully. A harness you name explicitly still wins. When switched to display-only (off), scores no longer affect assignment.',
+  '探索采样（高级，默认关闭）': 'Exploration sampling (advanced, off by default)',
+  探索采样概率: 'Exploration sampling rate',
+  '关闭（0%）': 'Off (0%)',
+  '5%': '5%',
+  '10%': '10%',
+  '自定义概率（%）': 'Custom rate (%)',
+  '只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。':
+    'Only for low-sample, non-top-ranked candidates on non-high-risk tasks, try another executor with this probability; off by default (0%). It never bypasses hard capability constraints, your explicit choice, budget/concurrency limits, or independent review.',
+  '本次为探索抽样选择该执行者（低样本候选）':
+    'Exploration sampling chose this executor (low-sample candidate).',
   '评分展示已关闭；可在设置中重新开启。': 'Score display is off; re-enable it in Settings.',
   '样本不足，仅参考': 'Insufficient samples; reference only',
   质量覆盖不完整: 'Quality coverage incomplete',

@@ -9384,3 +9384,58 @@ div.evidence-row {
   border-radius: 6px;
   font-size: 12px;
 }
+
+/* 批次 8A：探索采样（默认折叠、冷灰低饱和；窄屏换行不溢出）。 */
+.scoring-explore {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--content-3) 22%, var(--separator));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--content-3) 4%, transparent);
+}
+.scoring-explore > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--content-3);
+}
+.scoring-explore > summary::-webkit-details-marker {
+  display: none;
+}
+.scoring-explore > summary::before {
+  content: '';
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 140ms ease;
+}
+.scoring-explore[open] > summary::before {
+  transform: rotate(90deg);
+}
+.scoring-explore > summary:hover,
+.scoring-explore > summary:focus-visible {
+  color: var(--content-2);
+}
+.scoring-explore-body {
+  padding-top: 8px;
+}
+.scoring-explore-body .field-row {
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.scoring-explore-body .field {
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .scoring-explore-body .field-row {
+    flex-direction: column;
+  }
+}

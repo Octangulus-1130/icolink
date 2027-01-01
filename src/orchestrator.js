@@ -79,7 +79,7 @@ import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner, assignHarness } from './task-graph/assign.js';
 import { scorecardForCore } from './harness-score/service.js';
-import { normalizeTaskType } from './harness-score/policy.js';
+import { POLICY_VERSION, normalizeTaskType } from './harness-score/policy.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { TaskWorkspaceManager } from './storage/task-workspace.js';
@@ -4940,16 +4940,31 @@ export class Orchestrator {
           load: Object.fromEntries(
             workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
           ),
+          // 批次 8A：探索采样（默认关闭）。评分关闭/仅展示时 assignHarness 内部也会拒绝探索。
+          scoring: settings.empiricalScoring || {},
+          explorationRate: settings.empiricalScoring?.explorationRate ?? 0,
+          riskLevel: run?.workflowSnapshot?.riskLevel || '',
+          policyVersion: POLICY_VERSION,
+          mode: run?.mode || 'lead',
         };
       },
       {
-        // 批次 6A：assignment.decided 只记代码/ID/计数（候选数、拒绝数、理由条数）。
+        // 批次 6A/8A：assignment.decided 只记代码/ID/计数（候选数、拒绝数、理由条数、探索标记）。
+        // eslint-disable-next-line complexity -- 事件字段按原因码分支生成，集中一处便于审计边界。
         onDecided: (info) => {
           if (!runId || typeof this.store?.recordRunEvent !== 'function') return;
           const taskId = typeof info?.task?.id === 'string' ? info.task.id.slice(0, 40) : '';
           const prefer = String(info?.prefer || '');
           const harnessId = String(info?.harnessId || '');
-          const reasonCode = !harnessId ? 'no_candidate' : prefer && harnessId === prefer ? 'prefer' : 'auto';
+          const exploration = info?.exploration === true || info?.reasonCode === 'exploration_sample';
+          const reasonCode = !harnessId
+            ? 'no_candidate'
+            : prefer && harnessId === prefer
+              ? 'prefer'
+              : exploration
+                ? 'exploration_sample'
+                : 'auto';
+          const auditReasonCode = exploration ? 'exploration_sample' : '';
           const candidates = Array.isArray(info?.candidates) ? info.candidates.length : 0;
           const rejected = Array.isArray(info?.rejected) ? info.rejected.length : 0;
           const reasons = Array.isArray(info?.reasons) ? info.reasons.length : 0;
@@ -4961,8 +4976,10 @@ export class Orchestrator {
             role: 'lead',
             action: 'auto',
             reason: reasonCode,
+            exploration,
+            reasonCode: auditReasonCode,
             count: candidates,
-            detail: `candidates=${candidates},rejected=${rejected},reasons=${reasons}`,
+            detail: `candidates=${candidates},rejected=${rejected},reasons=${reasons},exploration=${exploration},reasonCode=${auditReasonCode}`,
             attempt: Number(info?.ctx?.attempt) || 0,
             revision: Number(info?.ctx?.revision) || 0,
           });

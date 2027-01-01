@@ -265,6 +265,7 @@ test('设置 empiricalScoring 严格白名单与默认 assist（显式 off 保�
     thetaPrior: 4,
     resetAt: '',
     excludeHarnesses: [],
+    explorationRate: 0,
   });
   config.updateSettings({
     empiricalScoring: {
@@ -284,6 +285,7 @@ test('设置 empiricalScoring 严格白名单与默认 assist（显式 off 保�
     thetaPrior: 4,
     resetAt: '',
     excludeHarnesses: ['codex', 'dsh'],
+    explorationRate: 0,
   });
   config.updateSettings({
     empiricalScoring: {
@@ -301,6 +303,7 @@ test('设置 empiricalScoring 严格白名单与默认 assist（显式 off 保�
     thetaPrior: 12,
     resetAt: '2026-12-27T00:00:00.000Z',
     excludeHarnesses: [],
+    explorationRate: 0,
   });
   // v1 旧配置里被强制写死的 off 是旧默认值，加载时一次性迁移为 assist；
   // v2 配置里用户显式保存的 off 原样保留。

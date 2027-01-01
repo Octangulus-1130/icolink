@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- DOM 引用表集中查表保持单一来源；批次 8A 增加探索采样控件引用。 */
 /* icolink · DOM 引用表与会话壳层 DOM 助手（C-08）
    一次性把 index.html 里用到的节点查出来，之后全部用 ui.xxx 访问。
 
@@ -441,6 +442,9 @@ export const ui = {
   setSynth: document.getElementById('set-synth'),
   setSimpleAutoRun: document.getElementById('set-simple-auto-run'),
   setScoreAssign: document.getElementById('set-score-assign'),
+  setScoreExplorePreset: document.getElementById('set-score-explore-preset'),
+  setScoreExploreCustom: document.getElementById('set-score-explore-custom'),
+  setScoreExploreCustomField: document.getElementById('set-score-explore-custom-field'),
   setPlannerSource: document.getElementById('set-planner-source'),
   setPlannerHarness: document.getElementById('set-planner-harness'),
   setPlannerHarnessField: document.getElementById('set-planner-harness-field'),

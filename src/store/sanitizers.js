@@ -15,6 +15,7 @@ import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { sanitizeAssignmentAudit } from '../task-graph/assignment-audit.js';
 import { sanitizeStepRole } from '../roles.js';
 import { normalizeAskUserSpec } from '../ask-user.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
@@ -1251,8 +1252,13 @@ export function sanitizeTaskGraph(raw) {
         ...(typeof task.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(task.role.trim())
           ? { role: text(task.role, 20).toLowerCase() }
           : {}),
+        ...(typeof task.riskLevel === 'string' && /^(low|medium|high)$/i.test(task.riskLevel.trim())
+          ? { riskLevel: text(task.riskLevel, 12).toLowerCase() }
+          : {}),
         workspace: sanitizeTaskWorkspace(task.workspace),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
+        // 批次 8A：有界派活审计（最多 32 条；只含 ID/代码/计数/有界分数，不含正文）。
+        assignmentAudit: sanitizeAssignmentAudit(task.assignmentAudit),
         outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
         // 把「跳过了」和「做完了」分开显示。

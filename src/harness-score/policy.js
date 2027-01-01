@@ -105,6 +105,8 @@ export const DEFAULT_EMPIRICAL_SCORING = Object.freeze({
   thetaPrior: 4,
   resetAt: '',
   excludeHarnesses: [],
+  // 批次 8A：探索采样概率，默认 0（关闭）；仅在低样本、非首选、非高风险任务时生效。
+  explorationRate: 0,
 });
 
 export const HALF_LIFE_MIN = 7;
@@ -112,6 +114,15 @@ export const HALF_LIFE_MAX = 180;
 export const THETA_MIN = 0.5;
 export const THETA_MAX = 12;
 export const MAX_EXCLUDED_HARNESSES = 24;
+export const EXPLORATION_RATE_MIN = 0;
+export const EXPLORATION_RATE_MAX = 0.5;
+
+/** 探索率只接受 0..0.5 的有限数值；任何非法/缺失值都回默认 0（关闭），不夹到上限。 */
+export function normalizeExplorationRate(raw) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  if (raw < EXPLORATION_RATE_MIN || raw > EXPLORATION_RATE_MAX) return 0;
+  return Math.round(raw * 10000) / 10000;
+}
 
 export const UNTYPED = '未标注';
 export const ROLES = Object.freeze(['maker', 'checker', 'verifier', 'synthesizer', 'lead']);
@@ -324,6 +335,7 @@ export function sanitizeEmpiricalScoring(raw) {
     thetaPrior,
     resetAt,
     excludeHarnesses,
+    explorationRate: normalizeExplorationRate(raw.explorationRate),
   };
 }
 
@@ -357,6 +369,7 @@ export function buildPolicy(settings = DEFAULT_EMPIRICAL_SCORING) {
     },
     versionDriftWeight: 0.3,
     assignInfluence: clean.assignInfluence,
+    explorationRate: clean.explorationRate,
     excludeHarnesses: [...clean.excludeHarnesses],
     formulas: {
       reliability:

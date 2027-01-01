@@ -250,6 +250,8 @@ function appendAssignmentAudit(audit, at, scope, event, run) {
       action: String(event.action || '').slice(0, 24),
       reason: String(event.reason || '').slice(0, 24),
       candidates: Number(event.count) || 0,
+      exploration: event.exploration === true,
+      reasonCode: event.reasonCode === 'exploration_sample' ? 'exploration_sample' : '',
       ...(Number.isFinite(Number(event.revision)) ? { revision: Number(event.revision) || 0 } : {}),
       ...(Number.isFinite(Number(event.attempt)) ? { attempt: Number(event.attempt) || 0 } : {}),
     },

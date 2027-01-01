@@ -13,6 +13,11 @@ import { sendJson } from '../http/response.js';
 import { applyBaseline, baselineSummary, restoreBaseline } from '../safety-baseline.js';
 import { probeLimitRuntime } from '../sandbox/limits.js';
 import { sanitizePlannerApiConfig, testPlannerConnection, plannerApiHost } from '../planner/api.js';
+import {
+  EXPLORATION_RATE_MAX,
+  EXPLORATION_RATE_MIN,
+  normalizeExplorationRate,
+} from '../harness-score/policy.js';
 
 function sanitizeKeyInput(value) {
   if (typeof value !== 'string') return undefined;
@@ -293,6 +298,9 @@ export function createSettingsRoutes({ core, publicHarness }) {
       // 运行都裸跑，而界面上只是少了一行提示。变更必须进审计。
       const beforeSandbox = core.config.settings.sandbox?.mode || 'off';
       const beforeWorkspaceIsolation = core.config.settings.workspaceIsolation === 'task' ? 'task' : 'shared';
+      const beforeExplorationRate = normalizeExplorationRate(
+        core.config.settings.empiricalScoring?.explorationRate,
+      );
       const beforeLimits = core.config.settings.resourceLimits?.mode || 'off';
       const beforeRoots = Array.isArray(core.config.settings.workspaceRoots)
         ? core.config.settings.workspaceRoots.length
@@ -310,6 +318,27 @@ export function createSettingsRoutes({ core, publicHarness }) {
           'workspaceIsolation 只支持 shared（共享工作目录）或 task（每个写文件任务独立目录）',
           'workspace_isolation_invalid',
         );
+      }
+      // 批次 8A：探索采样概率显式非法值 400（不是静默回落 0），拒绝时不落盘。
+      if (
+        settingsPatch.empiricalScoring &&
+        typeof settingsPatch.empiricalScoring === 'object' &&
+        !Array.isArray(settingsPatch.empiricalScoring) &&
+        Object.prototype.hasOwnProperty.call(settingsPatch.empiricalScoring, 'explorationRate')
+      ) {
+        const rawRate = settingsPatch.empiricalScoring.explorationRate;
+        if (
+          typeof rawRate !== 'number' ||
+          !Number.isFinite(rawRate) ||
+          rawRate < EXPLORATION_RATE_MIN ||
+          rawRate > EXPLORATION_RATE_MAX
+        ) {
+          throw new HttpError(
+            400,
+            'explorationRate 只支持 0 到 0.5 之间的有限数值（0 表示关闭探索采样）',
+            'exploration_rate_invalid',
+          );
+        }
       }
       // G3.1 / 原子性：在写入配置或密钥前先校验 cwd 是否存在且在允许范围；
       // 不存在/过宽（例如 C:\）直接拒绝，不留下“报错但配置已改”的半保存状态。
@@ -433,6 +462,15 @@ export function createSettingsRoutes({ core, publicHarness }) {
             event: 'perm.change',
             reason: 'workspaceIsolation',
             detail: { before: beforeWorkspaceIsolation, after: afterWorkspaceIsolation },
+          });
+        }
+        const afterExplorationRate = normalizeExplorationRate(settings.empiricalScoring?.explorationRate);
+        if (afterExplorationRate !== beforeExplorationRate) {
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'empiricalScoring.explorationRate',
+            detail: { before: beforeExplorationRate, after: afterExplorationRate },
           });
         }
         const afterRoots = Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0;

@@ -4704,6 +4704,40 @@
               >
                 评分默认按可信下界低权重辅助派活（assist）：样本不足不加分，初步样本只轻量参考，稳定样本才正常参与；你点名的执行者仍优先。切换为仅展示（off）后，评分只作展示、不影响派活。
               </p>
+              <details class="scoring-explore" id="settings-scoring-explore">
+                <summary data-i18n="探索采样（高级，默认关闭）">探索采样（高级，默认关闭）</summary>
+                <div class="scoring-explore-body">
+                  <div class="field-row">
+                    <label class="field">
+                      <span data-i18n="探索采样概率">探索采样概率</span>
+                      <select id="set-score-explore-preset">
+                        <option value="0" data-i18n="关闭（0%）">关闭（0%）</option>
+                        <option value="0.05" data-i18n="5%">5%</option>
+                        <option value="0.1" data-i18n="10%">10%</option>
+                        <option value="custom" data-i18n="自定义">自定义</option>
+                      </select>
+                    </label>
+                    <label class="field" id="set-score-explore-custom-field" hidden>
+                      <span data-i18n="自定义概率（%）">自定义概率（%）</span>
+                      <input
+                        type="number"
+                        id="set-score-explore-custom"
+                        min="0"
+                        max="50"
+                        step="1"
+                        inputmode="decimal"
+                        placeholder="0"
+                      />
+                    </label>
+                  </div>
+                  <p
+                    class="field-note"
+                    data-i18n="只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。"
+                  >
+                    只在低样本、非首选候选且非高风险任务时以该概率尝试其他执行者；默认关闭（0%）。不会绕过能力硬约束、你的点名、预算/并发限制与独立复核。
+                  </p>
+                </div>
+              </details>
             </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>

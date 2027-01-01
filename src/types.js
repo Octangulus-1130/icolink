@@ -185,6 +185,8 @@ export {};
  * @property {string} [steerId] 批次 6B 插话记录 ID（只 ID，不含正文）
  * @property {string} [stepId] 批次 6B 插话应用到的步骤/检查点 ID
  * @property {number} [chars] 批次 6B 插话字符数（只计数）
+ * @property {boolean} [exploration] 批次 8A 派活是否来自探索抽样
+ * @property {string} [reasonCode] 批次 8A 派活原因码（exploration_sample 等短代码）
  */
 
 /**
@@ -364,6 +366,7 @@ export {};
  * @property {boolean} [writesFiles] 节点声明的写文件白名单（模板；旧任务缺失）
  * @property {string} [kind] 节点/task kind（可选；旧任务缺失）
  * @property {string} [role] 本地编排角色标签（可选；旧任务缺失）
+ * @property {'low'|'medium'|'high'} [riskLevel] 批次 8A 任务级风险等级（可选；高风险禁用探索采样）
  * @property {object|null} workspace 批次 7 任务级隔离记录（仅相对路径；默认 null）
  * @property {boolean} [ok] 执行器收尾时写的成败标记
  * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理
@@ -377,6 +380,7 @@ export {};
  * @property {object|null} [transform] Phase 3 确定性 transform 输出定义
  * @property {string} [outputDigest] 输出摘要（落盘、对外用）
  * @property {string[]} [assignmentReasons] 分配理由（落盘、对外用）
+ * @property {object[]} [assignmentAudit] 批次 8A 有界派活审计（最多 32 条；公开只给摘要）
  * @property {string[]} [sharedArtifacts] 共享文件的路径列表
  * @property {Array<{path: string, owner: string}>} [artifactsShared] 共享文件与归属
  */

@@ -753,9 +753,40 @@ function fillEventsSettings(ui, settings) {
   }
 }
 
+function syncExplorationCustomField(ui) {
+  if (!ui.setScoreExploreCustomField) return;
+  ui.setScoreExploreCustomField.hidden = ui.setScoreExplorePreset?.value !== 'custom';
+}
+
+function explorationRateFromSettings(settings) {
+  const rate = Number(settings?.empiricalScoring?.explorationRate);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 0.5 ? rate : 0;
+}
+
+function explorationRateFromForm(ui) {
+  const preset = ui.setScoreExplorePreset?.value || '0';
+  if (preset === 'custom') {
+    const pct = Number(String(ui.setScoreExploreCustom?.value ?? '').trim());
+    if (!Number.isFinite(pct) || pct <= 0) return 0;
+    // 百分比 → 0..0.5 概率，保留 4 位小数；上限 50% 与服务端一致。
+    return Math.round(Math.min(50, pct) * 100) / 10000;
+  }
+  const rate = Number(preset);
+  return Number.isFinite(rate) && rate >= 0 && rate <= 0.5 ? rate : 0;
+}
+
 function fillScoringSettings(ui, settings) {
   if (ui.setScoreAssign) {
     ui.setScoreAssign.value = settings?.empiricalScoring?.assignInfluence === 'off' ? 'off' : 'assist';
+  }
+  if (ui.setScoreExplorePreset) {
+    const rate = explorationRateFromSettings(settings);
+    const preset = rate === 0 ? '0' : rate === 0.05 ? '0.05' : rate === 0.1 ? '0.1' : 'custom';
+    ui.setScoreExplorePreset.value = preset;
+    if (ui.setScoreExploreCustom) {
+      ui.setScoreExploreCustom.value = preset === 'custom' ? String(Math.round(rate * 10000) / 100) : '';
+    }
+    syncExplorationCustomField(ui);
   }
 }
 
@@ -1285,6 +1316,7 @@ async function saveSettings(ctx) {
     empiricalScoring: {
       ...(state.settings?.empiricalScoring || {}),
       assignInfluence: ui.setScoreAssign?.value === 'off' ? 'off' : 'assist',
+      explorationRate: explorationRateFromForm(ui),
     },
     // 规划模型与自有 API：密钥只在用户输入新值时随请求写入，不回显。
     planner: plannerPayloadFromForm(ctx, state.settings, clampInt),
@@ -1598,6 +1630,16 @@ function bind(ctx) {
   });
   ui.plannerClearKeyCancel?.addEventListener('click', () => resetPlannerClearArm(ctx));
   ui.setPlannerApiKey?.addEventListener('input', () => resetPlannerClearArm(ctx));
+  ui.setScoreExplorePreset?.addEventListener('change', () => {
+    if (
+      ui.setScoreExplorePreset.value === 'custom' &&
+      ui.setScoreExploreCustom &&
+      !String(ui.setScoreExploreCustom.value || '').trim()
+    ) {
+      ui.setScoreExploreCustom.value = '10';
+    }
+    syncExplorationCustomField(ui);
+  });
 
   /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
   bindSettingsNav(ctx);

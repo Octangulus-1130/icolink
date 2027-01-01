@@ -237,6 +237,9 @@ export function normalizeTask(raw, index = 0) {
     typeof source.role === 'string' && /^[a-z][a-z0-9_-]{0,19}$/i.test(source.role.trim())
       ? source.role.trim().toLowerCase()
       : '';
+  // 批次 8A：任务级风险等级（低/中/高）；高风险任务禁用探索采样。
+  const riskLevelRaw = typeof source.riskLevel === 'string' ? source.riskLevel.trim().toLowerCase() : '';
+  const riskLevel = ['low', 'medium', 'high'].includes(riskLevelRaw) ? riskLevelRaw : '';
   const fallbackChain = stringList(
     Array.isArray(source.retryPolicy?.fallbackChain) ? source.retryPolicy.fallbackChain : [],
     4,
@@ -266,6 +269,7 @@ export function normalizeTask(raw, index = 0) {
     ...(typeof source.writesFiles === 'boolean' ? { writesFiles: source.writesFiles === true } : {}),
     ...(kindToken ? { kind: kindToken } : {}),
     ...(roleToken ? { role: roleToken } : {}),
+    ...(riskLevel ? { riskLevel } : {}),
     expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
     inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。
