@@ -75,8 +75,9 @@ import { pidAlive } from './store.js';
 import { STATES, isTerminal } from './status.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
-import { createAssigner } from './task-graph/assign.js';
+import { createAssigner, assignHarness } from './task-graph/assign.js';
 import { scorecardForCore } from './harness-score/service.js';
+import { normalizeTaskType } from './harness-score/policy.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { ENTRY_TYPES, HANDOFF_BRIEF_BUDGET, KnowledgeSpace } from './knowledge.js';
@@ -92,6 +93,7 @@ import {
   relaySlots,
   rosterOf,
   roundtablePrompt,
+  roundtableRoleResult,
   roundtableVerdict,
   stepTimeoutMs,
   synthesisCandidates,
@@ -299,7 +301,7 @@ function originalStepPolicies(run) {
 export function assignmentScoresFor(core, { settings = {}, run = null, taskType = '', cache = null } = {}) {
   const scoring = settings?.empiricalScoring || {};
   if (scoring.enabled === false || scoring.assignInfluence === 'off') return {};
-  const category = String(taskType || '');
+  const category = taskType ? normalizeTaskType(taskType) : '';
   if (cache && cache.has(category)) return cache.get(category);
   const scores = {};
   try {
@@ -563,7 +565,10 @@ export class Orchestrator {
       thread,
       askedTimeout,
       budget,
+      relaySegments,
+      roundtableRoles,
     } = spec;
+    const resolvedRelaySegments = this.#resolveRelaySegments(relaySegments, effective, projectId);
 
     if (this.sem.limit !== this.config.settings.maxConcurrent) {
       // 原地调，不换对象：排队中的 step 还挂在旧的 Promise 上。
@@ -638,6 +643,9 @@ export class Orchestrator {
         // 恢复血缘（A-406）：由 RecoveryManager 续跑时传入。必须落进记录，
         // 只挂在内存对象上会在进程退出后丢掉，事后就说不清这条运行从哪来的了。
         recovery: input.recovery || null,
+        // 批次 5：接力分工契约 / 圆桌角色化评审（只有显式给出时才落盘，旧记录形状不变）。
+        ...(resolvedRelaySegments.length ? { relaySegments: resolvedRelaySegments } : {}),
+        ...(roundtableRoles.length ? { roundtableRoles } : {}),
       },
       options && typeof options.runId === 'string' ? { id: options.runId } : {},
     );
@@ -740,6 +748,9 @@ export class Orchestrator {
       graph,
       // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
       nodeMap: this.#nodeMapOf(input),
+      // 批次 5：策略层消费的分工契约/角色配置（已校验、有界）。
+      relaySegments: resolvedRelaySegments,
+      roundtableRoles,
     }).catch((error) => {
       // 已经收尾的运行不再改写：用户取消时 cancel() 会先把状态落成
       // CANCELLED（等待依赖时没有控制器，走的就是这条路），随后这里若
@@ -849,6 +860,17 @@ export class Orchestrator {
         fullAccess: input.fullAccess === true,
         acknowledgeFullAccess: input.acknowledgeFullAccess === true,
         thread: { id: threadId, turn, previousRunId: latest.id, history, refs: settings.refs },
+        // 批次 5：同一模式下沿用话题里的分工契约/角色配置；显式传入可覆盖。
+        ...(input.relaySegments !== undefined
+          ? { relaySegments: input.relaySegments }
+          : mode === latest.mode && Array.isArray(latest.relaySegments) && latest.relaySegments.length
+            ? { relaySegments: latest.relaySegments }
+            : {}),
+        ...(input.roundtableRoles !== undefined
+          ? { roundtableRoles: input.roundtableRoles }
+          : mode === latest.mode && Array.isArray(latest.roundtableRoles) && latest.roundtableRoles.length
+            ? { roundtableRoles: latest.roundtableRoles }
+            : {}),
       });
     } finally {
       this.threadStarts.delete(threadId);
@@ -933,6 +955,17 @@ export class Orchestrator {
       planFallback: target.planFallback,
       fullAccess: input.fullAccess === true,
       acknowledgeFullAccess: input.acknowledgeFullAccess === true,
+      // 批次 5：同一模式下沿用被分叉轮次的分工契约/角色配置。
+      ...(input.relaySegments !== undefined
+        ? { relaySegments: input.relaySegments }
+        : mode === target.mode && Array.isArray(target.relaySegments) && target.relaySegments.length
+          ? { relaySegments: target.relaySegments }
+          : {}),
+      ...(input.roundtableRoles !== undefined
+        ? { roundtableRoles: input.roundtableRoles }
+        : mode === target.mode && Array.isArray(target.roundtableRoles) && target.roundtableRoles.length
+          ? { roundtableRoles: target.roundtableRoles }
+          : {}),
       thread: {
         fork: true,
         turn,
@@ -1096,9 +1129,19 @@ export class Orchestrator {
    * 没有改动时也允许（相当于「以原参数再跑一次」），但会在说明里写「未改参数」，
    * 不会假装这是一次新任务。
    */
+  // eslint-disable-next-line complexity -- 分支参数、工作区与新协作字段继承集中在一个入口。
   async branchRun(
     parentRunId,
-    { prompt = '', harnessIds = [], mode = '', rounds = null, cwd = '', note = '' } = {},
+    {
+      prompt = '',
+      harnessIds = [],
+      mode = '',
+      rounds = null,
+      cwd = '',
+      note = '',
+      relaySegments = undefined,
+      roundtableRoles = undefined,
+    } = {},
   ) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -1150,6 +1193,17 @@ export class Orchestrator {
       // 分支保持原工作流归属（版本/指纹仍是当时启动的那一版）。
       ...workflowAttributionOf(parent),
       branchOf: { runId: parent.id, at: nowIso(), changes },
+      // 批次 5：显式传入的分工契约/角色覆盖优先；同一模式下沿用父运行配置。
+      ...(relaySegments !== undefined
+        ? { relaySegments }
+        : finalMode === parent.mode && Array.isArray(parent.relaySegments) && parent.relaySegments.length
+          ? { relaySegments: parent.relaySegments }
+          : {}),
+      ...(roundtableRoles !== undefined
+        ? { roundtableRoles }
+        : finalMode === parent.mode && Array.isArray(parent.roundtableRoles) && parent.roundtableRoles.length
+          ? { roundtableRoles: parent.roundtableRoles }
+          : {}),
     });
     const workspaceNote = workspace
       ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件` +
@@ -3109,10 +3163,12 @@ export class Orchestrator {
       graph = null,
       nodeMap = null,
       qualityModelReview = false,
+      relaySegments = [],
+      roundtableRoles = [],
     } = ctx;
-    if (mode === 'relay') return this.#relay(runId, harnesses, prompt);
+    if (mode === 'relay') return this.#relay(runId, harnesses, prompt, relaySegments);
     if (mode === 'roundtable') {
-      return this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
+      return this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer, roundtableRoles);
     }
     if (mode === 'lead') {
       return this.#lead(
@@ -3459,6 +3515,8 @@ export class Orchestrator {
       // P1-7：重跑尝试的序号与来源步骤。
       attempt = 1,
       retryOf = '',
+      // 批次 5：圆桌角色化评审的角色配置（有界脱敏，随步骤落盘并解析 finding/vote）。
+      roundtableRole = null,
     },
   ) {
     // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
@@ -3556,7 +3614,7 @@ export class Orchestrator {
       return { ...step, ...result };
     }
 
-    return finishStep({
+    const finished = finishStep({
       runId,
       step,
       harness,
@@ -3572,6 +3630,22 @@ export class Orchestrator {
       syncBudget: () => this.#syncBudget(runId),
       stopForBudget: (verdict) => this.#stopForBudget(runId, verdict),
     });
+    if (roundtableRole && typeof roundtableRole === 'object') {
+      const roleSpec = {
+        role: typeof roundtableRole.role === 'string' ? roundtableRole.role : '',
+        stance: typeof roundtableRole.stance === 'string' ? roundtableRole.stance : '',
+        focus: typeof roundtableRole.focus === 'string' ? roundtableRole.focus : '',
+      };
+      const parsed = roundtableRoleResult(finished.output || '');
+      const patch = {
+        roundtableRole: roleSpec,
+        roleVote: parsed.vote,
+        roleFindings: parsed.findings,
+      };
+      this.store.updateStep(runId, step.id, patch);
+      return { ...finished, ...patch };
+    }
+    return finished;
   }
 
   // 预算处置副作用集中在一处：新建决定时记录/退避，已有决定只同步快照。
@@ -4103,10 +4177,11 @@ export class Orchestrator {
     });
   }
 
-  async #relay(runId, harnesses, prompt) {
+  async #relay(runId, harnesses, prompt, segments = []) {
     return runRelay({
       harnesses,
       prompt,
+      segments,
       runStep: (harness, options) => this.#runStep(runId, harness, options),
       onNote: (note, code, params) =>
         this.store.updateRun(runId, code ? notePatch(code, params, note) : { note }),
@@ -4117,13 +4192,14 @@ export class Orchestrator {
     });
   }
 
-  async #roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer) {
+  async #roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer, roles = []) {
     return runRoundtable({
       harnesses,
       prompt,
       rounds,
       synthesize,
       synthesizer,
+      roles,
       settings: this.config?.settings,
       runStep: (harness, options) => this.#runStep(runId, harness, options),
       runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
@@ -4450,6 +4526,61 @@ export class Orchestrator {
     }
     this.#persistKnowledge(runId);
     return result.entry;
+  }
+
+  /**
+   * 批次 5：接力槽位自动选人（仅对省略 harnessId 的槽位）。
+   *
+   * 复用与主管/任务图同一套 assignHarness + assist 评分卡（低权重、无新增模型调用），
+   * 显式指定 harnessId 的槽位原样保留；没有能力画像或没有候选时明确 400，不猜。
+   */
+  #resolveRelaySegments(segments, harnesses, projectId = '') {
+    const list = Array.isArray(segments) ? segments : [];
+    if (!list.length) return [];
+    if (list.every((segment) => segment.harnessId)) return list;
+    let profiles = {};
+    try {
+      profiles = this.config?.capabilityProfiles?.() || {};
+    } catch {
+      profiles = {};
+    }
+    if (!profiles || typeof profiles !== 'object' || !Object.keys(profiles).length) {
+      throw new HttpError(
+        400,
+        '接力槽位未指定执行者，且本机没有能力画像可自动分配；请显式指定 harnessId',
+        'relay_segment_no_candidate',
+      );
+    }
+    const candidates = Array.isArray(harnesses) ? harnesses : [];
+    const settings = this.config?.settings || {};
+    const core = { store: this.store, config: this.config, scoreLedger: this.scoreLedger };
+    const scoreCache = new Map();
+    const load = Object.fromEntries(
+      candidates.map((item) => [item.id, this.harnessSems.get(item.id)?.stats().active || 0]),
+    );
+    return list.map((segment) => {
+      if (segment.harnessId) return segment;
+      const scores = assignmentScoresFor(core, {
+        settings,
+        run: { projectId: projectId || '' },
+        taskType: segment.role || '',
+        cache: scoreCache,
+      });
+      const picked = assignHarness({ requires: [] }, candidates, { profiles, load, scores });
+      if (!picked.harnessId) {
+        throw new HttpError(
+          400,
+          `接力槽位「${String(segment.objective || '').slice(0, 60)}」没有可用候选执行者，请显式指定 harnessId`,
+          'relay_segment_no_candidate',
+        );
+      }
+      return {
+        ...segment,
+        harnessId: picked.harnessId,
+        autoAssigned: true,
+        assignmentReasons: picked.reasons.slice(0, 4).map((reason) => String(reason).slice(0, 160)),
+      };
+    });
   }
 
   /**

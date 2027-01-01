@@ -245,6 +245,8 @@ export function normalizeTask(raw, index = 0) {
     dependencies,
     // 能力需求（O-202 第 5 条）。必须是词表里的 key，校验时会查。
     requires: stringList(source.requires ?? source.capabilities, 9),
+    // 批次 5：任务类型/领域（可选；旧任务/旧模板没有该字段，保持既有形状）。
+    ...(text(source.taskType, 40) ? { taskType: text(source.taskType, 40) } : {}),
     expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
     inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。

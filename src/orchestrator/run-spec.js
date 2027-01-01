@@ -25,6 +25,7 @@ import { sanitizeThreadRefs } from '../thread-refs.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd, isIsolatedSimpleCwd, resolveExistingDir } from '../security.js';
 import { buildCrossProjectPrompt } from './prompts.js';
+import { sanitizeRelaySegments, sanitizeRoundtableRoles } from '../collab-inputs.js';
 import { RunBudget } from '../budget.js';
 import { pickBudgetProject, resolveEffectiveBudget } from '../budget-preflight.js';
 
@@ -374,11 +375,26 @@ export function buildRunSpec(input, deps) {
     prompt: scope.prompt,
   });
   const runtime = resolveRuntime(input, prepared.effective);
+  const participantIds = prepared.effective.map((item) => item.id);
+  const relaySegments = sanitizeRelaySegments(input.relaySegments, participantIds);
+  if (relaySegments.length && scope.mode !== 'relay') {
+    throw new HttpError(400, 'relaySegments 只能用于接力（relay）模式', 'relay_segments_mode_invalid');
+  }
+  const roundtableRoles = sanitizeRoundtableRoles(input.roundtableRoles, participantIds);
+  if (roundtableRoles.length && scope.mode !== 'roundtable') {
+    throw new HttpError(
+      400,
+      'roundtableRoles 只能用于圆桌（roundtable）模式',
+      'roundtable_roles_mode_invalid',
+    );
+  }
   return {
     harnesses,
     ...scope,
     ...prepared,
     ...runtime,
+    relaySegments,
+    roundtableRoles,
     crossProject,
     dependsOn,
     thread: resolveThread(input),

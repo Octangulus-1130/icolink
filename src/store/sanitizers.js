@@ -28,6 +28,13 @@ import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeRunLineage } from './lineage.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from '../collab-inputs.js';
 export { sanitizeRunLineage };
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
@@ -287,6 +294,13 @@ export function sanitizeStoredRun(item) {
     rounds: normalizeRounds(item.rounds),
     synthesize: Boolean(item.synthesize),
     synthesizerId: typeof item.synthesizerId === 'string' ? redact(item.synthesizerId).slice(0, 40) : null,
+    // 批次 5：接力分工契约 / 圆桌角色化评审（旧记录没有这两个字段就不补）。
+    ...(Array.isArray(item.relaySegments) && item.relaySegments.length
+      ? { relaySegments: sanitizeStoredRelaySegments(item.relaySegments) }
+      : {}),
+    ...(Array.isArray(item.roundtableRoles) && item.roundtableRoles.length
+      ? { roundtableRoles: sanitizeStoredRoundtableRoles(item.roundtableRoles) }
+      : {}),
     timeoutMs: safeTimeout(item.timeoutMs),
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
@@ -1546,5 +1560,19 @@ function sanitizeStoredStep(step) {
       ? { supersededBy: text(step.supersededBy, 40) }
       : {}),
     ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
+    // 批次 5：圆桌角色化评审的角色快照与结构化 finding/vote（旧步骤没有就不补）。
+    ...(step.roundtableRole && typeof step.roundtableRole === 'object'
+      ? (() => {
+          const spec = sanitizeRoundtableRoleSpec(step.roundtableRole);
+          return spec ? { roundtableRole: spec } : {};
+        })()
+      : {}),
+    ...(Array.isArray(step.roleFindings) ? { roleFindings: sanitizeRoleFindings(step.roleFindings) } : {}),
+    ...(typeof step.roleVote === 'string' && step.roleVote
+      ? (() => {
+          const vote = sanitizeRoleVote(step.roleVote);
+          return vote ? { roleVote: vote } : {};
+        })()
+      : {}),
   };
 }

@@ -165,6 +165,7 @@ const TASK_OPTIONAL = [
   'requires',
   'expectedOutput',
   'inputArtifacts',
+  'taskType',
   'when',
   'retryPolicy',
   'reviewer',
@@ -186,10 +187,15 @@ const GRAPH_SAMPLE = { ...RUN_SAMPLE, graph: { tasks: [{ id: 'task-1' }] } };
  * `optional` 是投影时才缺失的字段，不算漂移。
  */
 const FIELD_CONTRACTS = [
-  { type: 'PublicRun', keys: () => Object.keys(publicRun(RUN_SAMPLE)) },
+  {
+    type: 'PublicRun',
+    keys: () => Object.keys(publicRun(RUN_SAMPLE)),
+    optional: ['relaySegments', 'roundtableRoles'],
+  },
   {
     type: 'PublicStep',
     keys: () => Object.keys(publicRun({ ...RUN_SAMPLE, steps: [{ id: 'stp_1' }] }).steps[0]),
+    optional: ['roundtableRole', 'roleFindings', 'roleVote'],
   },
   {
     type: 'PublicEvent',

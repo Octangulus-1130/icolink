@@ -7140,6 +7140,124 @@ body[data-view='triggers'] .toolbar {
 .wf-preview-meta {
   color: var(--content-3);
   font-size: var(--text-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* 批次 5：预演任务行里的分配依据（默认折叠，冷灰低饱和，无渐变）。 */
+.wf-preview-list li {
+  flex-wrap: wrap;
+}
+.wf-preview-reasons {
+  flex: 1 0 100%;
+  min-width: 0;
+  color: var(--content-3);
+  font-size: var(--text-xs);
+}
+.wf-preview-reasons > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--content-2);
+}
+.wf-preview-reasons > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.wf-preview-reasons ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+.wf-preview-reasons li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+  font-size: var(--text-xs);
+}
+/* 批次 5：分支对话框的高级分工/角色编辑（默认折叠，冷灰低饱和，无渐变）。 */
+.branch-advanced {
+  margin-top: var(--space-3);
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
+  background: var(--surface-2, var(--sunken));
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.branch-advanced > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--content-2);
+  list-style: none;
+}
+.branch-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+.branch-advanced > summary::before {
+  content: '';
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-right: 6px;
+  border-left: 4px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  vertical-align: middle;
+  transition: transform 0.12s ease;
+}
+.branch-advanced[open] > summary::before {
+  transform: rotate(90deg);
+}
+.branch-advanced > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.branch-slots {
+  margin-top: var(--space-2);
+  min-width: 0;
+  overflow-x: hidden;
+}
+.branch-slot-list {
+  display: grid;
+  gap: var(--space-3);
+}
+.branch-slot {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+.branch-slot-head {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--content-2);
+  overflow-wrap: anywhere;
+}
+.branch-slot-field {
+  min-width: 0;
+}
+.branch-slot-field input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+@media (max-width: 520px) {
+  .branch-slot {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .branch-advanced {
+    padding: 6px 8px;
+  }
+  .branch-advanced > summary {
+    font-size: var(--text-xs);
+  }
 }
 
 /* 键盘焦点（C04-1）：画布节点与端口都要看得出当前在哪。 */

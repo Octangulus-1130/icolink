@@ -50,6 +50,13 @@ import { sanitizeThreadRefs } from './thread-refs.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
 import { sanitizeFindingDecisions } from './task-graph/findings.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from './collab-inputs.js';
 import { EventSpillWriter, eventsEnabledForRun, sanitizeEventsSettings } from './event-spill.js';
 
 const persistFlag = (value) => (typeof value === 'boolean' ? value : null);
@@ -587,6 +594,12 @@ export class Store {
       rounds: normalizeRounds(run.rounds),
       synthesize: Boolean(run.synthesize),
       synthesizerId: typeof run.synthesizerId === 'string' ? text(run.synthesizerId, 40) : null,
+      ...(Array.isArray(run.relaySegments) && run.relaySegments.length
+        ? { relaySegments: sanitizeStoredRelaySegments(run.relaySegments) }
+        : {}),
+      ...(Array.isArray(run.roundtableRoles) && run.roundtableRoles.length
+        ? { roundtableRoles: sanitizeStoredRoundtableRoles(run.roundtableRoles) }
+        : {}),
       timeoutMs: safeTimeout(run.timeoutMs),
       timeoutExplicit: run.timeoutExplicit === true && safeTimeout(run.timeoutMs) > 0,
       planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
@@ -783,6 +796,12 @@ export class Store {
       rounds: normalizeRounds(input.rounds),
       synthesize: Boolean(input.synthesize),
       synthesizerId: input.synthesizerId || null,
+      ...(Array.isArray(input.relaySegments) && input.relaySegments.length
+        ? { relaySegments: sanitizeStoredRelaySegments(input.relaySegments) }
+        : {}),
+      ...(Array.isArray(input.roundtableRoles) && input.roundtableRoles.length
+        ? { roundtableRoles: sanitizeStoredRoundtableRoles(input.roundtableRoles) }
+        : {}),
       // 0 表示「这次没指定」，由每个 Harness 自己的配置决定；非 0 才是用户点名的上限。
       timeoutMs: safeTimeout(input.timeoutMs),
       timeoutExplicit: input.timeoutExplicit === true && safeTimeout(input.timeoutMs) > 0,
@@ -1676,6 +1695,10 @@ export class Store {
       'usage',
       // H1.3：模型实时活动摘要（有界脱敏：kind/summary/commandCount/thoughtMs/waitReason）。
       'activity',
+      // 批次 5：圆桌角色化评审的角色快照与结构化 finding/vote。
+      'roundtableRole',
+      'roleFindings',
+      'roleVote',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
@@ -1685,7 +1708,15 @@ export class Store {
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
       else if (key === 'usage') step[key] = normalizeStepUsage(patch[key]);
       else if (key === 'activity') step[key] = sanitizeActivitySnapshot(patch[key]);
-      else if (key === 'retryOf' || key === 'supersededBy') step[key] = String(patch[key] || '').slice(0, 40);
+      else if (key === 'roundtableRole') {
+        const spec = sanitizeRoundtableRoleSpec(patch[key]);
+        if (spec) step[key] = spec;
+      } else if (key === 'roleFindings') step[key] = sanitizeRoleFindings(patch[key]);
+      else if (key === 'roleVote') {
+        const vote = sanitizeRoleVote(patch[key]);
+        if (vote) step[key] = vote;
+      } else if (key === 'retryOf' || key === 'supersededBy')
+        step[key] = String(patch[key] || '').slice(0, 40);
       else step[key] = patch[key];
     }
     const rawMeta = sanitizeStepRawMeta(patch);

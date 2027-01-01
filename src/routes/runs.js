@@ -214,6 +214,16 @@ function auditLegacyRunApi(core, event, detail = {}) {
   }
 }
 
+function assertNoLegacyCollabInput(body) {
+  if (body?.relaySegments !== undefined || body?.roundtableRoles !== undefined) {
+    throw new HttpError(
+      400,
+      '旧 /api/run 入口把接力/圆桌编译成工作流模块，不应用 relaySegments/roundtableRoles；请改用分支或直接编排入口',
+      'collab_input_legacy_unsupported',
+    );
+  }
+}
+
 function legacyPlanBody(body, target) {
   return {
     prompt: body.prompt,
@@ -245,6 +255,7 @@ function legacyPlanBody(body, target) {
 async function postRun(req, res, { core, checkRate }) {
   checkRate(req);
   const body = await readJsonBody(req);
+  assertNoLegacyCollabInput(body);
   const target = resolveRunTarget(core, body);
   assertRunRefs(body);
   const planBody = legacyPlanBody(body, target);
@@ -348,6 +359,7 @@ function getThread(req, res, { core, runId }) {
 async function postTurn(req, res, { core, runId, checkRate }) {
   checkRate(req);
   const body = await readJsonBody(req);
+  assertNoLegacyCollabInput(body);
   const origin = core.store.get(runId) || readSanitizedRun(core.store, runId);
   if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
   if (origin) assertProjectScope(core, origin.projectId, origin.cwd);
@@ -641,6 +653,8 @@ async function postFork(req, res, { core, runId, checkRate }) {
     synthesizerId: body?.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
     fullAccess: body?.fullAccess === true,
     acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
+    ...(body?.relaySegments !== undefined ? { relaySegments: body.relaySegments } : {}),
+    ...(body?.roundtableRoles !== undefined ? { roundtableRoles: body.roundtableRoles } : {}),
     ...(body?.inheritRefs === false ? { inheritRefs: false } : {}),
   });
   sendJson(res, 201, { run: publicRun(run), fork: run.forkedFrom || null });
@@ -664,6 +678,8 @@ async function postBranch(req, res, { core, params }) {
     rounds: body?.rounds,
     cwd: stringOf(body?.cwd),
     note: stringOf(body?.note),
+    ...(body?.relaySegments !== undefined ? { relaySegments: body.relaySegments } : {}),
+    ...(body?.roundtableRoles !== undefined ? { roundtableRoles: body.roundtableRoles } : {}),
   });
   sendJson(res, 201, { run: publicRun(run) });
   return true;

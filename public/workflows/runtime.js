@@ -572,8 +572,36 @@ function previewTasks(tasks) {
         }),
       );
     }
+    if (task.autoAssign) {
+      const assignment = task.assignment;
+      if (assignment?.status === 'suggested' && assignment.suggestedHarness) {
+        bits.push(t('建议 {name}', { name: assignment.suggestedHarness }));
+        if (assignment.reasons?.[0]) bits.push(assignment.reasons[0]);
+      } else if (assignment?.warning === 'no_profile') {
+        bits.push(t('没有能力画像，无法自动分配；请指定执行者'));
+      } else if (assignment?.warning === 'no_candidate') {
+        bits.push(t('没有符合条件的候选执行者；请指定执行者'));
+      } else if (assignment?.suggestedHarness) {
+        bits.push(t('建议 {name}', { name: assignment.suggestedHarness }));
+      }
+    }
     meta.textContent = bits.join(' · ');
     li.append(badge, title, meta);
+    if (task.autoAssign && Array.isArray(task.assignment?.reasons) && task.assignment.reasons.length) {
+      const details = document.createElement('details');
+      details.className = 'wf-preview-reasons';
+      const summary = document.createElement('summary');
+      summary.textContent = t('查看分配依据');
+      details.append(summary);
+      const reasons = document.createElement('ul');
+      for (const reason of task.assignment.reasons.slice(0, 4)) {
+        const item = document.createElement('li');
+        item.textContent = reason;
+        reasons.append(item);
+      }
+      details.append(reasons);
+      li.append(details);
+    }
     list.append(li);
   }
   return list;

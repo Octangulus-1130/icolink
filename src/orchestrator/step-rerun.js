@@ -6,7 +6,13 @@
  */
 
 import { buildTaskContext, resolveContextBudget } from '../context-budget.js';
-import { STRATEGY_PROMPT_CAP, cleanStepOutput, relayPrompt, roundtablePrompt } from './prompts.js';
+import {
+  STRATEGY_PROMPT_CAP,
+  cleanStepOutput,
+  relayPrompt,
+  relaySegmentPrompt,
+  roundtablePrompt,
+} from './prompts.js';
 
 const completedWithOutput = (step) =>
   Boolean(step) && step.state === 'COMPLETED' && Boolean(String(step.output || '').trim());
@@ -17,9 +23,22 @@ export function activeRunSteps(run) {
   );
 }
 
+function roleSpecOf(run, harnessId) {
+  const list = Array.isArray(run?.roundtableRoles) ? run.roundtableRoles : [];
+  return list.find((item) => item && item.harnessId === harnessId) || null;
+}
+
 function roundtablePromptFor({ run, plan, target, harness, basePrompt, settings }) {
   const round = plan.round || 1;
-  if (round <= 1) return { prompt: basePrompt, context: null, hasPeerOutput: false };
+  const roleSpec = roleSpecOf(run, target.harnessId);
+  if (round <= 1) {
+    return {
+      prompt: roleSpec ? roundtablePrompt(basePrompt, 1, [], [], '', roleSpec) : basePrompt,
+      context: null,
+      hasPeerOutput: false,
+      roleSpec,
+    };
+  }
   const previous = activeRunSteps(run).filter(
     (step) => Number(step.round || 1) === round - 1 && completedWithOutput(step),
   );
@@ -43,9 +62,10 @@ function roundtablePromptFor({ run, plan, target, harness, basePrompt, settings 
     budgetChars: Math.min(roundBudget.chars, digestRoom),
   });
   return {
-    prompt: roundtablePrompt(basePrompt, round, others, [], roundCtx.text || ''),
+    prompt: roundtablePrompt(basePrompt, round, others, [], roundCtx.text || '', roleSpec),
     context: roundCtx.stats || null,
     hasPeerOutput: others.length > 0,
+    roleSpec,
   };
 }
 
@@ -73,13 +93,27 @@ function lastReusedOutput(run, plan) {
 
 async function runRelayTargets({ run, plan, harnessById, basePrompt, runOne, isCancelled }) {
   let previousState = lastReusedOutput(run, plan);
+  previousState.artifacts = [];
   const lastHarnessId = plan.targets[plan.targets.length - 1]?.harnessId || '';
+  const segments = Array.isArray(run?.relaySegments) ? run.relaySegments : [];
   for (const target of plan.targets) {
     if (isCancelled()) break;
     const harness = harnessById.get(target.harnessId);
-    const stepPrompt = previousState.output
-      ? relayPrompt(basePrompt, previousState.name, previousState.output)
-      : basePrompt;
+    const segment = segments.find((item) => item && item.harnessId === target.harnessId) || null;
+    const segmentIndex = segment ? segments.indexOf(segment) : -1;
+    const stepPrompt = segment
+      ? relaySegmentPrompt(basePrompt, segment, {
+          index: Math.max(0, segmentIndex),
+          total: segments.length,
+          isLast: target.harnessId === lastHarnessId,
+          previous: previousState.output
+            ? { output: previousState.output, artifacts: previousState.artifacts }
+            : null,
+          previousName: previousState.name,
+        })
+      : previousState.output
+        ? relayPrompt(basePrompt, previousState.name, previousState.output)
+        : basePrompt;
     const result = await runOne(target, {
       prompt: stepPrompt,
       isLast: target.harnessId === lastHarnessId,
@@ -90,6 +124,7 @@ async function runRelayTargets({ run, plan, harnessById, basePrompt, runOne, isC
       previousState = {
         output: String(result.output || ''),
         name: harness?.name || target.name || target.harnessId,
+        artifacts: Array.isArray(result.artifacts) ? result.artifacts : [],
       };
       continue;
     }
@@ -115,6 +150,7 @@ async function runRoundtableTargets({ run, plan, harnessById, settings, baseProm
         round: plan.round || 1,
         context: composed.context,
         hasPeerOutput: composed.hasPeerOutput,
+        ...(composed.roleSpec ? { roundtableRole: composed.roleSpec } : {}),
       });
     }),
   );

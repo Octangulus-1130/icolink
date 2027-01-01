@@ -318,6 +318,8 @@ export const ui = {
   branchDialog: document.getElementById('branch-dialog'),
   branchPrompt: document.getElementById('branch-prompt'),
   branchMode: document.getElementById('branch-mode'),
+  branchAdvanced: document.getElementById('branch-advanced'),
+  branchSlots: document.getElementById('branch-slots'),
   branchGo: document.getElementById('branch-go'),
   branchCancel: document.getElementById('branch-cancel'),
   closeBranch: document.getElementById('close-branch'),

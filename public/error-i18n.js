@@ -231,6 +231,21 @@ const EN = {
   output_query_too_long: 'Search query is too long (max 200 characters).',
   output_limit_invalid: 'limit must be a non-negative integer.',
   output_offset_invalid: 'offset must be a non-negative integer.',
+  relay_segments_invalid:
+    'Relay segments are invalid: each slot needs an objective, and text fields must be text.',
+  relay_segments_too_many: 'A relay can define at most 8 segments.',
+  relay_segment_harness_invalid:
+    'A relay segment names a harness that is not in this run’s participant list.',
+  relay_segments_mode_invalid: 'relaySegments can only be used in relay mode.',
+  relay_segment_no_candidate:
+    'A relay segment has no harness assigned and no suitable candidate could be chosen automatically; specify harnessId explicitly.',
+  roundtable_roles_invalid: 'Roundtable roles are invalid: each entry needs a harnessId.',
+  roundtable_roles_too_many: 'A roundtable can define at most 8 roles.',
+  roundtable_role_harness_invalid:
+    'A roundtable role names a harness that is not in this run’s participant list.',
+  roundtable_roles_mode_invalid: 'roundtableRoles can only be used in roundtable mode.',
+  collab_input_legacy_unsupported:
+    'The legacy /api/run endpoint compiles relay/roundtable into workflow modules and does not apply relaySegments/roundtableRoles; create a branch or call the orchestration input with mode relay/roundtable instead.',
 
   // P2-14：新功能与项目/知识/事件/材料/工作流错误码补齐英文。
   artifact_error: 'The artifact could not be processed.',

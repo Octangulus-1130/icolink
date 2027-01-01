@@ -14,6 +14,7 @@ import {
   STRATEGY_PROMPT_CAP,
   cleanStepOutput,
   relayPrompt,
+  relaySegmentPrompt,
   relaySlots,
   roundtablePrompt,
   roundtableVerdict,
@@ -38,16 +39,41 @@ export async function runBroadcast({ harnesses, prompt, synthesize, synthesizer,
  * 位置由 relaySlots 一次算清，循环体里不再出现任何下标运算：
  * 「谁是最后一棒」是这里唯一容易写错的一行，别让它混在取 prompt、判空的逻辑里。
  */
-export async function runRelay({ harnesses, prompt, runStep, onNote, isCancelled }) {
+export async function runRelay({ harnesses, prompt, segments = [], runStep, onNote, isCancelled }) {
+  const usingSegments = Array.isArray(segments) && segments.length > 0;
+  const slots = usingSegments
+    ? segments
+        .map((segment, index) => {
+          const harness =
+            segment?.harness ||
+            (Array.isArray(harnesses) ? harnesses.find((item) => item.id === segment?.harnessId) : null);
+          return harness ? { harness, segment, index, isLast: index === segments.length - 1 } : null;
+        })
+        .filter(Boolean)
+    : relaySlots(harnesses);
   let previous = '';
   let previousName = '';
-  for (const { harness, isLast } of relaySlots(harnesses)) {
+  let previousArtifacts = [];
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index];
+    const { harness, isLast } = slot;
     if (isCancelled()) return;
-    const stepPrompt = previous ? relayPrompt(prompt, previousName, previous) : prompt;
+    const stepPrompt = usingSegments
+      ? relaySegmentPrompt(prompt, slot.segment, {
+          index,
+          total: slots.length,
+          isLast,
+          previous: previous ? { output: previous, artifacts: previousArtifacts } : null,
+          previousName,
+        })
+      : previous
+        ? relayPrompt(prompt, previousName, previous)
+        : prompt;
     const result = await runStep(harness, { prompt: stepPrompt, isLast });
     if (result.output && String(result.output).trim()) {
       previous = result.output;
       previousName = harness.name;
+      previousArtifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
     } else if (result.reason === 'budget_exceeded' || result.reason === 'budget_degraded') {
       // 预算收口与「跑挂」不是一回事：前者是「不再往下派」，后者是「这一棒没成功」。
       // 都写成「没有产出」会让用户以为模型出了问题。stop 与 degrade 都要说清，
@@ -88,7 +114,14 @@ export async function runRoundtable({
   noteRound,
   isCancelled,
   onNote,
+  roles = [],
 }) {
+  const roleByHarness = new Map();
+  for (const roleSpec of Array.isArray(roles) ? roles : []) {
+    if (!roleSpec || typeof roleSpec !== 'object') continue;
+    const harnessId = typeof roleSpec.harnessId === 'string' ? roleSpec.harnessId.trim() : '';
+    if (harnessId && !roleByHarness.has(harnessId)) roleByHarness.set(harnessId, roleSpec);
+  }
   let lastResults = [];
   let degraded = false;
   for (let round = 1; round <= rounds; round += 1) {
@@ -140,8 +173,13 @@ export async function runRoundtable({
                 })),
                 budgetChars: Math.min(roundBudget.chars, digestRoom),
               });
+        const roleSpec = roleByHarness.get(harness.id) || null;
         const stepPrompt =
-          round === 1 ? prompt : roundtablePrompt(prompt, round, others, silent, roundCtx.text || '');
+          round === 1
+            ? roleSpec
+              ? roundtablePrompt(prompt, 1, [], [], '', roleSpec)
+              : prompt
+            : roundtablePrompt(prompt, round, others, silent, roundCtx.text || '', roleSpec);
         return runStep(harness, {
           prompt: stepPrompt,
           round,
@@ -149,6 +187,7 @@ export async function runRoundtable({
           // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
           // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
           hasPeerOutput: others.length > 0,
+          ...(roleSpec ? { roundtableRole: roleSpec } : {}),
         });
       }),
     );

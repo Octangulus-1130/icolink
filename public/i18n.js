@@ -4577,6 +4577,30 @@ const EN = {
   'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）':
     'Checker reference: reviewed {reviewed} · passed {passed} · effective findings {effective} · missed signals {missed} (not used for ranking)',
   复核问题人工处理: 'Review finding decision',
+  /* ── 批次 5：接力分工 / 圆桌角色 / 预演自动分配依据 ── */
+  '高级：分工与角色': 'Advanced: roles & handoff',
+  '可选；不填写时保持原有的接力/圆桌行为。':
+    'Optional; leave blank to keep the original relay/roundtable behavior.',
+  目标: 'Objective',
+  交付物: 'Deliverable',
+  交接契约: 'Handoff contract',
+  立场: 'Stance',
+  关注点: 'Focus',
+  '本槽角色（可选）': 'Role for this slot (optional)',
+  本槽要达成的目标: 'What this slot should achieve',
+  '产出什么（可选）': 'What to deliver (optional)',
+  '不能越过什么（可选）': 'Boundaries not to cross (optional)',
+  '交接写什么（可选）': 'What to hand off (optional)',
+  '评审立场（可选）': 'Review stance (optional)',
+  '关注点（可选）': 'Focus area (optional)',
+  当前运行没有参与者名单: 'This run has no participant list',
+  填写了职责的槽位必须写目标: 'A slot with any details filled in must have an objective',
+  '建议 {name}': 'Suggested: {name}',
+  查看分配依据: 'View assignment reasons',
+  '没有能力画像，无法自动分配；请指定执行者':
+    'No capability profile is available, so auto-assignment is not possible; specify an executor',
+  '没有符合条件的候选执行者；请指定执行者':
+    'No candidate executor meets the requirements; specify an executor',
 };
 
 let locale = 'zh';

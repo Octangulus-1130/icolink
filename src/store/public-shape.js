@@ -19,6 +19,13 @@ import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
+import {
+  sanitizeStoredRelaySegments,
+  sanitizeStoredRoundtableRoles,
+  sanitizeRoundtableRoleSpec,
+  sanitizeRoleFindings,
+  sanitizeRoleVote,
+} from '../collab-inputs.js';
 
 import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
@@ -297,6 +304,17 @@ function publicStep(step) {
     // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
     limits: step.limits ? redactDeep(step.limits) : null,
     ...(step.activity ? { activity: sanitizeActivitySnapshot(step.activity) } : {}),
+    // 批次 5：圆桌角色化评审（旧步骤没有这些字段时不补，保持旧形状）。
+    ...(step.roundtableRole
+      ? (() => {
+          const spec = sanitizeRoundtableRoleSpec(step.roundtableRole);
+          return spec ? { roundtableRole: spec } : {};
+        })()
+      : {}),
+    ...(Array.isArray(step.roleFindings) ? { roleFindings: sanitizeRoleFindings(step.roleFindings) } : {}),
+    ...(typeof step.roleVote === 'string' && sanitizeRoleVote(step.roleVote)
+      ? { roleVote: sanitizeRoleVote(step.roleVote) }
+      : {}),
   };
 }
 
@@ -357,6 +375,12 @@ export function publicRun(run) {
     title: cleanText(summarizeTitle(run.prompt), 200),
     mode: cleanText(run.mode, 20),
     simpleRun: run.simpleRun === true,
+    ...(Array.isArray(run.relaySegments) && run.relaySegments.length
+      ? { relaySegments: sanitizeStoredRelaySegments(run.relaySegments) }
+      : {}),
+    ...(Array.isArray(run.roundtableRoles) && run.roundtableRoles.length
+      ? { roundtableRoles: sanitizeStoredRoundtableRoles(run.roundtableRoles) }
+      : {}),
     // 血缘（P-302）：这次是从哪次运行续下来的、复用了什么。
     // 没有血缘时是 null / 空数组，不补一个假的「自己」。
     parentRunId:

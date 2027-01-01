@@ -187,7 +187,13 @@ export function compileDraft(core, inputDraft, options = {}) {
     });
   }
   const finalDesignTasks = stripTrigger(finalExpand.tasks);
-  const compiled = compileWorkflowTasks(finalDesignTasks, { defaultIndependence: '' });
+  // 批次 5：模板上的 requiredCapabilities/domain 进节点能力需求与任务类型上下文。
+  const metaTemplate = draft.templateId ? core?.workflows?.get?.(draft.templateId) : null;
+  const compiled = compileWorkflowTasks(finalDesignTasks, {
+    defaultIndependence: '',
+    requiredCapabilities: metaTemplate?.requiredCapabilities || [],
+    domain: metaTemplate?.domain || '',
+  });
   if (!compiled.tasks.length) {
     throw new HttpError(400, '编译后没有可执行任务', 'draft_graph_invalid');
   }

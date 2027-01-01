@@ -89,6 +89,8 @@ export {};
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt 原始任务描述（已脱敏、截断）
  * @property {string} mode `MODES` 之一：broadcast / relay / roundtable / lead
+ * @property {Array<{harnessId?:string,role?:string,objective:string,deliverable?:string,boundaries?:string,handoffContract?:string,autoAssigned?:boolean,assignmentReasons?:string[]}>} [relaySegments] 接力分工契约（可选）
+ * @property {Array<{harnessId:string,role?:string,stance?:string,focus?:string}>} [roundtableRoles] 圆桌角色化评审配置（可选）
  * @property {string} projectId `prj_…`；空串表示「没有指定项目」，不是默认项目
  * @property {string} [workflowId] 来源工作流模板 id；旧运行/普通运行为空
  * @property {string} [workflowName] 来源工作流模板名称（启动当时）
@@ -212,6 +214,9 @@ export {};
  * @property {number} thinkingLength 思考过程字符数；思考正文也不在这里
  * @property {object|null} context
  * @property {object|null} limits
+ * @property {{role:string,stance:string,focus:string}} [roundtableRole] 圆桌角色快照（角色化评审时才有）
+ * @property {Array<{kind:string,text:string}>} [roleFindings] 角色化评审的结构化 finding（有界）
+ * @property {'agree'|'disagree'|'abstain'|'unknown'} [roleVote] 角色化评审的结构化投票
  */
 
 /**
@@ -313,6 +318,7 @@ export {};
  * @property {string|null} assignedHarness 空表示「还没指定」，由分配器或用户决定
  * @property {string[]} dependencies
  * @property {string[]} [requires] 能力需求（词表 key）；对外快照不带
+ * @property {string} [taskType] 任务类型/领域（批次 5 起模板 domain 可带入；缺省不出现）
  * @property {string[]} [expectedOutput] 对外快照不带
  * @property {string[]} [inputArtifacts] 落盘与对外都不带
  * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外也投影（脱敏限长）
