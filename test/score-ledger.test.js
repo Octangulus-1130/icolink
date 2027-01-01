@@ -17,7 +17,13 @@ const iso = (ms) => new Date(ms).toISOString();
 
 function tmpDir(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-ledger-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  t.after(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      /* Windows 偶发 EBUSY：临时目录清理失败不掩盖测试断言结果 */
+    }
+  });
   return dir;
 }
 
