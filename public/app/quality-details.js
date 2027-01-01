@@ -11,7 +11,7 @@ function qualityChecksSection(quality) {
   if (!checks.length) return null;
   const wrap = elem('details', 'quality-details');
   wrap.open = true;
-  wrap.append(elem('summary', null, t('规则检查明细（{n}）', { n: checks.length })));
+  wrap.append(elem('summary', null, t('规则检查明细（{n}）· verifier=rule-checks', { n: checks.length })));
   const list = elem('ul', 'quality-checks quality-details-body');
   for (const check of checks) {
     list.append(

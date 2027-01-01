@@ -803,3 +803,34 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* C3 finding 摘要状态标记（克制、无渐变、窄屏可换行） */
+.finding-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.finding-item-text {
+  min-width: 0;
+  flex: 1 1 140px;
+  overflow-wrap: anywhere;
+}
+.finding-status {
+  display: inline-block;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--f1-border, #d9d9d9);
+  border-radius: 4px;
+  color: var(--f1-text-2, #555);
+  background: transparent;
+  font: 500 11px/1.5 var(--font-ui);
+}
+.finding-status[data-status='open'],
+.finding-status[data-status='reopened'],
+.finding-status[data-status='needsHuman'],
+.finding-status[data-status='rejectedNeedHuman'] {
+  border-color: var(--f1-border-strong, #c2c2c2);
+  color: var(--f1-text, #222);
+}

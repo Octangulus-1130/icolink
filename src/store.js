@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { HOME_DATA_DIR, MAX_ROUNDS, clampInt, newId, normalizeRounds, nowIso, redact } from './util.js';
 import { sanitizeNoteParts } from './note-parts.js';
+import { sanitizeStepRole } from './roles.js';
 import { redactBoundedText, redactValue } from './redact-value.js';
 import { summarizeTitle } from './title.js';
 import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
@@ -48,6 +49,7 @@ import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThre
 import { sanitizeThreadRefs } from './thread-refs.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
+import { sanitizeFindingDecisions } from './task-graph/findings.js';
 import { EventSpillWriter, eventsEnabledForRun, sanitizeEventsSettings } from './event-spill.js';
 
 const persistFlag = (value) => (typeof value === 'boolean' ? value : null);
@@ -547,6 +549,7 @@ export class Store {
       ...lineage,
       steerLog: sanitizeSteerLog(run.steerLog),
       userDecision: sanitizeUserDecision(run.userDecision),
+      findingDecisions: sanitizeFindingDecisions(run.findingDecisions),
       decisionGate: sanitizeDecisionGate(run.decisionGate),
       approvals: sanitizeApprovals(run.approvals, {
         terminal: isTerminal(run.state),
@@ -730,6 +733,7 @@ export class Store {
       ...lineage,
       ...(input.steerLog ? { steerLog: sanitizeSteerLog(input.steerLog) } : {}),
       userDecision: sanitizeUserDecision(input.userDecision),
+      findingDecisions: sanitizeFindingDecisions(input.findingDecisions),
       ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
       approvals: sanitizeApprovals(input.approvals, { terminal: false }),
       reworkRunId: null,
@@ -1519,6 +1523,9 @@ export class Store {
       run.workflowSnapshot = workflow.workflowSnapshot;
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
+    if (patch.findingDecisions !== undefined) {
+      run.findingDecisions = sanitizeFindingDecisions(patch.findingDecisions);
+    }
     if (patch.followup !== undefined) run.followup = sanitizeRunFollowup(patch.followup);
     if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
     if (patch.steerLog !== undefined) run.steerLog = sanitizeSteerLog(patch.steerLog);
@@ -1571,7 +1578,7 @@ export class Store {
       harnessId: data.harnessId,
       name: data.name,
       monogram: data.monogram,
-      role: data.role || 'member',
+      role: sanitizeStepRole(data.role, 'member'),
       round: clampInt(data.round, 1, MAX_ROUNDS, 1),
       label: data.label || '',
       // 任务图里对应的任务（O-201）。主管模式才有值；广播/接力留空。

@@ -323,6 +323,7 @@ export function explainForCore(core, harnessId, query, { now = Date.now() } = {}
     rejectedReasons: [],
     rejectedNote: 'assignment_audit_not_available',
     coverageNotes: card?.coverageNotes || [],
+    checkerReference: card?.checkerReference || null,
     notes,
   };
 }

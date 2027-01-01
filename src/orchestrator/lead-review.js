@@ -35,6 +35,7 @@ function reviewMeta(selection) {
     independenceOk: selection.ok === true,
     requestedReviewer: selection.requestedReviewer || '',
     reasonCode: selection.reasonCode || '',
+    checkerRole: 'checker',
   };
 }
 

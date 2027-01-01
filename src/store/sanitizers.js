@@ -14,6 +14,8 @@ import { sanitizeNoteParts } from '../note-parts.js';
 import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { sanitizeStepRole } from '../roles.js';
 import { normalizeAskUserSpec } from '../ask-user.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeCitationList } from '../citations.js';
@@ -205,6 +207,7 @@ export function sanitizeStoredRun(item) {
     workflow: workflow.workflow,
     workflowSnapshot: workflow.workflowSnapshot,
     userDecision: sanitizeUserDecision(item.userDecision),
+    findingDecisions: sanitizeFindingDecisions(item.findingDecisions),
     decisionGate: sanitizeDecisionGate(item.decisionGate),
     ...(Array.isArray(item.steerLog) ? { steerLog: sanitizeSteerLog(item.steerLog) } : {}),
     approvals: sanitizeApprovals(item.approvals, {
@@ -1501,7 +1504,7 @@ function sanitizeStoredStep(step) {
     harnessId: text(step.harnessId, 40),
     name: text(step.name, 60),
     monogram: text(step.monogram, 2),
-    role: text(step.role, 20) || 'member',
+    role: sanitizeStepRole(step.role),
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: text(step.label, 60),

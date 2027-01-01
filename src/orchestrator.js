@@ -12,6 +12,7 @@ import { summarizeMaterials } from './materials.js';
 import { citationsForRecord } from './citations.js';
 import { resolveCitationsForRun, revalidateRunCitations } from './citation-validation.js';
 import { recomputeQualityWithCitations } from './task-graph/quality.js';
+import { latestTaskFindings } from './task-graph/findings.js';
 import { notePatch } from './note-parts.js';
 
 import { normalizeRounds, nowIso } from './util.js';
@@ -4205,6 +4206,70 @@ export class Orchestrator {
   }
 
   /**
+   * C3：把任务图的复核 findings 写入知识交接（kind=review_finding）。
+   * 幂等：同一 task/finding 复用同一条目并同步状态；受任务数/每任务 8 条限制。
+   */
+  #syncReviewFindings(runId, outcome) {
+    const space = this.knowledge.get(runId) || this.#knowledgeSpace(runId);
+    if (!space) return;
+    const tasks =
+      typeof outcome?.graph?.snapshot === 'function'
+        ? outcome.graph.snapshot().tasks || []
+        : Array.isArray(outcome?.graph?.tasks)
+          ? outcome.graph.tasks
+          : [];
+    let changed = false;
+    const statusOf = (status) => {
+      if (status === 'fixed') return 'claimed';
+      if (['verified', 'waived', 'accepted-risk'].includes(status)) return 'resolved';
+      return 'open';
+    };
+    for (const task of tasks.slice(0, 32)) {
+      if (!task || typeof task !== 'object') continue;
+      const taskId = String(task.id || '').slice(0, 40);
+      if (!taskId) continue;
+      const findings = latestTaskFindings(task).slice(0, 8);
+      for (const finding of findings) {
+        const findingId = String(finding.id || '').slice(0, 40);
+        if (!findingId || !finding.description) continue;
+        const refId = `review:${runId}:${taskId}:${findingId}`.slice(0, 200);
+        const content = `${taskId}/${findingId}: ${finding.description}`.slice(0, 600);
+        const nextStatus = statusOf(finding.status);
+        let existing = null;
+        for (const entry of space.entries.values()) {
+          if (entry.kind !== 'review_finding') continue;
+          if (Array.isArray(entry.evidence) && entry.evidence.some((ev) => ev?.ref === refId)) {
+            existing = entry;
+            break;
+          }
+        }
+        if (existing) {
+          const patch = {};
+          if (existing.status !== nextStatus) patch.status = nextStatus;
+          if (existing.content !== content) patch.content = content;
+          if (Object.keys(patch).length) {
+            space.update(existing.id, patch);
+            changed = true;
+          }
+          continue;
+        }
+        const added = space.add({
+          kind: 'review_finding',
+          content,
+          status: nextStatus,
+          sourceHarness: finding.raisedByHarnessId || task.reviewer || '',
+          sourceTask: taskId,
+          taskId,
+          authorRole: 'checker',
+          evidence: [{ kind: 'review', ref: refId }],
+        });
+        if (added) changed = true;
+      }
+    }
+    if (changed) this.#persistKnowledge(runId);
+  }
+
+  /**
    * 把一步的产出收进知识空间：Agent 提交的条目、它引用了谁、以及失败。
    *
    * 失败也记一条（第 4 条）：后来的人最想知道的是「这条路试过了、走不通、
@@ -4720,6 +4785,9 @@ export class Orchestrator {
       this.runSignals.delete(runId);
     }
 
+    // C3：把复核 finding 同步为知识交接 review_finding 条目（有界、幂等，无模型调用），
+    // 再落盘任务图与质量报告。
+    this.#syncReviewFindings(runId, outcome);
     // 任务图与质量报告先落盘，**再**判断要不要早退（O-201/O-208）。
     // 顺序很要紧：一个任务都没跑成时（多半是每个任务都卡在同一个原因上，
     // 比如没有满足要求的执行者），任务图里恰好存着「为什么没跑」——把它放在

@@ -10,6 +10,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { findingStatusLabel, isOpenFindingStatus } from '../finding-status.js';
 import { explainFailure } from '../../diagnostics.js';
 import {
   STATUS_LABEL as BB_STATUS_LABEL,
@@ -116,6 +117,33 @@ export function createNodeInspector({
   const cache = new Map();
   const bbFilter = { kind: '', status: '', query: '' };
   const humanState = { busy: '', note: '', error: '' };
+  const findingState = { busy: '', error: '', overrides: new Map() };
+
+  async function runFindingAction(node, finding, action) {
+    if (findingState.busy) return;
+    const runId = current?.runId || '';
+    const taskId = String(node?.taskId || node?.id || '');
+    const findingId = String(finding?.id || '');
+    if (!runId || !taskId || !findingId) return;
+    findingState.busy = `${taskId}:${findingId}:${action}`;
+    findingState.error = '';
+    render(true);
+    try {
+      const data = await request(`/api/runs/${encodeURIComponent(runId)}/findings`, {
+        method: 'POST',
+        body: { taskId, findingId, action },
+      });
+      const rows = Array.isArray(data?.findings) ? data.findings : [];
+      const updated = rows.find((row) => row.taskId === taskId && row.id === findingId);
+      const status = updated?.status || (action === 'accept-risk' ? 'accepted-risk' : 'waived');
+      findingState.overrides.set(`${taskId}:${findingId}`, status);
+    } catch (error) {
+      findingState.error = errorText(error) || t('操作失败');
+    } finally {
+      findingState.busy = '';
+      render(true);
+    }
+  }
 
   async function runHumanAction(kind, node, action) {
     if (humanState.busy) return;
@@ -585,16 +613,58 @@ export function createNodeInspector({
       );
       if (findings.length) {
         const list = elem('ul', 'inspector-list inspector-findings');
+        const taskId = String(node.taskId || node.id || '');
         for (const item of findings) {
-          const li = elem('li', null);
+          const li = elem('li', 'inspector-finding-row');
+          const itemId = String(item.id || '');
+          const override = itemId ? findingState.overrides.get(`${taskId}:${itemId}`) : '';
+          const status = override || String(item.status || '');
+          if (itemId) li.dataset.findingId = itemId;
+          if (status) li.dataset.findingStatus = status;
           const source = item.source === 'knowledge' ? t('知识') : item.source === 'review' ? t('复核') : '';
           const severity = severityLabel(item.severity);
-          const badgeText = [source, severity].filter(Boolean).join(' · ');
+          const statusText = findingStatusLabel(status);
+          const badgeText = [source, severity, statusText].filter(Boolean).join(' · ');
           const badge = elem('span', 'finding-badge', badgeText);
-          li.append(badge, elem('span', null, item.text || ''));
+          if (status) badge.dataset.status = status;
+          li.append(badge, elem('span', 'finding-text', item.text || ''));
+          if (
+            item.source === 'review' &&
+            itemId &&
+            isOpenFindingStatus(status) &&
+            typeof request === 'function'
+          ) {
+            const actions = elem('span', 'inspector-finding-actions');
+            const waiveBtn = elem(
+              'button',
+              'btn btn-quiet btn-sm',
+              findingState.busy === `${taskId}:${itemId}:waive` ? t('处理中…') : t('标记已处理'),
+            );
+            waiveBtn.type = 'button';
+            waiveBtn.dataset.findingAction = 'waive';
+            waiveBtn.disabled = Boolean(findingState.busy);
+            waiveBtn.addEventListener('click', () => void runFindingAction(node, item, 'waive'));
+            const riskBtn = elem(
+              'button',
+              'btn btn-quiet btn-sm',
+              findingState.busy === `${taskId}:${itemId}:accept-risk` ? t('处理中…') : t('接受风险'),
+            );
+            riskBtn.type = 'button';
+            riskBtn.dataset.findingAction = 'accept-risk';
+            riskBtn.disabled = Boolean(findingState.busy);
+            riskBtn.addEventListener('click', () => void runFindingAction(node, item, 'accept-risk'));
+            actions.append(waiveBtn, riskBtn);
+            li.append(actions);
+          }
           list.append(li);
         }
         children.push(elem('h4', 'inspector-section-title', t('发现')), list);
+        children.push(elem('p', 'field-note', t('人工标记只记录决定，不改写原复核记录。')));
+        if (findingState.error) {
+          const err = elem('p', 'inspector-finding-error', findingState.error);
+          err.setAttribute('role', 'alert');
+          children.push(err);
+        }
       }
       if (reviews.verdicts?.length) {
         children.push(
@@ -827,7 +897,8 @@ export function createNodeInspector({
 
   function open({ runId, node, graphView, tab = 'overview' }) {
     if (!runId || !node) return;
-    const changed = current?.runId !== runId || current?.nodeId !== node.id;
+    const runChanged = current?.runId !== runId;
+    const changed = runChanged || current?.nodeId !== node.id;
     if (!current) lastFocus = document.activeElement;
     if (!changed && detail?.loading) {
       current = { ...current, node, graphView: graphView || current.graphView };
@@ -858,6 +929,10 @@ export function createNodeInspector({
       humanState.busy = '';
       humanState.note = '';
       humanState.error = '';
+      findingState.busy = '';
+      findingState.error = '';
+      // 同一运行内切换节点后回来仍记住本次人工裁决，避免终态运行图上显示回旧状态。
+      if (runChanged) findingState.overrides.clear();
     }
     if (cached && cached.sig === sig && isTerminalStatus(node.status)) {
       detail = cached;

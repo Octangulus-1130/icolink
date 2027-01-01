@@ -1,5 +1,6 @@
 import { redact } from '../util.js';
 import { extractJsonObject } from '../json-extract.js';
+import { FINDING_LIMITS, normalizeFindings } from './findings.js';
 
 /**
  * 独立复核（O-207）。
@@ -41,6 +42,7 @@ export const DEFAULT_REVIEW_INDEPENDENCE = 'different-harness';
 export const REVIEW_LIMITS = Object.freeze({
   maxReviews: 8,
   maxIssues: 8,
+  maxFindings: FINDING_LIMITS.maxFindings,
   maxCriteria: 8,
   maxUnverified: 6,
   maxApprovedArtifacts: 8,
@@ -91,7 +93,7 @@ export function reviewIndependenceOf(task) {
  * A-02 增量字段：`id` / `evidence`；旧 JSON 只有 severity/description/suggestion，
  * 缺 id 时按位置生成稳定编号，方便修订前后对照「哪个问题解决了」。
  */
-function normalizeIssues(raw, limits, clean = text) {
+function normalizeIssues(raw, limits, clean = text, { trackExplicit = false } = {}) {
   const out = [];
   const list = Array.isArray(raw) ? raw : [];
   for (const item of list) {
@@ -100,7 +102,12 @@ function normalizeIssues(raw, limits, clean = text) {
     const severityRaw = String(item?.severity || '')
       .trim()
       .toLowerCase();
-    const id = clean(item?.id, 40) || `issue-${String(out.length + 1).padStart(3, '0')}`;
+    const askedId = clean(item?.id, 40);
+    const id = askedId || `issue-${String(out.length + 1).padStart(3, '0')}`;
+    const categoryRaw = String(item?.category || '')
+      .trim()
+      .toLowerCase();
+    const category = /^[a-z0-9_.-]{1,24}$/.test(categoryRaw) ? categoryRaw : 'review';
     const evidenceRaw = Array.isArray(item?.evidence)
       ? item.evidence
       : typeof item?.evidence === 'string'
@@ -113,13 +120,16 @@ function normalizeIssues(raw, limits, clean = text) {
     // 未知非空严重程度保守按 high 处理：拼写错误或 critical 不能 fail-open 成
     // medium 再由一句 PASS 盖过去；只有完全没写 severity 时才沿用旧默认 medium。
     const severity = ISSUE_SEVERITIES.has(severityRaw) ? severityRaw : severityRaw ? 'high' : 'medium';
-    out.push({
+    const issue = {
       id,
       severity,
+      category,
       description,
       evidence,
       suggestion: clean(item?.suggestion, limits.suggestion),
-    });
+    };
+    if (trackExplicit) issue.explicitId = Boolean(askedId);
+    out.push(issue);
     if (out.length >= limits.max) break;
   }
   return out;
@@ -329,7 +339,7 @@ export function parseReview(raw) {
   if (!Object.values(REVIEW_STATUS).includes(status) || status === REVIEW_STATUS.UNREVIEWED) {
     return unreviewedResult([`审查结论不是 PASS / REQUEST_CHANGES / REJECT 之一：${parsed?.status}`]);
   }
-  const issues = normalizeIssues(parsed.issues, PARSE_LIMITS);
+  const issues = normalizeIssues(parsed.issues, PARSE_LIMITS, text, { trackExplicit: true });
   const hasCriteriaField = Object.hasOwn(parsed, 'criteria');
   const criteria = normalizeCriteria(parsed.criteria, PARSE_LIMITS);
   const unverified = normalizeStringList(parsed.unverified, 10, 200);
@@ -768,7 +778,10 @@ export function sanitizeReviewRecord(raw) {
     requestedReviewer: safeText(source.requestedReviewer, 40),
     reasonCode: safeText(source.reasonCode, 40),
     reason: safeText(source.reason, 300),
+    checkerRole:
+      source.checkerRole === 'verifier' ? 'verifier' : source.checkerRole === 'checker' ? 'checker' : '',
     issues: normalizeIssues(source.issues, RECORD_ISSUE_LIMITS, safeText),
+    findings: normalizeFindings(source.findings, { max: REVIEW_LIMITS.maxFindings, clean: safeText }),
     criteria: normalizeCriteria(source.criteria, RECORD_CRITERIA_LIMITS, safeText),
     summary: safeText(source.summary, REVIEW_LIMITS.summary),
     unverified: normalizeStringList(
@@ -808,12 +821,16 @@ function shrinkReviewRecord(record, maxBytes) {
     approvedArtifacts: [],
     problems: [],
     issues: [...record.issues],
+    findings: [...(record.findings || [])],
     criteria: [...record.criteria],
     unverified: [...record.unverified],
   };
   while (reviewBytes(current) > maxBytes) {
     let changed = false;
-    if (current.issues.length > 1) {
+    if (current.findings.length > 1) {
+      current.findings = current.findings.slice(0, Math.max(1, Math.floor(current.findings.length / 2)));
+      changed = true;
+    } else if (current.issues.length > 1) {
       current.issues = current.issues.slice(0, Math.max(1, Math.floor(current.issues.length / 2)));
       changed = true;
     } else if (current.criteria.length > 1) {
@@ -827,6 +844,9 @@ function shrinkReviewRecord(record, maxBytes) {
       changed = true;
     } else if (current.issues.length) {
       current.issues = [];
+      changed = true;
+    } else if (current.findings.length) {
+      current.findings = [];
       changed = true;
     } else if (current.criteria.length) {
       current.criteria = [];

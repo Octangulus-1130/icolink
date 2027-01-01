@@ -11,6 +11,7 @@ import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { readSanitizedRun } from '../../src/store/sanitizers.js';
 import { publicRun } from '../../src/store/public-shape.js';
+import { projectRunFindings } from '../../src/task-graph/findings.js';
 import { parseRunListQuery, filterAndPageRuns } from '../../src/history-search.js';
 import { compareRuns } from '../../src/run-compare.js';
 import { projectOwnerForCwd } from '../../src/projects.js';
@@ -180,6 +181,13 @@ function showAction(core, flags, rest) {
   if (pub.userDecision?.decision) {
     console.log(`\n用户决定：${pub.userDecision.decision}`);
     if (pub.userDecision.note) console.log(`备注：${text(pub.userDecision.note, 200)}`);
+  }
+  const findingProjection = projectRunFindings(raw);
+  if (findingProjection.total > 0) {
+    const parts = Object.entries(findingProjection.counts)
+      .filter(([, count]) => count > 0)
+      .map(([status, count]) => `${status} ${count}`);
+    console.log(`\n复核问题：${findingProjection.total} 条${parts.length ? `（${parts.join(' · ')}）` : ''}`);
   }
 }
 

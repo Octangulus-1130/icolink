@@ -4557,6 +4557,26 @@ const EN = {
     'The complex task is using a general multi-step flow for now; retry or change the planner model in Settings.',
   '规划模型暂时不可用，已先用通用多步流程；可在设置里更换规划模型或重试。':
     'The planner model is temporarily unavailable, so a general multi-step plan is used for now; change the planner model in Settings or retry.',
+  '已修复（待验证）': 'Fixed (pending verification)',
+  已接受风险: 'Risk accepted',
+  已豁免: 'Waived',
+  需人工处理: 'Needs human review',
+  '已拒绝，需人工处理': 'Rejected; needs human review',
+  已阻塞: 'Blocked',
+  已阻断: 'Blocked',
+  '处理中…': 'Working…',
+  接受风险: 'Accept risk',
+  '人工标记只记录决定，不改写原复核记录。':
+    'Manual decisions are recorded separately and do not rewrite the original review record.',
+  '规则检查明细（{n}）· verifier=rule-checks': 'Rule check details ({n}) · verifier=rule-checks',
+  校验来源: 'Verifier source',
+  'verifier=rule-checks（确定性规则，不是 Harness）':
+    'verifier=rule-checks (deterministic rules, not a harness)',
+  'checker 参考：样本不足或旧记录未知（不参与排序）':
+    'Checker reference: insufficient samples or unknown for legacy records (not used for ranking)',
+  'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）':
+    'Checker reference: reviewed {reviewed} · passed {passed} · effective findings {effective} · missed signals {missed} (not used for ranking)',
+  复核问题人工处理: 'Review finding decision',
 };
 
 let locale = 'zh';

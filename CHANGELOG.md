@@ -15,6 +15,7 @@
 - **B03 克制视觉层**：按主人规则重做为冷灰中性底 + 单个低饱和冷强调色 + 语义状态色；无渐变、无发光、无营销欢迎大卡，保留 G5 首次引导与空会话干净状态；画布使用类型图标/发丝边框/真实并行分组，右栏足够宽时节点检查器并排让位。
 - **B04 Harness 结果契约**：新增 `harness-adapter.js` 九方法 contract；runner 唯一出口归一化结果并区分完整/部分/空输出/超时/取消，空串 usage 归一为未知 `null`，保留 raw/stderr/limits。
 - **B05 有界评分派活**：`assignInfluence` 默认 `assist`（可信下界 ±6、insufficient 不加分、preliminary 轻权、stable 全权、历史完成率样本缩放、prefer 优先、派活理由含实证下界/置信度/样本数）；`off` 可显式关闭。设置「运行与执行 → 评分与派活」可直接切换；`#buildAssigner` 默认读取评分卡并按运行/任务类别缓存，off 时完全不读历史/账本；v1 旧配置里被强制写死的 off 一次性迁移为 assist，v2 起显式保存的 off 原样保留。
+- **批次 4 剩余（C3）**：角色标签落盘（复核 checker、汇总 synthesizer、主管 lead，旧记录只读兼容推断不反写），确定性质量规则显式标为 `verifier=rule-checks`（不伪装 Harness）；复核 finding 跨修订生命周期（open/fixed/verified/reopened/accepted-risk/waived/needsHuman/rejectedNeedHuman，支持显式 issue id 与保守描述 hash 匹配、每版≤8 条有界、旧 `issues` 兼容、同步知识交接 `review_finding`）；`GET/POST /api/runs/:id/findings` 只读投影与人工「标记已处理/接受风险」（写审计与运行级 `findingDecisions`，不改写原 review；CLI `runs show` 摘要计数）；节点检查器/黑板摘要展示 finding 状态与人工操作；评分卡/解释新增 checker 离线参考指标（有效 finding/漏检事件，旧记录未知，不参与综合分与排序）。
 - **B06 可靠性回归**：事件落盘/分页/跨重启、检查点/恢复、取消与 runner 收尾相关测试通过。
 - **B07 验收进展**：全量 `node scripts/test-run.mjs` 2820 total / 2792 pass / 0 fail / 28 skip；受影响 E2E 13/13 pass；`npm run visual:check` 通过；安全专项 131 pass / 6 skip；临时数据目录真实 Harness 补跑证据见 `docs/3x-real-harness-acceptance-2027-01-01.md`。独立复核、执行中改派、真实进程恢复仍未证明，**未达 3.x 发布门禁，不发布 Release**。
 

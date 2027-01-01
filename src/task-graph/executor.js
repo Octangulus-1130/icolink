@@ -27,6 +27,7 @@ import {
   sanitizeReviewRecord,
 } from './review.js';
 import { assessQuality, checkExpectedArtifacts } from './quality.js';
+import { advanceFindings } from './findings.js';
 
 /** 合并产物清单并去重。失败重试时两轮的成果要合在一起，不是覆盖。 */
 function mergeArtifacts(existing, incoming) {
@@ -156,6 +157,7 @@ export async function runGraph(
     let revision = 0;
     let executions = 0;
     let previousReview = '';
+    let findingLedger = [];
 
     /** 把一次执行结果里的产出并进任务（含失败时的中间成果，O-206 第 3 条）。 */
     const absorb = (list) => {
@@ -328,11 +330,26 @@ export async function runGraph(
               (Array.isArray(verdict?.problems) ? verdict.problems.join('；') : '') ||
               reasonFallback,
           ).slice(0, 300);
+          // C3：跨修订维护 finding 生命周期（纯派生，无额外模型调用）。
+          const outcomeNeedsHuman =
+            status === REVIEW_STATUS.UNREVIEWED ||
+            (status === REVIEW_STATUS.REQUEST_CHANGES && revision >= maxRevisions);
+          findingLedger = advanceFindings(
+            findingLedger,
+            Array.isArray(verdict?.issues) ? verdict.issues : [],
+            {
+              revision,
+              reviewStatus: status,
+              reviewerHarnessId: verdict?.reviewerHarnessId ?? verdict?.reviewerId ?? '',
+              needsHuman: outcomeNeedsHuman,
+            },
+          );
           // O-207 第 10 条 + A-01/A-02：审查记录带上身份/策略/结构化结论与
           // 对应 revision；持久化时按 REVIEW_LIMITS 截断。
           const record = sanitizeReviewRecord({
             revision,
             status,
+            checkerRole: 'checker',
             executorId: verdict?.executorId ?? harnessId ?? '',
             reviewerId: verdict?.reviewerId ?? '',
             executorHarnessId: verdict?.executorHarnessId ?? harnessId ?? '',
@@ -349,6 +366,7 @@ export async function runGraph(
             reasonCode,
             reason: reasonText || reasonFallback,
             issues: verdict?.issues,
+            findings: findingLedger,
             criteria: verdict?.criteria,
             summary: verdict?.summary,
             unverified: verdict?.unverified,
@@ -366,6 +384,7 @@ export async function runGraph(
             status,
             revision,
             issues: record.issues,
+            findings: record.findings,
             criteria: record.criteria,
             unverified: record.unverified,
             summary: record.summary,

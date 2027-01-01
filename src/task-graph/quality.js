@@ -377,6 +377,8 @@ function qualityResult(checks, modelReview) {
 
   return {
     verdict,
+    // C3：确定性规则检查显式标为 verifier=rule-checks（不是 Harness）。
+    verifier: 'rule-checks',
     // 规则结论与模型判断分开存放：混在一起会让「谁说的」变成一笔糊涂账。
     ruleChecks: { checks, errors, warnings },
     // 只作辅助信息。界面应标成「AI 评审意见」，不能写成「质量分不及格」。

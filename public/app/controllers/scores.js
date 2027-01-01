@@ -146,6 +146,26 @@ function buildCard(ctx, card) {
     elem('span', '', t('维度覆盖率 {p}', { p: pct(card.coverage) })),
   );
   wrap.append(meta);
+  const checker = card.checkerReference;
+  if (checker) {
+    wrap.append(
+      elem(
+        'p',
+        'hint score-checker-ref',
+        checker.unknown
+          ? t('checker 参考：样本不足或旧记录未知（不参与排序）')
+          : t(
+              'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）',
+              {
+                reviewed: checker.reviewedTasks ?? 0,
+                passed: checker.passedTasks ?? 0,
+                effective: checker.effectiveFindings == null ? t('未知') : checker.effectiveFindings,
+                missed: checker.missedEvents == null ? t('未知') : checker.missedEvents,
+              },
+            ),
+      ),
+    );
+  }
 
   const dims = elem('div', 'score-dims');
   for (const key of DIM_KEYS) {
@@ -328,6 +348,26 @@ function renderExplain(ctx, explain) {
     if (dim.score != null && dim.formula) {
       parts.push(elem('p', 'hint', `${t(dim.label)} 公式：${dim.formula}`));
     }
+  }
+  if (explain.checkerReference) {
+    const ref = explain.checkerReference;
+    parts.push(
+      elem(
+        'p',
+        'hint score-checker-ref',
+        ref.unknown
+          ? t('checker 参考：样本不足或旧记录未知（不参与排序）')
+          : t(
+              'checker 参考：复核任务 {reviewed} · 通过 {passed} · 有效 finding {effective} · 漏检事件 {missed}（不参与排序）',
+              {
+                reviewed: ref.reviewedTasks ?? 0,
+                passed: ref.passedTasks ?? 0,
+                effective: ref.effectiveFindings == null ? t('未知') : ref.effectiveFindings,
+                missed: ref.missedEvents == null ? t('未知') : ref.missedEvents,
+              },
+            ),
+      ),
+    );
   }
   if (explain.missing?.length) {
     parts.push(

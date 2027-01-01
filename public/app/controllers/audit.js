@@ -329,6 +329,7 @@ const AUDIT_EVENT_TEXT = {
   'error.orphan': '中断未收尾',
   'recovery.resume': '恢复续跑',
   'knowledge.review': '知识裁决',
+  'finding.decision': '复核问题人工处理',
 };
 
 function setTab(ctx, name) {

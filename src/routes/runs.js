@@ -19,6 +19,8 @@ import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
 import { readSanitizedRun, sanitizeUserDecision } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
+import { applyFindingDecision, projectRunFindings } from '../task-graph/findings.js';
+import { deriveRunCheckerMetrics } from '../harness-score/checker-quality.js';
 import {
   collectThreadSettings,
   planThreadContext,
@@ -77,7 +79,7 @@ const ASK_USER_ANSWER_PATH =
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -1076,6 +1078,70 @@ async function postKnowledge(req, res, { core, runId }) {
   return true;
 }
 
+// C3 finding 生命周期：只读投影（来自 graph.reviews + findingDecisions，有界脱敏）。
+function getFindings(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const projection = projectRunFindings(run);
+  sendJson(res, 200, {
+    ...projection,
+    checker: deriveRunCheckerMetrics(run),
+  });
+  return true;
+}
+
+// C3 人工 waive/accept-risk：不改写原 review 记录，只存运行级 findingDecisions 并写审计。
+async function postFindings(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const existing = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!existing) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, existing.projectId, existing.cwd);
+  const before = projectRunFindings(existing).findings.find(
+    (item) => item.taskId === stringOf(body?.taskId).trim() && item.id === stringOf(body?.findingId).trim(),
+  );
+  const result = applyFindingDecision(existing, {
+    taskId: stringOf(body?.taskId),
+    findingId: stringOf(body?.findingId),
+    action: body?.action,
+    note: stringOf(body?.note),
+  });
+  if (!result.ok) throw new HttpError(result.status, result.message, result.code);
+  const updated = core.store.updateRun(runId, { findingDecisions: result.decisions });
+  if (!updated) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  // 审计只记事件与状态迁移，不写备注正文或 finding 描述。
+  try {
+    const scope = { runId };
+    if (updated.projectId) scope.projectId = updated.projectId;
+    core.audit?.append?.({
+      type: 'run',
+      event: 'finding.decision',
+      scope,
+      outcome: 'ok',
+      actor: { kind: 'user' },
+      detail: {
+        taskId: result.decision.taskId,
+        findingId: result.decision.findingId,
+        action: result.decision.action,
+        fromStatus: before?.status || '',
+        toStatus: result.decision.action,
+        hasNote: Boolean(stringOf(body?.note).trim()),
+      },
+    });
+  } catch {
+    /* 审计写入失败不推翻已经完成的人工裁决 */
+  }
+  const projection = projectRunFindings(updated);
+  sendJson(res, 200, {
+    run: publicRun(updated),
+    findingDecision: result.decision,
+    ...projection,
+  });
+  return true;
+}
+
 /**
  * 记录用户对运行结果的确认：accepted（接受）/ modified（修改后采用）/
  * rejected（拒绝）。统计按工作流与版本汇总这三种结果；没有记录就是未知，
@@ -1520,6 +1586,7 @@ const RUN_ACTIONS = {
   '/cancel': { POST: postCancel },
   '/budget': { POST: postBudget },
   '/knowledge': { GET: getKnowledge, POST: postKnowledge },
+  '/findings': { GET: getFindings, POST: postFindings },
   '/workflow': { POST: postWorkflow },
   '/decision': { POST: postDecision },
   '/confirmation': { POST: postDecision },

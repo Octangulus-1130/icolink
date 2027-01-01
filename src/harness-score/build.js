@@ -27,6 +27,7 @@ import { DAY_MS, betaInterval, clamp01, dayIndexOf, dayKeyToIndex, isoWeekKey, r
 import { createStats, addContributions } from './stats.js';
 import { collectCohort, selectionMatches } from './cohort.js';
 import { extractRunContributions } from './extract.js';
+import { checkerReferenceForRuns } from './checker-quality.js';
 
 function addToMap(map, key, value) {
   map.set(key, (map.get(key) || 0) + value);
@@ -744,6 +745,11 @@ export function buildScorecard(runs = [], options = {}) {
           : Number(exclusions.versionDiscounted)) > 0,
     };
     card.coverageNotes = coverageNotesOf(card, live);
+    // C3：checker 质量只作参考展示（轻量、不参与分数与排序，旧记录/无样本为未知）。
+    card.checkerReference = checkerReferenceForRuns(
+      rangeRuns.filter((run) => run && typeof run === 'object' && run.kind !== 'trial'),
+      harnessId,
+    );
     harnesses.push(card);
   }
 

@@ -8,6 +8,7 @@
  */
 
 import { maskReportPath, maskReportText } from '../path-redact.js';
+import { mergeFindingsWithDecisions } from '../task-graph/findings.js';
 
 export const GRAPH_VIEW_LIMITS = Object.freeze({
   maxNodes: 32,
@@ -160,6 +161,7 @@ function summarizeReviews(raw) {
   const findings = [];
   let issueCount = 0;
   let status = '';
+  let latestWithFindings = null;
   for (const review of list) {
     if (!review || typeof review !== 'object') continue;
     const verdict = text(review.status || review.verdict || '', 24).toUpperCase();
@@ -169,18 +171,46 @@ function summarizeReviews(raw) {
     }
     const issues = Array.isArray(review.issues) ? review.issues : [];
     issueCount += issues.length;
-    for (const issue of issues) {
+    if (Array.isArray(review.findings)) latestWithFindings = review;
+  }
+  if (latestWithFindings) {
+    // C3：新记录直接投影 finding 生命周期状态（含 open/fixed/verified/waived 等）。
+    for (const finding of latestWithFindings.findings) {
       if (findings.length >= GRAPH_VIEW_LIMITS.maxFindingsPerNode) break;
-      if (!issue || typeof issue !== 'object') continue;
-      const body = text(issue.description || issue.summary || issue.text || '', 160);
+      if (!finding || typeof finding !== 'object') continue;
+      const body = text(finding.description || finding.summary || finding.text || '', 160);
       if (!body) continue;
       findings.push({
         source: 'review',
+        id: text(finding.id || '', 40),
         kind: 'review_finding',
-        severity: text(issue.severity || '', 16),
-        status: verdict,
+        severity: text(finding.severity || '', 16),
+        category: text(finding.category || 'review', 24),
+        status: text(finding.status || 'open', 24),
+        baseStatus: text(finding.baseStatus || finding.status || 'open', 24),
         text: body,
       });
+    }
+  } else {
+    for (const review of list) {
+      if (!review || typeof review !== 'object') continue;
+      const verdict = text(review.status || review.verdict || '', 24).toUpperCase();
+      const issues = Array.isArray(review.issues) ? review.issues : [];
+      for (const issue of issues) {
+        if (findings.length >= GRAPH_VIEW_LIMITS.maxFindingsPerNode) break;
+        if (!issue || typeof issue !== 'object') continue;
+        const body = text(issue.description || issue.summary || issue.text || '', 160);
+        if (!body) continue;
+        findings.push({
+          source: 'review',
+          id: text(issue.id || '', 40),
+          kind: 'review_finding',
+          severity: text(issue.severity || '', 16),
+          category: text(issue.category || 'review', 24),
+          status: verdict,
+          text: body,
+        });
+      }
     }
   }
   return {
@@ -262,11 +292,19 @@ function effectiveStatus(rawStatus, { runState, skipped }) {
 
 function roleFor(kind, stepItem, fallbackRole = 'member') {
   const stepRole = stepItem && typeof stepItem.role === 'string' ? stepItem.role : '';
-  if (stepRole) return text(stepRole, 24);
-  if (kind === 'verify') return 'verifier';
-  if (kind === 'join' || kind === 'summary') return 'synthesizer';
-  if (kind === 'plan') return 'lead';
-  return fallbackRole;
+  // 旧记录兼容推断（只展示不反写）：worker/member 或空角色按 deliverable/label/节点类型推断。
+  if (!stepRole || stepRole === 'worker' || stepRole === 'member') {
+    if (kind === 'verify') return 'verifier';
+    if (kind === 'join' || kind === 'summary') return 'synthesizer';
+    if (kind === 'plan') return 'lead';
+    const label = String(stepItem?.label || '');
+    if (stepItem?.deliverable === false) {
+      if (/质量评审|quality/i.test(label)) return 'verifier';
+      if (/复核|review/i.test(label)) return 'checker';
+    }
+    return stepRole || fallbackRole;
+  }
+  return text(stepRole, 24);
 }
 
 // eslint-disable-next-line complexity -- 节点投影逐字段白名单组装。

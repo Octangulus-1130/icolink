@@ -10,6 +10,8 @@ import { buildArtifactIndex } from '../storage/records.js';
 import { redactValue, redactBoundedText } from '../redact-value.js';
 import { sanitizeQuality } from './quality-shape.js';
 import { sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeFindingDecisions } from '../task-graph/findings.js';
+import { sanitizeStepRole } from '../roles.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
@@ -213,7 +215,7 @@ function publicStep(step) {
     harnessId: cleanText(step.harnessId, 40),
     name: cleanText(step.name, 80),
     monogram: cleanText(step.monogram, 4),
-    role: cleanText(step.role, 20) || 'member',
+    role: sanitizeStepRole(step.role),
     round: Number.isFinite(Number(step.round)) ? Number(step.round) : null,
     // 汇总可能换人重试，第几次得让前端看得见：不然并排几张「汇总」卡片
     // 分不出谁先谁后，排查时也没有序号可对。
@@ -343,6 +345,7 @@ export function publicRun(run) {
     workflow: run.workflow ? redactDeep(run.workflow) : null,
     workflowSnapshot: run.workflowSnapshot ? redactDeep(run.workflowSnapshot) : null,
     userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
+    findingDecisions: sanitizeFindingDecisions(run.findingDecisions),
     decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
     approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
     askUsers: Array.isArray(run.askUsers) ? redactDeep(run.askUsers) : [],

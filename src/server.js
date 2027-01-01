@@ -203,6 +203,7 @@ export const STATIC_FILES = new Map([
   ['/app/approval-service.js', ['app/approval-service.js', 'text/javascript; charset=utf-8']],
   ['/app/inbox-model.js', ['app/inbox-model.js', 'text/javascript; charset=utf-8']],
   ['/app/blackboard-model.js', ['app/blackboard-model.js', 'text/javascript; charset=utf-8']],
+  ['/app/finding-status.js', ['app/finding-status.js', 'text/javascript; charset=utf-8']],
   ['/app/trigger-model.js', ['app/trigger-model.js', 'text/javascript; charset=utf-8']],
   ['/app/automation-model.js', ['app/automation-model.js', 'text/javascript; charset=utf-8']],
   [
