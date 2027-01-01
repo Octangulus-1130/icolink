@@ -492,6 +492,12 @@ const EN = {
   node_rerun_unavailable: 'Node rerun is not available.',
   node_steer_unavailable: 'Node steering is not available.',
   steer_text_invalid: 'Steer text is empty or too long.',
+  steer_text_required: 'Enter the steering instruction first.',
+  steer_text_too_long: 'Steering text must be at most 2000 characters.',
+  steer_target_invalid: 'Steering target must be run or an existing task id.',
+  steer_mode_invalid: 'Steering mode must be next-step.',
+  steer_project_mismatch: 'A steering message must stay in the original project.',
+  steer_unavailable: 'Controlled steering is not available.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

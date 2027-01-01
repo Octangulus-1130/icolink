@@ -2099,6 +2099,45 @@
           </div>
         </section>
         <footer class="composer" id="composer">
+          <!-- 批次 6B：受控插话（下一步生效），默认折叠，按运行中状态显示 -->
+          <details class="steer-box" id="steer-box" hidden>
+            <summary class="steer-box-line">
+              <span class="steer-box-title" data-i18n="插话（下一步生效）">插话（下一步生效）</span>
+              <span class="steer-box-meta" id="steer-meta"></span>
+            </summary>
+            <div class="steer-box-body">
+              <p
+                class="steer-box-note"
+                data-i18n="只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。"
+              >
+                只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。
+              </p>
+              <form class="steer-form" id="steer-form" novalidate>
+                <label class="visually-hidden" for="steer-target" data-i18n="作用范围">作用范围</label>
+                <select id="steer-target" data-i18n-aria="作用范围"></select>
+                <label class="visually-hidden" for="steer-text" data-i18n="插话内容">插话内容</label>
+                <input
+                  id="steer-text"
+                  type="text"
+                  maxlength="2000"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="补充要求（最多 2000 字）"
+                  data-i18n-placeholder="补充要求（最多 2000 字）"
+                />
+                <button
+                  type="submit"
+                  class="btn btn-quiet btn-compact"
+                  id="steer-submit"
+                  data-i18n="排队插话"
+                >
+                  排队插话
+                </button>
+              </form>
+              <p class="steer-status" id="steer-status" role="status" hidden></p>
+              <ul class="steer-list" id="steer-list" hidden></ul>
+            </div>
+          </details>
           <div class="planner-skip-hint" id="planner-skip-hint" hidden>
             <p class="planner-skip-hint-text" id="planner-skip-hint-text">
               <span

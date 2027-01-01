@@ -99,6 +99,7 @@ export {};
  * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow] 工作流归属摘要
  * @property {object|null} [workflowSnapshot] 模板设计内容快照（不含运行图）
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision] 用户确认结果
+ * @property {object[]} [steerLog] 批次 6B 受控插话队列（有界；正文脱敏，落盘 ≤20 条）
  * @property {Array<{taskId:string, findingId:string, action:'waived'|'accepted-risk', at:string, note:string}>} [findingDecisions] C3 人工 finding 决策（不改写原 review 记录）
  * @property {object|null} [decisionGate] 工作流用户决定闸门快照（默认关闭；等待/已决定状态）
  * @property {string|null} [reworkRunId] 「需修改」后发起的返工运行
@@ -179,6 +180,9 @@ export {};
  * @property {string} [category] finding 类别码
  * @property {string} [severity] finding 严重级别码
  * @property {number} [revision] 修订轮次
+ * @property {string} [steerId] 批次 6B 插话记录 ID（只 ID，不含正文）
+ * @property {string} [stepId] 批次 6B 插话应用到的步骤/检查点 ID
+ * @property {number} [chars] 批次 6B 插话字符数（只计数）
  */
 
 /**
@@ -267,6 +271,7 @@ export {};
  * @property {object[]} [approvals] Phase 3 人工确认（approval）状态列表
  * @property {object[]} [askUsers] H1.2 向你提问（ask_user）等待/回答状态列表
  * @property {object|null} followup H2 运行中追问/断点续规划状态（仅摘要，不含正文；无则为 null）
+ * @property {object[]} steerLog 批次 6B 受控插话队列/历史（有界，正文脱敏 ≤2000 字，无插话时为空数组）
  * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode

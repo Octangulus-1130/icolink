@@ -219,6 +219,7 @@ export const STATIC_FILES = new Map([
     '/app/controllers/collab-timeline.js',
     ['app/controllers/collab-timeline.js', 'text/javascript; charset=utf-8'],
   ],
+  ['/app/controllers/steer.js', ['app/controllers/steer.js', 'text/javascript; charset=utf-8']],
   [
     '/app/controllers/blackboard-summary.js',
     ['app/controllers/blackboard-summary.js', 'text/javascript; charset=utf-8'],

@@ -16,7 +16,7 @@ import { projectOwnerForCwd } from '../projects.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
-import { readSanitizedRun, sanitizeUserDecision } from '../store/sanitizers.js';
+import { readSanitizedRun, sanitizeSteerLog, sanitizeUserDecision } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
 import { applyFindingDecision, projectRunFindings } from '../task-graph/findings.js';
@@ -79,6 +79,7 @@ const ASK_USER_ANSWER_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-user\/([A-Za-z0-9_-]{1,40})\/answer$/;
 const ASK_USERS_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/ask-users$/;
 const FOLLOWUP_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/followup$/;
+const STEER_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steer$/;
 const RUN_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/findings|\/timeline|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
@@ -1594,6 +1595,52 @@ function getFollowup(req, res, { core, runId, checkReadRate }) {
   return true;
 }
 
+// 批次 6B：受控插话（next-step 模式）。排队只改 run.steerLog，不打断在飞步骤；
+// 权限/所有权校验在 orchestrator.queueSteer 内与 cancel/节点操作保持同一口径。
+async function postSteer(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const body = await readJsonBody(req);
+  const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const askedProject = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+  if (askedProject && askedProject !== (run.projectId || '')) {
+    throw new HttpError(409, '插话必须留在原来的项目里', 'steer_project_mismatch');
+  }
+  if (typeof core.orchestrator?.queueSteer !== 'function') {
+    throw new HttpError(409, '当前服务不支持受控插话', 'steer_unavailable');
+  }
+  const result = core.orchestrator.queueSteer(runId, {
+    text: payload.text,
+    target: payload.target,
+    mode: payload.mode,
+  });
+  sendJson(res, 201, {
+    ok: true,
+    run: publicRun(result.run),
+    steer: result.steer,
+    steerLog: result.steerLog,
+  });
+  return true;
+}
+
+function getSteer(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId) || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, run.projectId, run.cwd);
+  const entries = sanitizeSteerLog(run.steerLog);
+  sendJson(res, 200, {
+    runId: run.id,
+    state: run.state,
+    steerLog: entries,
+    queued: entries.filter((item) => item.status === 'queued'),
+    limits: { maxEntries: 20, maxTextChars: 2000 },
+  });
+  return true;
+}
+
 // 批次 6A：只读协作时间线（无正文/无绝对路径/分页有界，权限与速率限制复用只读路径）。
 // eslint-disable-next-line complexity -- 参数校验/项目范围/分页分支集中一处便于核对顺序。
 function getTimeline(req, res, { core, runId, url, checkReadRate }) {
@@ -1758,6 +1805,16 @@ const TABLE = [
     method: 'GET',
     pattern: FOLLOWUP_PATH,
     handle: (req, res, ctx) => getFollowup(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'POST',
+    pattern: STEER_PATH,
+    handle: (req, res, ctx) => postSteer(req, res, { ...ctx, runId: ctx.params[0] }),
+  },
+  {
+    method: 'GET',
+    pattern: STEER_PATH,
+    handle: (req, res, ctx) => getSteer(req, res, { ...ctx, runId: ctx.params[0] }),
   },
   {
     method: 'GET',

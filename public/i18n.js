@@ -4675,6 +4675,28 @@ const EN = {
   改为引用文件: 'Changed to a file reference',
   重复内容已合并: 'Merged duplicate',
   未放入: 'Not included',
+  /* ── 批次 6B：受控插话/纠偏（steer）最小版本 ── */
+  '插话（下一步生效）': 'Steer (applies next step)',
+  '只在下一步开始时生效，不会打断当前步骤；想立刻调整请用下方输入框发送追问。':
+    'Applies only when the next step starts and never interrupts the current step; to adjust immediately, send a follow-up with the input below.',
+  作用范围: 'Applies to',
+  插话内容: 'Steering instruction',
+  '补充要求（最多 2000 字）': 'Additional instruction (up to 2000 chars)',
+  排队插话: 'Queue steer',
+  接下来的步骤: 'Upcoming steps',
+  '排队 {queued} 条 · 已应用 {applied} 条': '{queued} queued · {applied} applied',
+  '排队 {queued} 条': '{queued} queued',
+  '已应用 {applied} 条': '{applied} applied',
+  已丢弃: 'Discarded',
+  已失效: 'Expired',
+  指定步骤: 'Selected step',
+  插话记录: 'Steering log',
+  '已排队，将在下一步开始时生效': 'Queued; it will take effect when the next step starts',
+  请先写下要补充的要求: 'Enter the steering instruction first',
+  '插话内容最多 2000 字': 'Steering text must be at most 2000 characters.',
+  插话排队: 'Steer queued',
+  插话已应用: 'Steer applied',
+  节点插话: 'Node steer',
 };
 
 let locale = 'zh';

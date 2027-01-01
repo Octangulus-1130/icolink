@@ -10,6 +10,7 @@ import { CAPABILITY_KEYS, stripAnsi } from '../capabilities.js';
 import { summarizeText } from '../context-budget.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from '../task-graph/schema.js';
 import { extractJsonObject } from '../json-extract.js';
+import { splitSteerPromptSection } from '../steer.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -25,18 +26,59 @@ const SYNTH_TOTAL = 28_000;
 export const STRATEGY_PROMPT_CAP = 20_000;
 export const STEP_PROMPT_CAP = 24_000;
 
-/** 单条提示词超过命令行安全上限时留头留尾（结尾通常是本轮要求/格式说明）。 */
+/**
+ * 单条提示词超过命令行安全上限时留头留尾（结尾通常是本轮要求/格式说明）。
+ *
+ * 批次 6B：用户插话段（`## 用户插话（优先遵守）`）必须优先保留——超长时
+ * 先压缩其余正文，再把插话段原样接回末尾；插话本身也超过上限时才压缩它。
+ */
 export function fitPromptForArgv(prompt, { limit = STEP_PROMPT_CAP, ref = '' } = {}) {
   const text = String(prompt ?? '');
   const max =
     Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : STEP_PROMPT_CAP;
   if (text.length <= max) return text;
-  return summarizeText(text, {
-    limit: max,
-    head: Math.floor(max * 0.3),
-    ref,
-    reason: '受单条指令长度上限限制',
-  }).text;
+  const split = splitSteerPromptSection(text);
+  if (!split) {
+    return summarizeText(text, {
+      limit: max,
+      head: Math.floor(max * 0.3),
+      ref,
+      reason: '受单条指令长度上限限制',
+    }).text;
+  }
+  const sep = 2;
+  let steer = split.steer;
+  if (steer.length > max) {
+    const nl = steer.indexOf('\n');
+    const heading = nl === -1 ? steer : steer.slice(0, nl);
+    const body = nl === -1 ? '' : steer.slice(nl + 1);
+    const room = Math.max(0, max - heading.length - 1);
+    steer =
+      room > 0
+        ? `${heading}\n${
+            summarizeText(body, {
+              limit: room,
+              head: Math.floor(room * 0.5),
+              ref,
+              reason: '受单条指令长度上限限制',
+            }).text
+          }`.slice(0, max)
+        : heading.slice(0, max);
+  }
+  const baseRoom = max - steer.length - (split.base ? sep : 0);
+  const base = split.base;
+  if (baseRoom <= 0) return steer.slice(0, max);
+  const keptBase =
+    base.length > baseRoom
+      ? summarizeText(base, {
+          limit: baseRoom,
+          head: Math.floor(baseRoom * 0.3),
+          ref,
+          reason: '受单条指令长度上限限制',
+        }).text
+      : base;
+  if (!keptBase) return steer.slice(0, max);
+  return `${keptBase}\n\n${steer}`.slice(0, max);
 }
 
 function tail(text, limit) {

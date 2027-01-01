@@ -49,6 +49,8 @@ export function createSynthesisAttempt(deps) {
     createUsageGuard = () => ({ applied: { tokens: 0, costUsd: 0 }, guard: null }),
     budgetGate = null,
     evaluateBudget = null,
+    // 批次 6B：汇总开始前的插话检查点（返回 { section }；无插话为空串）。
+    takeSteer = null,
   } = deps;
   const settingsNow = () => {
     const value = typeof settings === 'function' ? settings() : settings;
@@ -138,12 +140,20 @@ export function createSynthesisAttempt(deps) {
       verifyCrossProject(runId);
       store.updateSynthesis(runId, { state: STATES.RUNNING, startedAt: nowIso() });
       board?.markStatus(runId, synthesis.id, 'running');
+      // 批次 6B：汇总开始前消费排队插话；只注入汇总提示词，不改参与者产出。
+      const takenSteer =
+        typeof takeSteer === 'function'
+          ? takeSteer(runId, { stepId: synthesis.id, checkpoint: 'synthesis' })
+          : null;
+      const steerSuffix = takenSteer?.section ? `\n\n${takenSteer.section}` : '';
       const rawPrompt =
         synthPrompt(task, usable, { sources, materials: store.get(runId)?.materials || [] }) +
         // A-408 严格引用模式：第一次没标来源，第二次把要求写在最后强调一遍。
         (citationRetry
           ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
-          : '');
+          : '') +
+        // 插话段放在末尾，fitPromptForArgv 会优先保留它。
+        steerSuffix;
       const budget = budgetOf(runId);
       const timeoutBase = stepTimeoutMs(run, author, settingsNow()?.defaultTimeoutMs);
       const usageCtx =

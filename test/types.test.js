@@ -218,6 +218,9 @@ const FIELD_CONTRACTS = [
       'category',
       'severity',
       'revision',
+      'steerId',
+      'stepId',
+      'chars',
     ],
   },
   {

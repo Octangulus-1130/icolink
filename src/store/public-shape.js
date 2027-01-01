@@ -19,6 +19,7 @@ import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
+import { sanitizeSteerLog } from './steer-shape.js';
 import {
   sanitizeStoredRelaySegments,
   sanitizeStoredRoundtableRoles,
@@ -239,6 +240,12 @@ export function publicEvent(event) {
     ...(Number.isFinite(Number(event.revision)) && event.revision !== null && event.revision !== undefined
       ? { revision: Math.max(0, Math.min(999, Math.floor(Number(event.revision)))) }
       : {}),
+    // 批次 6B：受控插话只记代码/ID/字符数，绝不写入插话正文。
+    ...(typeof event.steerId === 'string' && event.steerId ? { steerId: cleanText(event.steerId, 40) } : {}),
+    ...(typeof event.stepId === 'string' && event.stepId ? { stepId: cleanText(event.stepId, 40) } : {}),
+    ...(Number.isFinite(Number(event.chars)) && event.chars !== null && event.chars !== undefined
+      ? { chars: Math.max(0, Math.min(1_000_000, Math.floor(Number(event.chars)))) }
+      : {}),
   };
 }
 
@@ -396,6 +403,7 @@ export function publicRun(run) {
     approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
     askUsers: Array.isArray(run.askUsers) ? redactDeep(run.askUsers) : [],
     followup: sanitizeRunFollowup(run.followup),
+    steerLog: sanitizeSteerLog(run.steerLog),
     reworkRunId:
       typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：

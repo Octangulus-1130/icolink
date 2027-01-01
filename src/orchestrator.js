@@ -14,6 +14,7 @@ import { resolveCitationsForRun, revalidateRunCitations } from './citation-valid
 import { recomputeQualityWithCitations } from './task-graph/quality.js';
 import { latestTaskFindings } from './task-graph/findings.js';
 import { notePatch } from './note-parts.js';
+import { buildSteerSection, cleanSteerText, sanitizeSteerText, STEER_LIMITS } from './steer.js';
 
 import { normalizeRounds, nowIso } from './util.js';
 import {
@@ -438,6 +439,8 @@ export class Orchestrator {
       },
       budgetGate: (id) => this.#budgetGate(id),
       evaluateBudget: (id) => this.#evaluateLiveBudget(id),
+      // 批次 6B：汇总开始前的插话检查点（在汇总 prompt 组装前消费）。
+      takeSteer: (id, options) => this.#takeSteer(id, options),
     });
     this.budgetGates = createBudgetGate({
       budgets: this.budgets,
@@ -2122,6 +2125,8 @@ export class Orchestrator {
         : {}),
     };
     this.store.updateRun(runId, patch);
+    // 批次 6B：取消/追问打断后不再有下一步检查点，未消费插话明确收口（不静默留着）。
+    this.#closeQueuedSteer(runId, 'discarded', followup ? 'followup' : 'cancelled');
     this.runSignals.get(runId)?.abort();
     for (const controller of this.#controllersFor(runId)) controller.abort();
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
@@ -3061,7 +3066,232 @@ export class Orchestrator {
     return { run: this.store.get(runId), nodeId: key, harnessId: wanted };
   }
 
-  /** Phase 4：节点插话（写入有界 steerLog；终态拒绝、仅持有进程）。 */
+  /** 批次 6B：插话目标存在性（run 之外的 taskId 必须已在任务图或步骤里出现）。 */
+  #steerTargetExists(run, target) {
+    const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
+    if (tasks.some((task) => task && task.id === target)) return true;
+    const steps = Array.isArray(run?.steps) ? run.steps : [];
+    return steps.some((step) => step && step.taskId === target);
+  }
+
+  /** 批次 6B：审计只记 ID/目标/字符数/步骤 ID，绝不写插话正文。 */
+  #auditSteerEvent(event, run, entry, stepId = '') {
+    try {
+      const scope = { runId: run?.id || '' };
+      if (run?.projectId) scope.projectId = run.projectId;
+      if (stepId) scope.stepId = stepId;
+      this.audit?.append?.({
+        type: 'run',
+        event,
+        scope,
+        outcome: 'ok',
+        actor: { kind: 'user' },
+        detail: {
+          steerId: entry.id,
+          target: entry.target || 'run',
+          chars: String(entry.text || '').length,
+          ...(stepId ? { stepId } : {}),
+        },
+      });
+    } catch {
+      /* 审计失败不推翻已经完成的插话操作 */
+    }
+  }
+
+  /** 批次 6B：run.events 只记代码/ID/字符数（不写正文），与 200 条事件窗口共用。 */
+  #recordSteerApplied(runId, entry, { taskId = '', stepId = '' } = {}) {
+    if (typeof this.store?.recordRunEvent !== 'function') return;
+    try {
+      this.store.recordRunEvent(runId, {
+        kind: 'steer',
+        code: 'steer.applied',
+        steerId: entry.id,
+        target: entry.target || 'run',
+        taskId: typeof taskId === 'string' ? taskId.slice(0, 40) : '',
+        stepId: typeof stepId === 'string' ? stepId.slice(0, 40) : '',
+        chars: String(entry.text || '').length,
+        status: 'applied',
+        action: 'applied',
+      });
+    } catch {
+      /* 事件写入失败不影响已应用的插话 */
+    }
+  }
+
+  /** 批次 6B：检查点消费——把匹配的 queued 插话标记 applied 并返回提示词段落。 */
+  #takeSteer(runId, { taskId = '', stepId = '', checkpoint = '', defer = false } = {}) {
+    const run = this.store.get(runId);
+    if (!run) return { section: '', ids: [], entries: [] };
+    const list = Array.isArray(run.steerLog) ? run.steerLog : [];
+    const wantedTask = typeof taskId === 'string' ? taskId : '';
+    const candidates = list.filter((entry) => {
+      if (!entry || entry.status !== 'queued' || typeof entry.text !== 'string' || !entry.text.trim()) {
+        return false;
+      }
+      const target =
+        typeof entry.target === 'string' && entry.target
+          ? entry.target
+          : typeof entry.nodeId === 'string' && entry.nodeId
+            ? entry.nodeId
+            : 'run';
+      if (target === 'run') return true;
+      if (!wantedTask) return false;
+      return target === wantedTask || entry.nodeId === wantedTask;
+    });
+    if (!candidates.length) return { section: '', ids: [], entries: [] };
+    const selected = [];
+    let chars = 0;
+    for (const entry of candidates) {
+      if (selected.length >= STEER_LIMITS.perCheckpointEntries) break;
+      const len = entry.text.length;
+      if (selected.length && chars + len > STEER_LIMITS.perCheckpointChars) break;
+      selected.push(entry);
+      chars += len;
+    }
+    const section = buildSteerSection(selected);
+    if (!section) return { section: '', ids: [], entries: [] };
+    const at = nowIso();
+    const appliedStepId =
+      (typeof stepId === 'string' && stepId) || (typeof checkpoint === 'string' && checkpoint) || '';
+    const idSet = new Set(selected.map((entry) => entry.id));
+    const nextLog = list.map((entry) => {
+      if (!entry || !idSet.has(entry.id)) return entry;
+      return {
+        ...entry,
+        status: 'applied',
+        appliedAt: at,
+        ...(defer || !appliedStepId ? {} : { appliedStepId: appliedStepId.slice(0, 40) }),
+      };
+    });
+    const updated = this.store.updateRun(runId, { steerLog: nextLog });
+    const latest = updated || this.store.get(runId) || run;
+    const selectedLatest = selected.map(
+      (entry) => (latest.steerLog || []).find((item) => item && item.id === entry.id) || entry,
+    );
+    if (!defer) {
+      for (const entry of selectedLatest) {
+        this.#auditSteerEvent('steer.applied', latest, entry, appliedStepId);
+        this.#recordSteerApplied(runId, entry, { taskId: wantedTask, stepId: appliedStepId });
+      }
+    }
+    return { section, ids: selected.map((entry) => entry.id), entries: selectedLatest };
+  }
+
+  /** 批次 6B：延迟绑定实际步骤（圆桌整轮/广播全体共享一次检查点消费）。 */
+  #finalizeSteer(runId, taken, stepId = '') {
+    if (!taken || !Array.isArray(taken.ids) || !taken.ids.length) return;
+    const idSet = new Set(taken.ids);
+    let latest = this.store.get(runId);
+    if (!latest) return;
+    if (typeof stepId === 'string' && stepId) {
+      const list = Array.isArray(latest.steerLog) ? latest.steerLog : [];
+      let changed = false;
+      const nextLog = list.map((entry) => {
+        if (!entry || !idSet.has(entry.id) || entry.status !== 'applied') return entry;
+        changed = true;
+        return { ...entry, appliedStepId: stepId.slice(0, 40) };
+      });
+      if (changed) {
+        latest = this.store.updateRun(runId, { steerLog: nextLog }) || latest;
+      }
+    }
+    for (const original of taken.entries || []) {
+      const entry = (latest.steerLog || []).find((item) => item && item.id === original.id) || original;
+      const appliedStep = typeof stepId === 'string' && stepId ? stepId : entry.appliedStepId || '';
+      this.#auditSteerEvent('steer.applied', latest, entry, appliedStep);
+      this.#recordSteerApplied(runId, entry, {
+        taskId: entry.target && entry.target !== 'run' ? entry.target : '',
+        stepId: appliedStep,
+      });
+    }
+  }
+
+  /** 批次 6B：运行取消/结束时把未消费的排队插话收口为 discarded / expired。 */
+  #closeQueuedSteer(runId, status, reason = '') {
+    const run = this.store.get(runId);
+    if (!run) return;
+    const list = Array.isArray(run.steerLog) ? run.steerLog : [];
+    if (!list.some((entry) => entry && entry.status === 'queued')) return;
+    const next = list.map((entry) =>
+      entry && entry.status === 'queued'
+        ? { ...entry, status, ...(reason ? { reason: String(reason).slice(0, 40) } : {}) }
+        : entry,
+    );
+    this.store.updateRun(runId, { steerLog: next });
+  }
+
+  /**
+   * 批次 6B：运行级受控插话排队（next-step 模式；只在下一步/下一检查点消费）。
+   * 终态拒绝、跨进程所有权拒绝；输入去控制字符/脱敏/限长；落盘 ≤20 条并写审计。
+   */
+  queueSteer(runId, input = {}) {
+    const id = typeof runId === 'string' ? runId : '';
+    let run = this.store.get(id);
+    if (!run && typeof this.store.readSanitized === 'function') run = this.store.readSanitized(id);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束，不能再插话', 'run_finished');
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，请在启动它的那个窗口里插话',
+        'run_owned_elsewhere',
+      );
+    }
+    const rawMode = input?.mode;
+    if (rawMode !== undefined && rawMode !== null && typeof rawMode !== 'string') {
+      throw new HttpError(400, '插话模式只能是 next-step', 'steer_mode_invalid');
+    }
+    const mode = typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim() : 'next-step';
+    if (mode !== 'next-step') {
+      throw new HttpError(400, '插话只在下一步生效，模式只能是 next-step', 'steer_mode_invalid');
+    }
+    const rawTarget = input?.target;
+    if (rawTarget !== undefined && rawTarget !== null && typeof rawTarget !== 'string') {
+      throw new HttpError(400, '插话目标只能是 run 或已有的任务 id', 'steer_target_invalid');
+    }
+    const target = typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : 'run';
+    if (target.length > STEER_LIMITS.maxTarget || /[\r\n\t]/.test(target)) {
+      throw new HttpError(400, '插话目标只能是 run 或已有的任务 id', 'steer_target_invalid');
+    }
+    if (target !== 'run' && !this.#steerTargetExists(run, target)) {
+      throw new HttpError(400, '插话目标只能是 run 或已有的任务 id', 'steer_target_invalid');
+    }
+    const rawText = typeof input?.text === 'string' ? input.text : '';
+    const cleaned = cleanSteerText(rawText);
+    if (!cleaned) throw new HttpError(400, '请先写下要补充的要求', 'steer_text_required');
+    if (cleaned.length > STEER_LIMITS.maxText) {
+      throw new HttpError(400, `插话内容最多 ${STEER_LIMITS.maxText} 字`, 'steer_text_too_long');
+    }
+    const text = sanitizeSteerText(rawText, { max: STEER_LIMITS.maxText });
+    if (!text) throw new HttpError(400, '请先写下要补充的要求', 'steer_text_required');
+    if (!this.store.get(id)) {
+      const loaded = typeof this.store.ensureRun === 'function' ? this.store.ensureRun(id) : null;
+      if (!loaded) {
+        throw new HttpError(409, '当前服务无法写入这条运行的插话队列', 'steer_unavailable');
+      }
+      run = loaded;
+    }
+    const entry = {
+      id: `steer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      at: nowIso(),
+      target,
+      text,
+      status: 'queued',
+    };
+    const next = [...(Array.isArray(run.steerLog) ? run.steerLog : []), entry].slice(
+      -STEER_LIMITS.maxEntries,
+    );
+    const updated = this.store.updateRun(id, { steerLog: next });
+    if (!updated) {
+      throw new HttpError(409, '当前服务无法写入这条运行的插话队列', 'steer_unavailable');
+    }
+    const latest = this.store.get(id) || updated;
+    const saved = (latest.steerLog || []).find((item) => item && item.id === entry.id) || entry;
+    this.#auditSteerEvent('steer.queued', latest, saved, '');
+    return { run: latest, steer: saved, steerLog: latest.steerLog || [] };
+  }
+
+  /** Phase 4 / 批次 6B：节点插话（写入有界 steerLog；终态拒绝、仅持有进程）。 */
   steerNode(runId, nodeId, text) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -3074,16 +3304,19 @@ export class Orchestrator {
       (item) => item && item.id === key,
     );
     if (!exists) throw new HttpError(404, '找不到这个节点', 'node_missing');
-    const value = typeof text === 'string' ? text.trim().slice(0, 2000) : '';
+    const value = sanitizeSteerText(text, { max: STEER_LIMITS.maxText });
     if (!value) throw new HttpError(400, '插话内容不能为空', 'steer_text_invalid');
     const entry = {
       id: `steer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       at: nowIso(),
       nodeId: key,
+      target: key || 'run',
       text: value,
       status: 'queued',
     };
-    const next = [...(Array.isArray(run.steerLog) ? run.steerLog : []), entry].slice(-20);
+    const next = [...(Array.isArray(run.steerLog) ? run.steerLog : []), entry].slice(
+      -STEER_LIMITS.maxEntries,
+    );
     this.store.updateRun(runId, { steerLog: next });
     try {
       this.audit?.append?.({
@@ -3424,6 +3657,15 @@ export class Orchestrator {
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
   #settleRun(runId) {
     this.#markRunInactive(runId);
+    // 批次 6B：运行已到终态，剩余未消费的排队插话收口为 discarded / expired。
+    const settled = this.store.get(runId);
+    if (settled && isTerminal(settled.state)) {
+      this.#closeQueuedSteer(
+        runId,
+        settled.cancelled ? 'discarded' : 'expired',
+        settled.cancelled ? (settled.reason === 'followup' ? 'followup' : 'cancelled') : 'run_ended',
+      );
+    }
     // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
     this.board?.close(runId);
     // 预算也要结账：冻结时长、写最后一份快照，然后放掉活对象。
@@ -3517,6 +3759,9 @@ export class Orchestrator {
       retryOf = '',
       // 批次 5：圆桌角色化评审的角色配置（有界脱敏，随步骤落盘并解析 finding/vote）。
       roundtableRole = null,
+      // 批次 6B：检查点已消费的插话段（圆桌整轮/广播全体共享）；steerAuto=false 时不再自行消费。
+      steerSection = '',
+      steerAuto = true,
     },
   ) {
     // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
@@ -3589,8 +3834,19 @@ export class Orchestrator {
     // 而不是这一轮要回答的问题。没有条目时只注入提交约定——不然 Agent
     // 永远不知道该往哪儿写。
     const knowledge = this.#knowledgeBrief(runId, { role });
+    // 批次 6B：只在预算/取消闸门之后、组装 prompt 之前消费排队插话；
+    // 正在运行的子进程不改写，复核/验证步骤不消费（保持复核独立性）。
+    let injectedSteer = typeof steerSection === 'string' ? steerSection : '';
+    if (!injectedSteer && steerAuto && role !== 'checker' && role !== 'verifier') {
+      const taken = this.#takeSteer(runId, {
+        taskId,
+        stepId: step.id,
+        checkpoint: `${role}:${label || 'step'}`,
+      });
+      injectedSteer = taken.section;
+    }
     const fullPrompt = fitPromptForArgv(
-      [brief, preamble, knowledge, prompt].filter(Boolean).join('\n\n---\n\n'),
+      [brief, preamble, knowledge, prompt, injectedSteer].filter(Boolean).join('\n\n---\n\n'),
       { limit: STEP_PROMPT_CAP },
     );
 
@@ -4167,14 +4423,25 @@ export class Orchestrator {
   }
 
   async #broadcast(runId, harnesses, prompt, synthesize, synthesizer) {
-    return runBroadcast({
-      harnesses,
-      prompt,
-      synthesize,
-      synthesizer,
-      runStep: (harness, options) => this.#runStep(runId, harness, options),
-      runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
-    });
+    // 批次 6B：广播同批参与者共享一次「下一步开始前」检查点；只消费一次并注入全体。
+    const taken = this.#takeSteer(runId, { checkpoint: 'broadcast', defer: true });
+    let results = [];
+    try {
+      results = await runBroadcast({
+        harnesses,
+        prompt,
+        synthesize,
+        synthesizer,
+        steerSection: taken.section,
+        steerAuto: false,
+        runStep: (harness, options) => this.#runStep(runId, harness, options),
+        runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
+      });
+      return results;
+    } finally {
+      const firstStepId = (Array.isArray(results) ? results : []).find((item) => item?.id)?.id || '';
+      this.#finalizeSteer(runId, taken, firstStepId);
+    }
   }
 
   async #relay(runId, harnesses, prompt, segments = []) {
@@ -4201,6 +4468,9 @@ export class Orchestrator {
       synthesizer,
       roles,
       settings: this.config?.settings,
+      // 批次 6B：圆桌每轮开始前消费一次排队插话，整轮所有参与者共享同一段。
+      consumeRoundSteer: (round) => this.#takeSteer(runId, { checkpoint: `round:${round}`, defer: true }),
+      finalizeRoundSteer: (taken, stepId) => this.#finalizeSteer(runId, taken, stepId),
       runStep: (harness, options) => this.#runStep(runId, harness, options),
       runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
       budgetGate: this.budgets.get(runId)
@@ -4809,9 +5079,22 @@ export class Orchestrator {
               `主管两次都没给出合法的任务图（${why}），已按你的设置退化为广播`,
             ),
           );
-          const results = await Promise.all(
-            workers.map((harness) => this.#runStep(runId, harness, { prompt })),
-          );
+          const taken = this.#takeSteer(runId, { checkpoint: 'lead_broadcast', defer: true });
+          let results = [];
+          try {
+            results = await Promise.all(
+              workers.map((harness) =>
+                this.#runStep(runId, harness, {
+                  prompt,
+                  steerSection: taken.section,
+                  steerAuto: false,
+                }),
+              ),
+            );
+          } finally {
+            const firstStepId = (Array.isArray(results) ? results : []).find((item) => item?.id)?.id || '';
+            this.#finalizeSteer(runId, taken, firstStepId);
+          }
           if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
           return { stopped: true };
         }

@@ -47,6 +47,7 @@ import { createAskUserCards } from './controllers/ask-user-cards.js';
 import { createInboxController } from './controllers/inbox.js';
 import { createBlackboardSummary } from './controllers/blackboard-summary.js';
 import { createCollabTimeline } from './controllers/collab-timeline.js';
+import { createSteerController } from './controllers/steer.js';
 
 let ui, state, store, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
@@ -92,6 +93,7 @@ let approvalCards = null,
   inboxController = null,
   blackboardSummary = null,
   collabTimeline = null,
+  steerController = null,
   plannerOnboardingController = null;
 let currentView = '',
   switchingView = false;
@@ -644,6 +646,7 @@ function createViewControllers() {
       askUserCards?.setRun(run);
       blackboardSummary?.show(run?.id || '', run);
       collabTimeline?.show(run?.id || '', run);
+      steerController?.show(run);
       refreshInboxOnRunChange(run);
     },
     harnessLabel,
@@ -654,6 +657,7 @@ function createViewControllers() {
       blackboardSummary?.refresh?.({ force: true });
       collabTimeline?.show(run?.id || '', run);
       collabTimeline?.refresh?.({ force: true });
+      steerController?.show(run);
       refreshInboxOnRunChange(run);
     },
     notify: toast,
@@ -766,6 +770,7 @@ function createViewControllers() {
       askUserCards?.clear?.();
       blackboardSummary?.clear?.();
       collabTimeline?.clear?.();
+      steerController?.clear?.();
       workbenchController?.onRunCleared?.();
     },
     onStreamStart: (runId) => workbenchController?.onStreamStart?.(runId),
@@ -845,6 +850,18 @@ function createViewControllers() {
     host: document.getElementById('collab-timeline'),
     request: api,
   });
+  steerController = createSteerController({
+    host: document.getElementById('steer-box'),
+    request: api,
+    notify: toast,
+    errorText: errText,
+    onAppliedRun: (run) => {
+      if (run?.id && state.run?.id === run.id && runViewController?.applyRun) {
+        runViewController.applyRun(run);
+      }
+    },
+  });
+  steerController.bind();
   inboxController = createInboxController({
     request: api,
     notify: toast,

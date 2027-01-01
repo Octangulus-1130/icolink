@@ -26,6 +26,8 @@ import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeRunFollowup } from './followup-shape.js';
+import { sanitizeSteerLog } from './steer-shape.js';
+export { sanitizeSteerLog };
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeRunLineage } from './lineage.js';
 import {
@@ -1101,30 +1103,6 @@ export function sanitizeAskUsers(raw, { terminal = false } = {}) {
       answeredAt: text(item.answeredAt, 40),
       answeredBy,
       reminderCount: clampInt(item.reminderCount, 0, 20, 0),
-    });
-  }
-  return out;
-}
-
-/** Phase 4：节点插话日志（steerLog）有界白名单清洗。 */
-export function sanitizeSteerLog(raw) {
-  const list = Array.isArray(raw) ? raw.slice(-20) : [];
-  const out = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const textValue = typeof item.text === 'string' ? redact(item.text).trim().slice(0, 2000) : '';
-    if (!textValue) continue;
-    const target = typeof item.nodeId === 'string' ? item.nodeId.slice(0, 40) : '';
-    const at = typeof item.at === 'string' ? item.at.slice(0, 40) : '';
-    out.push({
-      id: typeof item.id === 'string' && item.id ? item.id.slice(0, 40) : `steer_${out.length + 1}`,
-      at,
-      nodeId: target,
-      text: textValue,
-      status: ['queued', 'applied', 'expired', 'cancelled'].includes(item.status) ? item.status : 'queued',
-      ...(typeof item.appliedAt === 'string' && item.appliedAt
-        ? { appliedAt: item.appliedAt.slice(0, 40) }
-        : {}),
     });
   }
   return out;

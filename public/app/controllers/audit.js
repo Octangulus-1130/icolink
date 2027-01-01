@@ -332,6 +332,9 @@ const AUDIT_EVENT_TEXT = {
   'finding.decision': '复核问题人工处理',
   'assignment.decided': '自动分配执行者',
   'review.finding': '复核问题状态变化',
+  'steer.queued': '插话排队',
+  'steer.applied': '插话已应用',
+  'node.steered': '节点插话',
 };
 
 function setTab(ctx, name) {
