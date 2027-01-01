@@ -61,6 +61,7 @@ import {
 import { createCancelChannel } from './cancel-channel.js';
 import { acquireRunClaim } from './run-claim.js';
 import { restoreBudget } from './budget.js';
+import { nonNegativeNumberOrNull } from './measure.js';
 import { pickBudgetProject } from './budget-preflight.js';
 import { THREAD_REF_LIMITS, resolveThreadRefs } from './thread-refs.js';
 import { buildStepResumePlan } from './step-resume.js';
@@ -431,7 +432,7 @@ export class Orchestrator {
       // H1：汇总同样是一次真实 CLI 调用，必须接入流式预算守卫、超时夹紧与步后判定。
       budgetOf: (id) => this.budgets.get(id) || null,
       createUsageGuard: (id) => {
-        const applied = { tokens: 0, costUsd: 0 };
+        const applied = { tokens: 0, costUsd: 0, tokensSeen: false, costSeen: false };
         return {
           applied,
           guard: this.#createLiveUsageGuard(id, applied, () => this.#syncBudget(id)),
@@ -3951,34 +3952,59 @@ export class Orchestrator {
     return (info) => {
       const runBudget = this.budgets.get(runId);
       if (!runBudget || !info || typeof info !== 'object') return undefined;
-      const tokenN =
-        info.tokens === null || info.tokens === undefined || info.tokens === '' ? NaN : Number(info.tokens);
-      const costN =
-        info.costUsd === null || info.costUsd === undefined || info.costUsd === ''
-          ? NaN
-          : Number(info.costUsd);
+      const tokenSource =
+        info.source === 'measured' || info.source === 'estimated'
+          ? info.source
+          : info.source === 'unknown'
+            ? 'unknown'
+            : 'measured';
+      const tokenN = tokenSource === 'unknown' ? null : nonNegativeNumberOrNull(info.tokens, 1e12);
+      const explicitCostSource =
+        info.costSource === 'measured' || info.costSource === 'estimated'
+          ? info.costSource
+          : info.costSource === 'unknown'
+            ? 'unknown'
+            : '';
+      const costSource =
+        explicitCostSource === 'unknown'
+          ? 'unknown'
+          : explicitCostSource || (tokenSource === 'unknown' ? 'unknown' : tokenSource);
+      const costN = costSource === 'unknown' ? null : nonNegativeNumberOrNull(info.costUsd, 1e6);
       const delta = { tokens: null, costUsd: null };
-      if (Number.isFinite(tokenN) && tokenN >= 0) {
+      if (tokenN !== null) {
         const rounded = Math.round(tokenN);
-        if (rounded > appliedUsage.tokens) {
+        if (typeof appliedUsage.tokensSeen !== 'boolean') {
+          appliedUsage.tokensSeen = Number(appliedUsage.tokens) > 0;
+        }
+        if (!appliedUsage.tokensSeen) {
+          // 第一次有效回报即使是 0 也要入账（真实 $0 / 0 token 与「未知」不同）。
+          delta.tokens = rounded;
+          appliedUsage.tokens = rounded;
+          appliedUsage.tokensSeen = true;
+        } else if (rounded > appliedUsage.tokens) {
           delta.tokens = rounded - appliedUsage.tokens;
           appliedUsage.tokens = rounded;
         }
       }
-      if (Number.isFinite(costN) && costN >= 0) {
+      if (costN !== null) {
         const fixed = Number(costN.toFixed(6));
-        if (fixed > appliedUsage.costUsd) {
+        if (typeof appliedUsage.costSeen !== 'boolean') {
+          appliedUsage.costSeen = Number(appliedUsage.costUsd) > 0;
+        }
+        if (!appliedUsage.costSeen) {
+          delta.costUsd = fixed;
+          appliedUsage.costUsd = fixed;
+          appliedUsage.costSeen = true;
+        } else if (fixed > appliedUsage.costUsd) {
           delta.costUsd = Number((fixed - appliedUsage.costUsd).toFixed(6));
           appliedUsage.costUsd = fixed;
         }
       }
       if (delta.tokens === null && delta.costUsd === null) return undefined;
-      const tokenSource = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
-      const costSource = ['measured', 'estimated'].includes(info.costSource) ? info.costSource : tokenSource;
       runBudget.addUsage({
         tokens: delta.tokens,
         costUsd: delta.costUsd,
-        source: tokenSource,
+        source: tokenSource === 'unknown' ? 'unknown' : tokenSource,
         costSource,
         note: typeof info.note === 'string' ? info.note.slice(0, 160) : '',
         costNote: typeof info.costNote === 'string' ? info.costNote.slice(0, 160) : '',
@@ -4071,7 +4097,7 @@ export class Orchestrator {
       let rawStderrSeen = false;
       // 流式用量入账：按本次步骤累计快照计算增量，避免同一份用量被多次累加；
       // 结束时 finishStep 只补未入账的剩余增量。
-      const appliedUsage = { tokens: 0, costUsd: 0 };
+      const appliedUsage = { tokens: 0, costUsd: 0, tokensSeen: false, costSeen: false };
       const liveUsageGuard = this.#createLiveUsageGuard(runId, appliedUsage, () => this.#syncBudget(runId));
       // 放在**紧挨 spawn 之前**：排队/等槽位可能几分钟，在函数开头复核
       // 挡不住这段窗口。复核与 bwrap 挂载之间仍有毫秒级窗口（Node 没有

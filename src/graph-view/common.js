@@ -9,6 +9,7 @@
 
 import { maskReportPath, maskReportText } from '../path-redact.js';
 import { mergeFindingsWithDecisions } from '../task-graph/findings.js';
+import { nonNegativeNumberOrNull } from '../measure.js';
 
 export const GRAPH_VIEW_LIMITS = Object.freeze({
   maxNodes: 32,
@@ -107,9 +108,8 @@ function summarizeBudget(raw) {
   const picked = (obj, keys) => {
     const out = {};
     for (const key of keys) {
-      if (Number.isFinite(Number(obj[key])) && obj[key] !== null && obj[key] !== undefined) {
-        out[key] = Number(obj[key]);
-      }
+      const n = nonNegativeNumberOrNull(obj[key], key === 'maxCostUsd' ? 1e6 : 1e12);
+      if (n !== null) out[key] = key === 'maxCostUsd' ? Number(n.toFixed(6)) : n;
     }
     return out;
   };
@@ -129,17 +129,49 @@ function summarizeBudget(raw) {
   };
 }
 
+// eslint-disable-next-line complexity -- 用量投影按 token/cost 三态分别做严格校验，集中一处核对。
 function summarizeUsage(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const tokensRaw = raw.tokens;
-  const tokens = tokensRaw && typeof tokensRaw === 'object' ? Number(tokensRaw.value) : Number(tokensRaw);
-  const costRaw = raw.costUsd;
-  const costUsd = costRaw && typeof costRaw === 'object' ? Number(costRaw.value) : Number(costRaw);
   const out = {};
-  if (Number.isFinite(tokens)) out.tokens = tokens;
-  if (Number.isFinite(costUsd)) out.costUsd = costUsd;
-  if (typeof raw.tokensSource === 'string') out.tokensSource = text(raw.tokensSource, 20);
-  if (typeof raw.costSource === 'string') out.costSource = text(raw.costSource, 20);
+  const tokenObj =
+    raw.tokens && typeof raw.tokens === 'object' && !Array.isArray(raw.tokens) ? raw.tokens : null;
+  const tokensValue = tokenObj
+    ? nonNegativeNumberOrNull(tokenObj.value, 1e12)
+    : nonNegativeNumberOrNull(raw.tokens, 1e12);
+  const tokensSourceRaw =
+    typeof raw.tokensSource === 'string'
+      ? raw.tokensSource
+      : tokenObj && typeof tokenObj.source === 'string'
+        ? tokenObj.source
+        : '';
+  if (tokensValue !== null && tokensSourceRaw !== 'unknown') {
+    out.tokens = Math.round(tokensValue);
+    if (tokensSourceRaw && ['measured', 'estimated'].includes(tokensSourceRaw)) {
+      out.tokensSource = text(tokensSourceRaw, 20);
+    }
+  } else if (tokensSourceRaw === 'unknown') {
+    out.tokensSource = 'unknown';
+  }
+  const costObj =
+    raw.costUsd && typeof raw.costUsd === 'object' && !Array.isArray(raw.costUsd) ? raw.costUsd : null;
+  const costValue = costObj
+    ? nonNegativeNumberOrNull(costObj.value, 1e6)
+    : nonNegativeNumberOrNull(raw.costUsd, 1e6);
+  const costSourceRaw =
+    typeof raw.costSource === 'string'
+      ? raw.costSource
+      : costObj && typeof costObj.source === 'string'
+        ? costObj.source
+        : typeof raw.source === 'string'
+          ? raw.source
+          : '';
+  const legacyTokenOnlyZero = !raw.costSource && costValue === 0 && tokensValue !== null && tokensValue > 0;
+  if (costValue !== null && costSourceRaw !== 'unknown' && !legacyTokenOnlyZero) {
+    out.costUsd = Number(costValue.toFixed(6));
+    if (['measured', 'estimated'].includes(costSourceRaw)) out.costSource = text(costSourceRaw, 20);
+  } else if (costSourceRaw === 'unknown' && typeof raw.costSource === 'string') {
+    out.costSource = 'unknown';
+  }
   return Object.keys(out).length ? out : null;
 }
 

@@ -548,19 +548,19 @@ async function writePlannerAudit(core, request, plan) {
   } catch {
     /* 审计失败不阻断规划 */
   }
-  if (plan.llm?.usage && plan.llm.usage.tokens !== null) {
+  if (plan.llm?.usage && (plan.llm.usage.tokens !== null || plan.llm.usage.costUsd !== null)) {
     try {
       const ledger = core?.projectUsage;
       const payload = {
         projectId: request?.target?.projectId || '',
-        tokens: {
-          value: plan.llm.usage.tokens,
-          source: plan.llm.usage.tokensSource || 'unknown',
-        },
-        cost: {
-          value: plan.llm.usage.costUsd,
-          source: plan.llm.usage.costSource || 'unknown',
-        },
+        tokens:
+          plan.llm.usage.tokens === null
+            ? null
+            : { value: plan.llm.usage.tokens, source: plan.llm.usage.tokensSource || 'unknown' },
+        cost:
+          plan.llm.usage.costUsd === null
+            ? null
+            : { value: plan.llm.usage.costUsd, source: plan.llm.usage.costSource || 'unknown' },
         durationMs: plan.llm.durationMs || 0,
         steps: 1,
       };

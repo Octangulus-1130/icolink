@@ -12,6 +12,7 @@
 
 import { maskReportPath, maskReportText } from './path-redact.js';
 import { stripKnowledgeBlocks } from './knowledge-filter.js';
+import { normalizeCostMeasure, normalizeMeasure } from './budget.js';
 
 const DECISION_TEXT = {
   accepted: '已接受',
@@ -68,6 +69,18 @@ function listOf(value) {
   return [];
 }
 
+function tokensReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知';
+  const tag = view.source === 'estimated' ? '（估算）' : '（实测）';
+  return `${Math.round(Number(view.value)).toLocaleString('en-US')}${tag}`;
+}
+
+function costReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知（API 未返回计价）';
+  const tag = view.source === 'estimated' ? '（估算）' : '（实测）';
+  return `$${Number(view.value).toFixed(4)}${tag}`;
+}
+
 function taskReviewOf(task) {
   if (!task || typeof task !== 'object') return null;
   if (task.review && typeof task.review === 'object') return task.review;
@@ -77,6 +90,7 @@ function taskReviewOf(task) {
   return null;
 }
 
+// eslint-disable-next-line complexity -- 摘要表逐项拼接，含用量三态行。
 function renderSummary(run, ctx) {
   const state = STATE_TEXT[String(run.state || '')] || String(run.state || '—');
   const outcome = run.outcome ? `（${ctx.esc(run.outcome, 20)}）` : '';
@@ -94,6 +108,8 @@ function renderSummary(run, ctx) {
     ['创建', ctx.esc(run.createdAt || '—', 40)],
     ['结束', ctx.esc(run.endedAt || '—', 40)],
     ['参与者', participants || '—'],
+    ['Token 用量', ctx.esc(tokensReportText(normalizeMeasure(run.budget?.tokens)), 80)],
+    ['费用', ctx.esc(costReportText(normalizeCostMeasure(run.budget?.cost, run.budget?.tokens)), 80)],
   ];
   if (run.workflowName || run.workflowId) {
     rows.push([

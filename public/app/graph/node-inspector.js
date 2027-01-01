@@ -369,6 +369,37 @@ export function createNodeInspector({
           : '',
       ],
     ];
+    const usage = step?.usage && typeof step.usage === 'object' ? step.usage : null;
+    if (usage) {
+      const tokensKnown =
+        usage.tokens !== null &&
+        usage.tokens !== undefined &&
+        usage.tokensSource !== 'unknown' &&
+        Number.isFinite(Number(usage.tokens));
+      const costKnown =
+        usage.costUsd !== null &&
+        usage.costUsd !== undefined &&
+        usage.costSource !== 'unknown' &&
+        Number.isFinite(Number(usage.costUsd));
+      rows.push(
+        [
+          'Token 用量',
+          tokensKnown
+            ? `${Math.round(Number(usage.tokens)).toLocaleString('en-US')}${
+                usage.tokensSource === 'estimated' ? t('（估算）') : t('（实测）')
+              }`
+            : t('未知'),
+        ],
+        [
+          '费用',
+          costKnown
+            ? `$${Number(usage.costUsd).toFixed(4)}${
+                usage.costSource === 'estimated' ? t('（估算）') : t('（实测）')
+              }`
+            : t('未知（API 未返回计价）'),
+        ],
+      );
+    }
     const visibleRows = rows.filter(([, value]) => value !== '' && value !== null && value !== undefined);
     const children = [];
     if (visibleRows.length) children.push(kv(visibleRows));

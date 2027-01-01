@@ -17,6 +17,8 @@ import { parseRunListQuery, filterAndPageRuns } from '../../src/history-search.j
 import { compareRuns } from '../../src/run-compare.js';
 import { projectOwnerForCwd } from '../../src/projects.js';
 import { maskReportText } from '../../src/path-redact.js';
+import { normalizeCostMeasure, normalizeMeasure } from '../../src/budget.js';
+import { nonNegativeNumberOrNull } from '../../src/measure.js';
 
 const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 
@@ -168,6 +170,11 @@ function showAction(core, flags, rest) {
   if (pub.projectId) console.log(`项目：${pub.projectId}`);
   if (pub.workflowName || pub.workflowId)
     console.log(`工作流：${text(pub.workflowName || '', 80)} ${pub.workflowId || ''}`.trim());
+  console.log(
+    `用量：Token ${measureNoteText(normalizeMeasure(raw.budget?.tokens))} · 费用 ${costText(
+      normalizeCostMeasure(raw.budget?.cost, raw.budget?.tokens),
+    )}`,
+  );
   const synthesis = typeof raw.synthesis?.output === 'string' ? raw.synthesis.output : '';
   if (synthesis.trim()) console.log(`\n结论：\n${text(synthesis, 1200)}`);
   const steps = Array.isArray(pub.steps) ? pub.steps : [];
@@ -199,9 +206,24 @@ function measureNoteText(measure) {
 }
 
 function costText(measure) {
-  if (!measure || measure.source === 'unknown' || measure.value == null) return '未知';
+  if (!measure || measure.source === 'unknown' || measure.value == null) return '未知（API 未返回计价）';
+  const value = nonNegativeNumberOrNull(measure.value, 1e6);
+  if (value === null) return '未知（API 未返回计价）';
   const tag = measure.source === 'estimated' ? '估算' : '实测';
-  return `$${Number(measure.value).toFixed(4)}（${tag}）`;
+  return `$${value.toFixed(4)}（${tag}）`;
+}
+
+function compareDeltaText(delta, deltaSource, kind) {
+  if (delta == null || deltaSource === 'unknown') return '未知';
+  const n = Number(delta);
+  if (!Number.isFinite(n)) return '未知';
+  const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+  if (kind === 'cost') {
+    const value = nonNegativeNumberOrNull(Math.abs(n), 1e6);
+    if (value === null) return '未知';
+    return `${sign}$${value.toFixed(4)}${deltaSource === 'estimated' ? '（估算）' : ''}`;
+  }
+  return `${sign}${Math.round(Math.abs(n)).toLocaleString('en-US')}`;
 }
 
 function durationText(ms) {
@@ -383,6 +405,20 @@ function compareAction(core, flags, rest) {
     `结论差异：新增 ${result.conclusion.added} 行，删除 ${result.conclusion.removed} 行${result.conclusion.equal ? '（一致）' : ''}`,
   );
   console.log(`耗时差异：${result.duration.deltaMs == null ? '未知' : `${result.duration.deltaMs} ms`}`);
+  console.log(
+    `Token：${measureNoteText(result.tokens.left)} → ${measureNoteText(result.tokens.right)}（差值 ${compareDeltaText(
+      result.tokens.delta,
+      result.tokens.deltaSource,
+      'tokens',
+    )}）`,
+  );
+  console.log(
+    `费用：${costText(result.cost.left)} → ${costText(result.cost.right)}（差值 ${compareDeltaText(
+      result.cost.delta,
+      result.cost.deltaSource,
+      'cost',
+    )}）`,
+  );
 }
 
 export async function commandRuns(argv, { parseArgs }) {

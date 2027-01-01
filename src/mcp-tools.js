@@ -2,7 +2,7 @@ import path from 'node:path';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './util.js';
 import { redactBoundedText } from './redact-value.js';
 import { authorizeCwd } from './security.js';
-import { clampBudgetToCeiling } from './budget.js';
+import { clampBudgetToCeiling, normalizeCostMeasure, normalizeMeasure } from './budget.js';
 import { isTerminal } from './status.js';
 import {
   MCP_TOOL_ACTIONS,
@@ -603,6 +603,20 @@ export const TOOLS = [
   },
 ];
 
+function mcpUsageLine(run) {
+  const tokenView = normalizeMeasure(run.budget?.tokens);
+  const costView = normalizeCostMeasure(run.budget?.cost, run.budget?.tokens);
+  const tokenText =
+    tokenView.source === 'unknown' || tokenView.value == null
+      ? '未知'
+      : `${Math.round(tokenView.value)}（${tokenView.source === 'estimated' ? '估算' : '实测'}）`;
+  const costText =
+    costView.source === 'unknown' || costView.value == null
+      ? '未知（API 未返回计价）'
+      : `$${Number(costView.value).toFixed(4)}（${costView.source === 'estimated' ? '估算' : '实测'}）`;
+  return `用量：Token ${tokenText} · 费用 ${costText}`;
+}
+
 export function formatRun(run, outputs = {}) {
   if (!run) return '找不到这次运行。';
   const safe = (value, max) => redactBoundedText(value, max);
@@ -610,6 +624,7 @@ export function formatRun(run, outputs = {}) {
     `运行 ${safe(run.id, 60)} · 状态 ${safe(run.state, 40)}${run.outcome ? ` (${safe(run.outcome, 20)})` : ''} · 模式 ${safe(run.mode, 40)}`,
     `指令：${safe(run.prompt, 300)}`,
     `目录：${safe(run.cwd, 400)}`,
+    mcpUsageLine(run),
   ];
   if (run.note) lines.push(`说明：${safe(run.note, 4000)}`);
   for (const step of Array.isArray(run.steps) ? run.steps : []) {

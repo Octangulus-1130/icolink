@@ -18,6 +18,7 @@ import {
 } from './policy.js';
 import { redact } from '../util.js';
 import { dayKeyOf } from './math.js';
+import { normalizeStepUsage } from '../usage-normalize.js';
 
 export const EXTERNAL_FAILURE_KINDS = Object.freeze([
   'billing',
@@ -530,22 +531,16 @@ export function extractRunContributions(run, options = {}) {
       emit({ harnessId, bucketKey: stepBucket, dim: 'stability', y: 0, weight: 1, count: 1 });
     }
     if (state === 'COMPLETED' && step.durationMs != null && Number.isFinite(Number(step.durationMs))) {
-      const usage = step.usage && typeof step.usage === 'object' ? step.usage : null;
-      const costUsd =
-        usage && Number.isFinite(Number(usage.costUsd)) && Number(usage.costUsd) >= 0
-          ? Number(usage.costUsd)
-          : null;
-      const costSource =
-        usage && ['measured', 'estimated'].includes(usage.costSource) ? usage.costSource : 'unknown';
+      const usage = normalizeStepUsage(step.usage);
       emit({
         kind: 'eff',
         harnessId,
         bucketKey: stepBucket,
         durationMs: Number(step.durationMs),
-        costUsd: costSource === 'unknown' ? null : costUsd,
-        costSource: costSource === 'unknown' ? 'unknown' : costSource,
+        costUsd: usage.costUsd,
+        costSource: usage.costSource,
       });
-      if (costSource === 'unknown') out.exclusions.costMissing += 1;
+      if (usage.costSource === 'unknown') out.exclusions.costMissing += 1;
     }
     if (!hasGraph && step.deliverable !== false && role === 'maker') {
       if (externalKind) {
@@ -612,21 +607,16 @@ export function extractRunContributions(run, options = {}) {
         synthesis.durationMs != null &&
         Number.isFinite(Number(synthesis.durationMs))
       ) {
-        const usage = synthesis.usage && typeof synthesis.usage === 'object' ? synthesis.usage : null;
-        const costUsd =
-          usage && Number.isFinite(Number(usage.costUsd)) && Number(usage.costUsd) >= 0
-            ? Number(usage.costUsd)
-            : null;
-        const costSource =
-          usage && ['measured', 'estimated'].includes(usage.costSource) ? usage.costSource : 'unknown';
+        const usage = normalizeStepUsage(synthesis.usage);
         emit({
           kind: 'eff',
           harnessId,
           bucketKey,
           durationMs: Number(synthesis.durationMs),
-          costUsd: costSource === 'unknown' ? null : costUsd,
-          costSource,
+          costUsd: usage.costUsd,
+          costSource: usage.costSource,
         });
+        if (usage.costSource === 'unknown') out.exclusions.costMissing += 1;
       }
     }
   }

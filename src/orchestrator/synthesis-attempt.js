@@ -46,7 +46,10 @@ export function createSynthesisAttempt(deps) {
     recordUsage = () => {},
     // P1-3 阶段 A1：汇总也是真实 CLI 调用，同样接入预算账本/流式守卫/超时夹紧。
     budgetOf = () => null,
-    createUsageGuard = () => ({ applied: { tokens: 0, costUsd: 0 }, guard: null }),
+    createUsageGuard = () => ({
+      applied: { tokens: 0, costUsd: 0, tokensSeen: false, costSeen: false },
+      guard: null,
+    }),
     budgetGate = null,
     evaluateBudget = null,
     // 批次 6B：汇总开始前的插话检查点（返回 { section }；无插话为空串）。
@@ -159,7 +162,7 @@ export function createSynthesisAttempt(deps) {
       const usageCtx =
         typeof createUsageGuard === 'function'
           ? createUsageGuard(runId)
-          : { applied: { tokens: 0, costUsd: 0 }, guard: null };
+          : { applied: { tokens: 0, costUsd: 0, tokensSeen: false, costSeen: false }, guard: null };
       let result = await execute({
         harness: effectiveHarness(author, run),
         prompt: fitPromptForArgv(rawPrompt),
@@ -205,24 +208,47 @@ export function createSynthesisAttempt(deps) {
       // 流式守卫已经按增量入过账；这里只补剩余增量，避免重复累加。
       if (result.usage && typeof result.usage === 'object') {
         const raw = result.usage;
-        let tokens = raw.tokens;
-        let costUsd = raw.costUsd;
+        const usage = normalizeStepUsage(raw);
+        let tokens = usage.tokens;
+        let costUsd = usage.costUsd;
         if (usageCtx.guard) {
-          const tokenN = tokens === null || tokens === undefined ? NaN : Number(tokens);
-          tokens =
-            Number.isFinite(tokenN) && tokenN >= 0
-              ? Math.max(0, Math.round(tokenN) - (Number(usageCtx.applied?.tokens) || 0))
-              : null;
-          const costN = costUsd === null || costUsd === undefined ? NaN : Number(costUsd);
-          costUsd =
-            Number.isFinite(costN) && costN >= 0
-              ? Math.max(0, Number((costN - (Number(usageCtx.applied?.costUsd) || 0)).toFixed(6)))
-              : null;
-          if (!tokens) tokens = null;
-          if (!costUsd) costUsd = null;
+          if (tokens !== null) {
+            const tokensSeen =
+              typeof usageCtx.applied?.tokensSeen === 'boolean'
+                ? usageCtx.applied.tokensSeen
+                : Number(usageCtx.applied?.tokens) > 0;
+            const applied = Number.isFinite(Number(usageCtx.applied?.tokens))
+              ? Number(usageCtx.applied.tokens)
+              : 0;
+            if (tokensSeen) {
+              const remainder = Math.max(0, Math.round(tokens) - Math.round(applied));
+              tokens = remainder > 0 ? remainder : null;
+            }
+          }
+          if (costUsd !== null) {
+            const costSeen =
+              typeof usageCtx.applied?.costSeen === 'boolean'
+                ? usageCtx.applied.costSeen
+                : Number(usageCtx.applied?.costUsd) > 0;
+            const applied = Number.isFinite(Number(usageCtx.applied?.costUsd))
+              ? Number(usageCtx.applied.costUsd)
+              : 0;
+            if (costSeen) {
+              const remainder = Math.max(0, Number((costUsd - applied).toFixed(6)));
+              costUsd = remainder > 0 ? remainder : null;
+            }
+          }
         }
         if (!usageCtx.guard || tokens !== null || costUsd !== null) {
-          recordUsage(runId, { ...raw, tokens, costUsd });
+          recordUsage(runId, {
+            ...raw,
+            tokens,
+            costUsd,
+            source: usage.tokensSource,
+            costSource: usage.costSource,
+            note: typeof raw.note === 'string' ? raw.note : '',
+            costNote: typeof raw.costNote === 'string' ? raw.costNote : '',
+          });
         }
       }
       if (typeof evaluateBudget === 'function') evaluateBudget(runId);

@@ -148,13 +148,18 @@ function bucketView(key, raw, roundTokens) {
       unknownRuns: target.unknownRuns,
     };
   };
+  const costView = view('cost', false);
   return {
     key,
     runs: bucket ? bucket.runs : 0,
     steps: bucket ? bucket.steps : 0,
     durationMs: bucket ? bucket.durationMs : 0,
     tokens: view('tokens', roundTokens !== false),
-    cost: { ...view('cost', false), currency: 'USD' },
+    cost: {
+      ...costView,
+      currency: 'USD',
+      ...(costView.source === 'unknown' ? { note: '费用未知（API 未返回计价）' } : {}),
+    },
   };
 }
 

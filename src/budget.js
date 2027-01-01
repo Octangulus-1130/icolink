@@ -53,11 +53,15 @@ const NOTE_CODE_BY_TEXT = Object.freeze({
   'Harness 回报的 token 用量': 'tokens_measured',
   'Harness 回报的费用': 'cost_measured',
   '只有 Token 回报、没有价格数据，费用未知': 'tokens_only_cost_unknown',
+  '费用未知（API 未返回计价）': 'cost_unknown_pricing',
   'Codex 回报的 token 用量': 'codex_tokens',
   'Aider 回报的 token 用量': 'aider_tokens',
   'Aider 估算的费用，不是账单金额': 'aider_cost_estimated',
   峰值并发: 'peak_concurrent',
 });
+
+/** 费用未知的统一说明（API 未返回计价，不编造金额）。 */
+export const COST_UNKNOWN_NOTE = '费用未知（API 未返回计价）';
 
 export function budgetNoteCode(note) {
   return NOTE_CODE_BY_TEXT[String(note || '').trim()] || '';
@@ -181,17 +185,19 @@ function describe(spec, used, limit) {
 /** 只接受真正的非负数值（或纯数字字符串）；null / 空串 / NaN / 负数 / boolean / 数组返回 null。 */
 function measureNumberOrNull(value) {
   if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value);
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+    const n = Number(text);
     return Number.isFinite(n) && n >= 0 ? n : null;
   }
   return null;
 }
 
-/** 把一次回报的用量并进已有实测值；null / 负数 / 非数值不贡献也不清空。 */
+/** 把一次回报的用量并进已有实测值；null / 负数 / 非数值 / 显式 unknown 不贡献也不清空。 */
 function addMeasure(current, delta, { kind, note, fallbackNote, round }) {
   const n = measureNumberOrNull(delta);
-  if (n === null) return current;
+  if (n === null || kind === 'unknown') return current;
   const base = current.source === 'unknown' || current.value == null ? 0 : current.value;
   const sum = base + n;
   return {
@@ -235,7 +241,9 @@ export function normalizeMeasure(raw) {
  */
 export function normalizeCostMeasure(cost, tokens = null) {
   const view = normalizeMeasure(cost);
-  if (view.source === 'unknown') return view;
+  if (view.source === 'unknown') {
+    return { ...view, note: view.note.trim() ? view.note : COST_UNKNOWN_NOTE };
+  }
   const note = String(view.note || '');
   const tokenView = tokens ? normalizeMeasure(tokens) : null;
   const tokenOnly =
@@ -285,7 +293,7 @@ export class RunBudget {
 
     // token / 费用默认未知。`value: null` 是「不知道」，不是 0。
     this.usageTokens = { value: null, source: 'unknown', note: '该 CLI 没有回报 token 用量' };
-    this.usageCost = { value: null, source: 'unknown', note: '没有用量数据，无法计算费用' };
+    this.usageCost = { value: null, source: 'unknown', note: COST_UNKNOWN_NOTE };
 
     this.agentIds = new Set();
     this.events = [];
@@ -374,7 +382,8 @@ export class RunBudget {
   noteUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
     const kind = source === 'estimated' ? 'estimated' : source === 'measured' ? 'measured' : 'unknown';
     // null / 空串不能走 Number(null) === 0：那会把「没有回报」写成确定的 0。
-    const t = measureNumberOrNull(tokens);
+    // 显式 unknown 也不携带数值，避免把来源不明的数当成实测。
+    const t = kind === 'unknown' ? null : measureNumberOrNull(tokens);
     if (t !== null) {
       this.usageTokens = {
         value: Math.round(t),
@@ -384,7 +393,7 @@ export class RunBudget {
     } else {
       this.usageTokens = { value: null, source: 'unknown', note: note || this.usageTokens.note };
     }
-    const c = measureNumberOrNull(costUsd);
+    const c = kind === 'unknown' ? null : measureNumberOrNull(costUsd);
     if (c !== null) {
       this.usageCost = {
         value: Number(c.toFixed(6)),
@@ -418,9 +427,7 @@ export class RunBudget {
       : costSource === 'unknown'
         ? 'unknown'
         : kind;
-    const c = measureNumberOrNull(costUsd);
-    const costKind =
-      c !== null && askedCostKind === 'unknown' ? (kind === 'unknown' ? 'measured' : kind) : askedCostKind;
+    const tokenInput = measureNumberOrNull(tokens);
     this.usageTokens = addMeasure(this.usageTokens, tokens, {
       kind,
       note,
@@ -428,12 +435,23 @@ export class RunBudget {
         kind === 'estimated' ? '按字符数估算，不是 CLI 回报的真实用量' : 'Harness 回报的 token 用量',
       round: true,
     });
-    this.usageCost = addMeasure(this.usageCost, costUsd, {
-      kind: costKind,
+    const costInput = measureNumberOrNull(costUsd);
+    let nextCost = addMeasure(this.usageCost, costUsd, {
+      kind: askedCostKind,
       note: costNote || note,
-      fallbackNote: costKind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
+      fallbackNote: askedCostKind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
       round: false,
     });
+    // 费用未知时保留诚实说明：有 Token 回报说明「API 未返回计价」，不写 0。
+    if (
+      (costInput === null || askedCostKind === 'unknown') &&
+      (this.usageCost.source === 'unknown' || nextCost.source === 'unknown')
+    ) {
+      const fallbackNote =
+        tokenInput !== null && kind !== 'unknown' ? COST_UNKNOWN_NOTE : nextCost.note || COST_UNKNOWN_NOTE;
+      nextCost = { ...nextCost, note: costNote || fallbackNote };
+    }
+    this.usageCost = nextCost;
     return { tokens: this.usageTokens, cost: this.usageCost };
   }
 
@@ -495,15 +513,15 @@ export class RunBudget {
         note,
         noteCode: budgetNoteCode(note),
         text:
-          limit == null
-            ? source === 'unknown' || used == null
-              ? '未知'
-              : spec.key === 'maxCostUsd'
+          source === 'unknown' || used == null
+            ? '未知'
+            : limit == null
+              ? spec.key === 'maxCostUsd'
                 ? `$${Number(used).toFixed(4)}`
                 : spec.key === 'maxTokens'
                   ? Math.round(used).toLocaleString('en-US')
                   : `${Math.round(used)} ${spec.unit}`
-            : describe(spec, used, limit),
+              : describe(spec, used, limit),
       });
     };
 

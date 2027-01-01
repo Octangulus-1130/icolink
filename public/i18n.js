@@ -3260,6 +3260,13 @@ const EN = {
   'Harness 回报的费用': 'Cost reported by the Harness',
   '只有 Token 回报、没有价格数据，费用未知':
     'Only tokens were reported and no pricing data exists; cost is unknown',
+  '未知（API 未返回计价）': 'Unknown (API did not report pricing)',
+  '费用未知（API 未返回计价）': 'Cost unknown (API did not report pricing)',
+  '使用不返回计价的 API（如学校 API）时费用显示未知（API 未返回计价），可用 Token/时长上限控制成本。':
+    'When using an API that does not report pricing (such as a school API), cost is shown as unknown (API did not report pricing); use Token or duration limits to control cost.',
+  '另有 {n} 次费用未知': '{n} additional run(s) had unknown cost',
+  '对比基于运行记录；没有记录的字段显示未知；费用三态为实测/估算/未知，API 未返回计价时显示未知且不显示金额；最多 4 条并排。':
+    'Comparison is based on run records; missing fields are shown as unknown; cost uses measured/estimated/unknown states, and when the API does not report pricing it is shown as unknown with no amount; up to 4 runs side by side.',
   'Codex 回报的 token 用量': 'Token usage reported by Codex',
   'Aider 回报的 token 用量': 'Token usage reported by Aider',
   'Aider 估算的费用，不是账单金额': 'Cost estimated by Aider, not an actual bill',

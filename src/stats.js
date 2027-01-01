@@ -663,7 +663,7 @@ function costSummary({ cost = null } = {}) {
       ? estimated > 0
         ? `含 ${estimated} 次估算，不是账单金额`
         : ''
-      : '没有费用数据；不按字符数估算',
+      : '费用未知（API 未返回计价）',
   };
 }
 

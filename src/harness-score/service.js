@@ -236,7 +236,7 @@ export function explainForCore(core, harnessId, query, { now = Date.now() } = {}
       label: dim.label,
       reason: dim.reason || 'no_samples',
     }));
-  const notes = [...(base.notes || [])];
+  const notes = [...(base.notes || []), ...(card?.coverageNotes || [])];
   notes.push('当前批次未采集派活淘汰原因（assignmentAudit），被拒原因列表为空。');
 
   let samples = [];

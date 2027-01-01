@@ -28,6 +28,7 @@ import { createStats, addContributions } from './stats.js';
 import { collectCohort, selectionMatches } from './cohort.js';
 import { extractRunContributions } from './extract.js';
 import { checkerReferenceForRuns } from './checker-quality.js';
+import { costBinValue, durationBinValue } from './stats-bucket.js';
 
 function addToMap(map, key, value) {
   map.set(key, (map.get(key) || 0) + value);
@@ -153,14 +154,15 @@ function efficiencyCell(harness, cohort) {
     if (!(cohort.durMedian > 0)) return 0;
     return Math.min(2, Math.max(0, cohort.durMedian / Math.max(value, 1e-6))) / 2;
   };
-  const summarize = (hist, scoreOf) => {
+  const summarize = (hist, valueOf, scoreOf) => {
     let weight = 0;
     let sum = 0;
     let sumSq = 0;
     for (const [bin, count] of hist.entries()) {
       const w = Number(count);
       if (!(w > 0)) continue;
-      const y = scoreOf(Number(bin));
+      // 直方图键是档位索引，归一化必须用档位代表值（毫秒 / 美元），不能拿索引本身当用量。
+      const y = scoreOf(valueOf(Number(bin)));
       weight += w;
       sum += w * y;
       sumSq += w * y * y;
@@ -174,7 +176,7 @@ function efficiencyCell(harness, cohort) {
   if (cohort.durTotal <= 1) {
     durMean = { weight: durTotal, mean: 0.5, variance: 0 };
   } else {
-    durMean = summarize(dur, durScoreOf);
+    durMean = summarize(dur, durationBinValue, durScoreOf);
   }
   if (!durMean) return null;
   const costCombined = new Map();
@@ -190,7 +192,7 @@ function efficiencyCell(harness, cohort) {
         if (!(cohort.costMedian > 0)) return 0;
         return Math.min(2, Math.max(0, cohort.costMedian / Math.max(value, 1e-9))) / 2;
       };
-      costMean = summarize(costCombined, costScoreOf);
+      costMean = summarize(costCombined, costBinValue, costScoreOf);
     }
   }
   const hasCost = Boolean(costMean && costMean.weight > 0);

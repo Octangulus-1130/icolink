@@ -6,6 +6,8 @@
  * 某个 CLI 的原始返回形状，同时保留 raw/stderr/usage/parser 等诊断字段。
  */
 
+import { nonNegativeNumberOrNull } from './measure.js';
+
 export const ADAPTER_METHODS = Object.freeze([
   'detect',
   'capability',
@@ -21,10 +23,7 @@ export const ADAPTER_METHODS = Object.freeze([
 const TERMINAL_STATES = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 
 function finiteMetric(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'string' && value.trim() === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  return nonNegativeNumberOrNull(value, 1e12);
 }
 
 function finiteUsage(raw) {

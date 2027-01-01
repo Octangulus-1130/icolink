@@ -15,6 +15,7 @@ import { sanitizeStepRole } from '../roles.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
+import { normalizeCostMeasure, normalizeMeasure } from '../budget.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { sanitizeActivitySnapshot } from '../activity.js';
 import { sanitizeRunLineage } from './lineage.js';
@@ -182,6 +183,34 @@ function publicArtifacts(run) {
 
 function publicProvenance(raw) {
   return sanitizeProvenanceShape(raw);
+}
+
+/** 预算快照对外投影：三态归一，旧版 measured $0 误报按 unknown，未知不写成 0。 */
+function publicBudget(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = redactDeep(raw);
+  const tokenView = normalizeMeasure(raw.tokens);
+  const costView = normalizeCostMeasure(raw.cost, raw.tokens);
+  out.tokens = { value: tokenView.value, source: tokenView.source, note: cleanText(tokenView.note, 120) };
+  out.cost = { value: costView.value, source: costView.source, note: cleanText(costView.note, 120) };
+  if (Array.isArray(raw.usage)) {
+    out.usage = raw.usage
+      .slice(0, 12)
+      .map((row) => {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+        const item = redactDeep(row);
+        if (row.key === 'maxCostUsd' && (costView.legacyZeroCost === true || costView.source === 'unknown')) {
+          item.used = null;
+          item.source = 'unknown';
+          item.status = row.limit == null ? 'unset' : 'unknown';
+          item.note = cleanText(costView.note || row.note || '', 120);
+          item.text = '未知';
+        }
+        return item;
+      })
+      .filter(Boolean);
+  }
+  return out;
 }
 
 /**
@@ -448,7 +477,7 @@ export function publicRun(run) {
         : cleanOptional(run.timeoutMs),
     // 预算用量（O-210）。历史记录里没有这一项时是 null，表示「这次没有记录」，
     // 不等于「没有超预算」。
-    budget: run.budget ? redactDeep(run.budget) : null,
+    budget: publicBudget(run.budget),
     // 规划失败后的处置方式（O-202）。老记录没有这一项时按 stop 读：
     // 现在默认就是停止，历史行为不该反过来影响新的判断。
     planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',

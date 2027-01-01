@@ -14,6 +14,7 @@
 
 const MAX_LINE = 1_000_000;
 import { summarizeToolInput } from './activity.js';
+import { nonNegativeNumberOrNull } from './measure.js';
 
 function pushSegment(list, stream, text) {
   if (!text) return;
@@ -46,63 +47,50 @@ function argKeysOf(input) {
     .slice(0, 12);
 }
 
-function usageNumber(value) {
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 && value !== null && value !== '' ? n : 0;
-}
-
 /** Anthropic / WorkBuddy 形状的 usage → token 总数（优先用 total_tokens / totalTokens）。 */
-/** 至少有一个可用的非负数值字段才算有效 usage：null / {} / 非数值不算。 */
+/** 至少有一个可用的非负数值字段才算有效 usage：null / {} / 空串 / 非数值都不算。 */
 function claudeUsageTotal(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const total = raw.total_tokens ?? raw.totalTokens;
-  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
-    return Math.round(Number(total));
+  const totalRaw = raw.total_tokens ?? raw.totalTokens;
+  if (totalRaw !== undefined && totalRaw !== null) {
+    const total = nonNegativeNumberOrNull(totalRaw, 1e12);
+    if (total !== null) return Math.round(total);
   }
   let sum = 0;
   let seen = false;
-  const add = (value) => {
-    if (value === undefined || value === null || value === '') return;
-    const n = Number(value);
-    if (Number.isFinite(n) && n >= 0) {
+  for (const value of [
+    raw.input_tokens ?? raw.inputTokens,
+    raw.output_tokens ?? raw.outputTokens,
+    raw.cache_read_input_tokens ?? raw.cacheReadTokens ?? raw.cacheReadInputTokens,
+    raw.cache_creation_input_tokens ?? raw.cacheWriteTokens ?? raw.cacheCreationInputTokens,
+  ]) {
+    const n = nonNegativeNumberOrNull(value, 1e12);
+    if (n !== null) {
       sum += n;
       seen = true;
     }
-  };
-  add(raw.input_tokens ?? raw.inputTokens);
-  add(raw.output_tokens ?? raw.outputTokens);
-  add(raw.cache_read_input_tokens ?? raw.cacheReadTokens ?? raw.cacheReadInputTokens);
-  add(raw.cache_creation_input_tokens ?? raw.cacheWriteTokens ?? raw.cacheCreationInputTokens);
-  return seen ? Math.round(sum) : null;
-}
-
-function claudeUsageTokens(raw) {
-  if (!raw || typeof raw !== 'object') return 0;
-  const total = raw.total_tokens ?? raw.totalTokens;
-  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
-    return Math.round(Number(total));
   }
-  return Math.round(
-    usageNumber(raw.input_tokens ?? raw.inputTokens) +
-      usageNumber(raw.output_tokens ?? raw.outputTokens) +
-      usageNumber(raw.cache_read_input_tokens ?? raw.cacheReadTokens ?? raw.cacheReadInputTokens) +
-      usageNumber(raw.cache_creation_input_tokens ?? raw.cacheWriteTokens ?? raw.cacheCreationInputTokens),
-  );
+  return seen ? Math.round(sum) : null;
 }
 
 /** DSH --json 的 usage 形状：camelCase 字段，totalTokens 已含缓存。 */
 function dshUsageTokens(raw) {
-  if (!raw || typeof raw !== 'object') return 0;
-  const total = raw.totalTokens;
-  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
-    return Math.round(Number(total));
+  if (!raw || typeof raw !== 'object') return null;
+  const totalRaw = raw.totalTokens;
+  if (totalRaw !== undefined && totalRaw !== null) {
+    const total = nonNegativeNumberOrNull(totalRaw, 1e12);
+    if (total !== null) return Math.round(total);
   }
-  return Math.round(
-    usageNumber(raw.inputTokens) +
-      usageNumber(raw.outputTokens) +
-      usageNumber(raw.cacheReadTokens) +
-      usageNumber(raw.cacheWriteTokens),
-  );
+  let sum = 0;
+  let seen = false;
+  for (const value of [raw.inputTokens, raw.outputTokens, raw.cacheReadTokens, raw.cacheWriteTokens]) {
+    const n = nonNegativeNumberOrNull(value, 1e12);
+    if (n !== null) {
+      sum += n;
+      seen = true;
+    }
+  }
+  return seen ? Math.round(sum) : null;
 }
 
 /** claude-json 的用量聚合：按消息累计 assistant usage，result 给出汇总时以它为准。 */
@@ -117,7 +105,16 @@ function createClaudeUsageTracker(onUsage) {
     if (typeof onUsage !== 'function') return;
     let tokens = resultTokens;
     if (tokens === null && byMessage.size) {
-      tokens = [...byMessage.values()].reduce((sum, value) => sum + claudeUsageTokens(value), 0);
+      let sum = 0;
+      let seen = false;
+      for (const value of byMessage.values()) {
+        const total = claudeUsageTotal(value);
+        if (total !== null) {
+          sum += total;
+          seen = true;
+        }
+      }
+      tokens = seen ? sum : null;
     }
     const costUsd = resultCost;
     if (tokens === reportedTokens && costUsd === reportedCost) return;
@@ -129,8 +126,10 @@ function createClaudeUsageTracker(onUsage) {
         tokens,
         costUsd,
         source: 'measured',
+        costSource: costUsd === null ? 'unknown' : 'measured',
         note: tokens !== null ? 'Harness 回报的 token 用量' : '',
-        costNote: costUsd !== null ? 'Harness 回报的费用' : '',
+        costNote:
+          costUsd !== null ? 'Harness 回报的费用' : tokens !== null ? '费用未知（API 未返回计价）' : '',
       });
     } catch {
       // 用量回调坏了不影响正文解析。
@@ -139,29 +138,35 @@ function createClaudeUsageTracker(onUsage) {
 
   return {
     noteMessage(messageId, raw) {
-      if (!messageId || !raw || typeof raw !== 'object') return;
-      const key = String(messageId).slice(0, 128);
-      const prev = byMessage.get(key) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      const next = { ...prev };
-      const input = raw.input_tokens ?? raw.inputTokens;
-      const output = raw.output_tokens ?? raw.outputTokens;
-      const cacheRead = raw.cache_read_input_tokens ?? raw.cacheReadTokens;
-      const cacheWrite = raw.cache_creation_input_tokens ?? raw.cacheWriteTokens;
-      if (input !== undefined) next.input = usageNumber(input);
-      if (output !== undefined) next.output = usageNumber(output);
-      if (cacheRead !== undefined) next.cacheRead = usageNumber(cacheRead);
-      if (cacheWrite !== undefined) next.cacheWrite = usageNumber(cacheWrite);
-      if (raw.total_tokens !== undefined || raw.totalTokens !== undefined) {
-        next.total = usageNumber(raw.total_tokens ?? raw.totalTokens);
-      }
+      if (!raw || typeof raw !== 'object') return;
+      const key = String(messageId || 'stream').slice(0, 128);
+      const previous = byMessage.get(key);
+      const next = previous ? { ...previous } : {};
+      let changed = false;
+      const assign = (outKey, ...names) => {
+        for (const name of names) {
+          if (!Object.prototype.hasOwnProperty.call(raw, name)) continue;
+          const value = nonNegativeNumberOrNull(raw[name], 1e12);
+          if (value !== null) {
+            next[outKey] = value;
+            changed = true;
+          }
+          return;
+        }
+      };
+      assign('input_tokens', 'input_tokens', 'inputTokens');
+      assign('output_tokens', 'output_tokens', 'outputTokens');
+      assign('cache_read_input_tokens', 'cache_read_input_tokens', 'cacheReadTokens', 'cacheReadInputTokens');
+      assign(
+        'cache_creation_input_tokens',
+        'cache_creation_input_tokens',
+        'cacheWriteTokens',
+        'cacheCreationInputTokens',
+      );
+      assign('total_tokens', 'total_tokens', 'totalTokens');
+      if (!changed) return;
       byMessage.delete(key);
-      byMessage.set(key, {
-        ...(next.total !== undefined ? { total_tokens: next.total } : {}),
-        input_tokens: next.input,
-        output_tokens: next.output,
-        cache_read_input_tokens: next.cacheRead,
-        cache_creation_input_tokens: next.cacheWrite,
-      });
+      byMessage.set(key, next);
       // 只保留最近 128 条消息的用量：防止异常/恶意输出让内存与重算开销无界增长。
       while (byMessage.size > 128) byMessage.delete(byMessage.keys().next().value);
       report();
@@ -181,13 +186,9 @@ function createClaudeUsageTracker(onUsage) {
       // 只有拿到真实的正数才覆盖按消息累计的结果：空 / null / 0 的 result usage 不把已有统计清零。
       if (tokens !== null) resultTokens = tokens;
       const rawCost = event.total_cost_usd ?? event.totalCostUsd;
-      if (
-        rawCost !== undefined &&
-        rawCost !== null &&
-        Number.isFinite(Number(rawCost)) &&
-        Number(rawCost) >= 0
-      ) {
-        resultCost = Number(Number(rawCost).toFixed(6));
+      const cost = nonNegativeNumberOrNull(rawCost, 1e6);
+      if (cost !== null) {
+        resultCost = Number(cost.toFixed(6));
       }
       report();
     },
@@ -620,7 +621,7 @@ export function createDshJsonParser({ onUsage = null, onDegrade = null, onActivi
 
   function noteStepUsage(raw) {
     const tokens = dshUsageTokens(raw);
-    if (!tokens) return;
+    if (tokens === null || tokens === 0) return;
     usageTotal += tokens;
     usageSteps += 1;
     if (typeof onUsage !== 'function') return;
@@ -628,8 +629,10 @@ export function createDshJsonParser({ onUsage = null, onDegrade = null, onActivi
       onUsage({
         tokens: usageTotal,
         costUsd: null,
+        costSource: 'unknown',
         source: 'measured',
         note: `DSH 回报的 token 用量（已累计 ${usageSteps} 步）`,
+        costNote: '费用未知（API 未返回计价）',
       });
     } catch {
       // 用量回调失败不影响正文。

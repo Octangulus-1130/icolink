@@ -219,11 +219,18 @@ export function continuationBudget(run) {
     if (limit === null || limit <= 0) continue;
     let used = null;
     const row = rowOf(key);
-    if (row && (row.source === 'measured' || row.source === 'estimated' || row.used != null)) {
+    if (
+      row &&
+      (row.source === 'measured' || row.source === 'estimated' || (!row.source && row.used != null))
+    ) {
       used = numeric(row.used);
     }
-    if (key === 'maxTokens' && used === null) used = numeric(snapshot.tokens?.value);
-    if (key === 'maxCostUsd' && used === null) used = numeric(snapshot.cost?.value);
+    if (key === 'maxTokens' && used === null && snapshot.tokens?.source !== 'unknown') {
+      used = numeric(snapshot.tokens?.value);
+    }
+    if (key === 'maxCostUsd' && used === null && snapshot.cost?.source !== 'unknown') {
+      used = numeric(snapshot.cost?.value);
+    }
     if (key === 'maxDurationMs' && used === null) used = numeric(snapshot.elapsedMs);
     if (used === null) {
       limits[key] = limit;

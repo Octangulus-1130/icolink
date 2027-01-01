@@ -1517,11 +1517,11 @@ async function resolvePatchOps(core, draft, body, { harnessIds, roster }) {
       core.projectUsage.recordPlannerUsage({
         harnessId: llm.harnessId,
         tokens:
-          llm.usage.tokens === null
+          llm.usage.tokens === null || llm.usage.tokens === undefined
             ? null
             : { value: llm.usage.tokens, source: llm.usage.tokensSource || 'unknown' },
-        costUsd:
-          llm.usage.costUsd === null
+        cost:
+          llm.usage.costUsd === null || llm.usage.costUsd === undefined
             ? null
             : { value: llm.usage.costUsd, source: llm.usage.costSource || 'unknown' },
         durationMs: llm.durationMs || 0,

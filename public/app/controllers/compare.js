@@ -13,36 +13,48 @@ function sourceText(source) {
   return t('未知');
 }
 
-function measureText(side) {
+function finiteNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+export function measureText(side) {
   if (!side || side.value == null || side.source === 'unknown') return t('未知');
-  const number = Number(side.value);
-  const text = Number.isFinite(number)
-    ? number >= 100
-      ? Math.round(number).toLocaleString('en-US')
-      : String(Number(number.toFixed(6)))
-    : t('未知');
+  const number = finiteNumber(side.value);
+  const text =
+    number === null
+      ? t('未知')
+      : number >= 100
+        ? Math.round(number).toLocaleString('en-US')
+        : String(Number(number.toFixed(6)));
   return `${text}（${sourceText(side.source)}）`;
 }
 
-function costValueText(side) {
-  if (!side || side.value == null || side.source === 'unknown') return t('未知');
-  const number = Number(side.value);
-  if (!Number.isFinite(number)) return t('未知');
+export function costValueText(side) {
+  if (!side || side.value == null || side.source === 'unknown') return t('未知（API 未返回计价）');
+  const number = finiteNumber(side.value);
+  if (number === null) return t('未知（API 未返回计价）');
   const fixed = number.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
   return `$${fixed || '0'}（${sourceText(side.source)}）`;
 }
 
 export function deltaText(delta, formatter) {
   if (delta == null) return t('未知');
-  const number = Number(delta);
-  if (!Number.isFinite(number)) return t('未知');
+  const number = finiteNumber(delta);
+  if (number === null) return t('未知');
   const sign = number > 0 ? '+' : number < 0 ? '-' : '';
   return `${sign}${formatter(Math.abs(number))}`;
 }
 
 export function moneyText(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return t('未知');
+  const number = finiteNumber(value);
+  if (number === null) return t('未知');
   const fixed = Math.abs(number).toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
   return `${number < 0 ? '-' : ''}$${fixed || '0'}`;
 }
@@ -522,7 +534,15 @@ export function createCompareController(ctx) {
       ui.runCompareSub.textContent = t('对比 {n} 条运行', { n: runs.length });
     }
     const frag = document.createDocumentFragment();
-    frag.append(elem('p', 'hint', t('对比基于运行记录；没有记录的字段显示未知；最多 4 条并排。')));
+    frag.append(
+      elem(
+        'p',
+        'hint',
+        t(
+          '对比基于运行记录；没有记录的字段显示未知；费用三态为实测/估算/未知，API 未返回计价时显示未知且不显示金额；最多 4 条并排。',
+        ),
+      ),
+    );
     frag.append(buildMatrixTable(data, viewCtx));
     frag.append(buildAlignmentSection(data, viewCtx));
     frag.append(buildArtifactSection(data));

@@ -32,6 +32,7 @@ import { HttpError, SENSITIVE_FILE_RE, authorizeCwd, isInsideRoot } from './secu
 import { redact } from './util.js';
 import { redactValue, redactBoundedText } from './redact-value.js';
 import { buildProvenanceReport, renderProvenanceReport } from './provenance-report.js';
+import { normalizeCostMeasure, normalizeMeasure } from './budget.js';
 
 export const EXPORT_SCHEMA = 1;
 
@@ -291,6 +292,18 @@ function renderTaskLines(run) {
  * 不含完整步骤输出——那是 run.json 的事。报告要能在几分钟内读完，
  * 把 20 万字输出塞进来只会让它变成另一份没人读的日志。
  */
+function tokensReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知';
+  return `${Math.round(Number(view.value)).toLocaleString('en-US')}${
+    view.source === 'estimated' ? '（估算）' : '（实测）'
+  }`;
+}
+
+function costReportText(view) {
+  if (!view || view.source === 'unknown' || view.value == null) return '未知（API 未返回计价）';
+  return `$${Number(view.value).toFixed(4)}${view.source === 'estimated' ? '（估算）' : '（实测）'}`;
+}
+
 export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, projectId = '' }) {
   const lines = [
     `# ${mdText(run.title || '协作记录', 120)}`,
@@ -301,6 +314,9 @@ export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, 
     `- 模式：${run.mode || '—'} · 状态：${run.state}${run.outcome ? `（${run.outcome}）` : ''}`,
     `- 工作目录：\`${mdText(run.cwd, 400)}\``,
     `- 参与者：${(run.harnessIds || []).map((id) => mdText(id, 40)).join('、') || '—'}`,
+    `- Token 用量：${tokensReportText(normalizeMeasure(run.budget?.tokens))} · 费用：${costReportText(
+      normalizeCostMeasure(run.budget?.cost, run.budget?.tokens),
+    )}`,
     '',
     '## 指令',
     '',

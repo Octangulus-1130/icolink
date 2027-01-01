@@ -264,6 +264,7 @@ export function buildHistoryReference(
             costMeasured > 0 && costEstimated > 0 ? 'mixed' : costMeasured > 0 ? 'measured' : 'estimated',
         }
       : null,
+    costUnknownRuns: samples.length - costKnown,
     emptyReason: samples.length ? '' : 'no_similar_runs',
   };
 }
