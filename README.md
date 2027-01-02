@@ -28,7 +28,7 @@ iColink 把本机已经装好的多个 AI Agent CLI（Claude Code、Codex、Gemi
 - **Windows**：安装包使用自签名测试证书 `CN=icolink beta (self-signed)`，**不受公共信任**（`Get-AuthenticodeSignature` 显示 `UnknownError`，SmartScreen 仍可能提示）；当前没有正式 OV/EV 代码签名证书。正式公开分发仍需更换受信任证书。
 - **macOS**：产物由 CI macOS runner 构建，仅 **ad-hoc 签名**，无 Developer ID 签名与 Apple 公证；macOS 真机未实测。Gatekeeper 拦截时请核对摘要后右击「打开」；macOS 打包版的应用内更新会 fail-closed（`409 update_mac_manual`），需下载新的 mac zip/dmg 核对摘要后手动替换。
 - **发布清单签名**：`SHA256SUMS.txt` 使用既有 Ed25519 发布私钥签名；自动更新只接受签名有效、update ZIP 哈希一致且包内版本匹配的发布。
-- **main 在 v3.0.0 之后的健壮性修复**：`5a0943b`（简单只读自动运行的隔离临时目录清理改用真实路径校验，修复 macOS `/var`→`/private/var` 与 Windows 8.3 短 TEMP 下清理被跳过的问题）与 `89049a9`（Windows 上 `atomicWriteJson` 对瞬时 `EPERM`/`EACCES`/`EBUSY` rename 冲突做有界重试）。两项都只影响健壮性，**不影响安全校验、数据与运行结果**；已发布的 `v3.0.0` 包与 tag 早于这两项修复，是否发布 `3.0.1` 待主人决定（当前**没有** 3.0.1 发布）。
+- **main 在 v3.0.0 之后的健壮性修复**：`5a0943b`（简单只读自动运行的隔离临时目录清理改用真实路径校验，修复 macOS `/var`→`/private/var` 与 Windows 8.3 短 TEMP 下清理被跳过的问题）与 `89049a9`（Windows 上 `atomicWriteJson` 对瞬时 `EPERM`/`EACCES`/`EBUSY` rename 冲突做有界重试）。两项都只影响健壮性，**不影响安全校验、数据与运行结果**；已发布的 `v3.0.0` 包与 tag 早于这两项修复；这些修复将随后续补丁版一起发布，当前**没有** 3.0.1 发布（按维护安排等收集更多改动后统一发下一个补丁版）。
 - **验证现状**：v3.0.0 发布资产用 `node scripts/verify-release.mjs --dir dist/3.0.0 --version 3.0.0`（及 `--mac x64`/`--mac arm64`）校验通过；发布后 main 最终 CI run 全部必需 job 成功。最终本地收尾验证：全量单测 `3005 total / 2977 pass / 0 fail / 28 skip`，选定浏览器 E2E `29/29`，`lint` 0 error（97 条存量 warning），`prettier --check`、`deps:check`（0 违规，492 modules / 2028 dependencies）、`check:secrets`、`visual:check` 通过。真实 Harness 门禁 A–E 与 steer 下一步在临时隔离环境中真实 PASS，详见 [`docs/3x-gate-report.md`](docs/3x-gate-report.md)；可选真实 `roundtableRoles` 与 `workspaceIsolation:task` 冲突合并仅有单测/E2E/受控证据，不写成“所有可选场景均真实证明”。
 
 ---
@@ -222,7 +222,7 @@ npm run compat              # 真实 Harness 兼容回归计划（默认不调�
 - **Harness 兼容性**：本机实际检测/验证过 Codex、OpenCode、WorkBuddy、DeepSeek Harness（其他预设未安装未实跑或仅保留预设声明）。Codex 上游流式网络偶发 `Reconnecting...`/超时（恢复后可成功）；WorkBuddy 需本机登录，临时隔离环境无登录态时如实报 `not_ready`（`authStatus=ready` 可能仅按凭据文件存在判断）；DSH 未显式选模型时可能回落 `deepseek-official` 并 401（临时配置可用非敏感模型覆盖如 `deepseek-flash`）。
 - **真实门禁范围**：A–E 与 steer 下一步已在临时隔离环境真实 PASS（见 [`docs/3x-gate-report.md`](docs/3x-gate-report.md)）；可选的真实多轮 `roundtableRoles` 与真实 `workspaceIsolation:task` 文件冲突/合并未消耗额外额度实跑，仅有单测/E2E/受控证据。
 - **签名与平台实测**：Windows 安装包仅自签名测试证书（不受公共信任）；macOS 仅 ad-hoc 签名、无 Developer ID 与公证，macOS 真机未实测；Windows 沙箱/资源上限无原生机制；跨版本真实升级演练、真实用户数据副本恢复、真实断电/VM 与多小时长时 soak 仍未验证。
-- **版本与更新**：`3.0.0` 发布包早于 main 上 `5a0943b`/`89049a9` 两处健壮性小修复（不影响安全/数据/运行结果），是否发布 `3.0.1` 待定；macOS 打包版应用内更新 fail-closed 需手动替换；beta.7 及更早版本不支持验签更新，需手动安装一次 beta.8+。
+- **版本与更新**：`3.0.0` 发布包早于 main 上 `5a0943b`/`89049a9` 两处健壮性小修复（不影响安全/数据/运行结果），这些修复将随后续补丁版一起发布（当前没有 3.0.1 发布）；macOS 打包版应用内更新 fail-closed 需手动替换；beta.7 及更早版本不支持验签更新，需手动安装一次 beta.8+。
 - **界面与协作边界**：960px 等窄桌面右栏依赖最小可读缩放 90% 与滚动/平移；390px 窄屏做布局适配但非独立移动 App；`workspaceIsolation:task` 不自动删除隔离目录；审批/团队多用户/云托管不在本版本范围（详见 [`docs/team-collaboration-boundaries.md`](docs/team-collaboration-boundaries.md)）。
 
 ---
