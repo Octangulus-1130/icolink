@@ -229,7 +229,7 @@ export function atomicWriteJson(file, value, mode = 0o600, options = {}) {
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode, flag: 'wx' });
-    renameSync(tmp, file);
+    renameWithRetrySync(tmp, file);
   } catch (error) {
     try {
       unlinkSync(tmp);
@@ -237,6 +237,40 @@ export function atomicWriteJson(file, value, mode = 0o600, options = {}) {
       /* ignore cleanup */
     }
     throw error;
+  }
+}
+
+const RENAME_TRANSIENT_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** Windows 瞬时 rename 冲突的有界退避间隔（毫秒）；总计约 2.15 秒。 */
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 600, 800];
+
+function sleepSync(ms) {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(wait, 0, 0, ms);
+}
+
+/**
+ * 原子替换目标文件；仅 Windows 对瞬时 EPERM/EACCES/EBUSY 做有界重试。
+ *
+ * Windows 上后台 ACL 收紧（icacls）、杀毒扫描或索引器可能短暂占用刚写出的
+ * 临时文件或目标文件，让 rename 瞬时失败；其它平台与其它错误码保持原样，
+ * 重试耗尽后抛出原始错误，不掩盖持久权限问题。
+ */
+export function renameWithRetrySync(
+  from,
+  to,
+  { rename = renameSync, platform = process.platform, sleep = sleepSync } = {},
+) {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return rename(from, to);
+    } catch (error) {
+      const retryable = platform === 'win32' && RENAME_TRANSIENT_CODES.has(error?.code);
+      if (!retryable || attempt >= RENAME_RETRY_DELAYS_MS.length) throw error;
+      sleep(RENAME_RETRY_DELAYS_MS[attempt]);
+      attempt += 1;
+    }
   }
 }
 
