@@ -44,7 +44,7 @@ iColink 3.x 是一次围绕“多 Harness 协作更可解释、更可控、更�
 - **可选真实场景**：角色化圆桌 `roundtableRoles` 真实多轮与真实 `workspaceIsolation:task` 文件冲突/合并未消耗额外额度实跑，仅有单测/E2E/受控证据（两类能力本身已实现并有回归覆盖）。
 - **兼容性**：本机检测到 Codex/OpenCode/WorkBuddy/DeepSeek Harness；Codex 上游流式网络偶发 `Reconnecting...`/超时（重试/恢复后可成功），WorkBuddy 需本机登录（未登录时如实报 `not_ready`；临时隔离环境无登录态），DSH 需选择模型（未选模型回落 deepseek-official 可能 401）；其他预设未安装未实跑。
 - **签名/公证现状（未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），自签名不受公共信任（`Get-AuthenticodeSignature` 显示 `UnknownError`），公开分发仍需正式 OV/EV 证书或 Azure Trusted Signing；macOS 产物（`arm64`/`x64` 的 zip 与 dmg）由 CI macOS runner 构建，仅 ad-hoc 签名，无 Developer ID 签名与公证，macOS 真机未实测。
-- **发布后收尾修复说明**：`v3.0.0` tag 与已发布二进制早于 main 上随后提交的 `cleanupSimpleDir` 小修复（提交 `5a0943b`：仅修复 macOS `/var`→`/private/var` 与 Windows 8.3 短 TEMP 下简单只读自动运行结束后空临时目录清理被跳过的问题；不影响安全校验、数据或运行结果）；是否发布 3.0.1 由主人决定。
+- **发布后收尾修复说明**：`v3.0.0` tag 与已发布二进制早于 main 上随后提交的两处健壮性小修复：`5a0943b` `cleanupSimpleDir`（仅修复 macOS `/var`→`/private/var` 与 Windows 8.3 短 TEMP 下简单只读自动运行结束后空临时目录清理被跳过）与 `89049a9` `atomicWriteJson`（仅 Windows rename 的瞬时 `EPERM`/`EACCES`/`EBUSY` 有界重试，避免快速连续写入与后台 ACL 收紧/杀毒扫描冲突时草稿存储瞬时失败）；均不影响安全校验、数据或运行结果；是否发布 3.0.1 由主人决定。
 - **其他既有边界**：960px 等窄桌面右栏依赖 90% 最小缩放与滚动/平移；`workspaceIsolation: task` 不是 OS 沙箱且不自动删除隔离目录；审批/团队多用户/云托管不在本版本范围。
 
 ## 升级注意事项

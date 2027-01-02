@@ -200,7 +200,7 @@ npm test -- test/permission.test.js test/security.test.js test/security-b1-b3.te
 - **round B 更新**：真实独立复核、`relaySegments` 两跳、运行中改派、真实服务进程中断恢复闭环、steer 下一步与三 Harness 全部成功（补充攻坚 `run_TyZmutyWcFh4`，见 7.6 节）均已真实 PASS；仅可选的 F 真实圆桌角色化/task 隔离冲突合并未跑（仅单测/E2E/受控证据，额度控制），以及 WorkBuddy 本机临时环境未登录（不影响三 Harness 通过）。
 - 质量/安全/性能/静态与全量/选定 E2E 门禁全部通过；**3.x 必需真实门禁场景 A–E 及 steer 全部通过**；主人已批准并完成 3.0.0 正式发布（见下）。
 - 版本号已定为 `3.0.0`（`package.json`/`package-lock.json` 已 bump）；正式发布说明见 `docs/release-notes-3.0.0.md`，发布结果与资产校验见 `docs/3x-gate-report.md` 第 6 节；已合并推送 `main`（发布提交 `682bafa`；合并提交 `ab31fdf`）、打 annotated tag `v3.0.0`（指向 `ab31fdf`）并发布 GitHub Release（https://github.com/Octangulus-1130/icolink/releases/tag/v3.0.0 ），旧 2.5.0 资产与 Release 未动。
-- 发布后收尾（2027-01-02）：main CI 修复 `552def6`（测试数据目录/路径归一）、`5a0943b`（`cleanupSimpleDir` 真实路径清理产品 bugfix，新增 `test/simple-cleanup.test.js`）、`c60ade3`（`score-ledger` teardown 健壮性）；CI run `53208167399` 全绿；v3.0.0 macOS arm64/x64 资产（ad-hoc 签名，tag 一致代码）已补齐至 Release，共 9 个附件。如实记录：`v3.0.0` 二进制早于 `5a0943b` 小修复（仅空临时目录清理，不影响安全/数据/运行结果）；是否发布 3.0.1 由主人决定。
+- 发布后收尾（2027-01-02）：main CI 修复 `552def6`（测试数据目录/路径归一）、`5a0943b`（`cleanupSimpleDir` 真实路径清理产品 bugfix，新增 `test/simple-cleanup.test.js`）、`c60ade3`/`3ab75f7`（`score-ledger`/`security-m3-low` teardown 健壮性）、`89049a9`（`atomicWriteJson` Windows rename 瞬时冲突有界重试，新增 `test/atomic-write-retry.test.js`）；CI run `53208167399` 全绿；v3.0.0 macOS arm64/x64 资产（ad-hoc 签名，tag 一致代码）已补齐至 Release，共 9 个附件。如实记录：`v3.0.0` 二进制早于 `5a0943b` 与 `89049a9` 两处健壮性小修复（仅空临时目录清理与 Windows 瞬时 rename 重试，不影响安全/数据/运行结果）；是否发布 3.0.1 由主人决定。
 - 960px 等窄桌面右栏仍依赖现有可读缩放最小值 90% + 平移/纵向滚动策略（基线取舍）；单节点画布居中显示为既有行为。
 
 ## 修改文件清单
