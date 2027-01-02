@@ -2,7 +2,7 @@
 
 iColink 把本机已经装好的多个 AI Agent CLI（Claude Code、Codex、Gemini、Cursor Agent、OpenCode、Qwen、Ollama、Aider、Copilot、WorkBuddy、DeepSeek Harness 等）组织到同一个本地工作台里：在一个窗口里选执行者、写指令、拆计划、并行或接力协作、独立复核、汇总交付，并把过程沉淀为可解释、可恢复、可评估的运行记录。
 
-它提供桌面窗口（Electron 加载本地服务）、本地 Web 界面、CLI 与 MCP stdio 服务；业务代码零运行时依赖（只用 Node 标准库），唯一第三方依赖是桌面外壳 Electron。所有推理都发生在你本机已有的 Harness CLI 里——iColink 自己不托管模型，但会按你的操作或明确配置发出与更新检查、模型清单、转译上游等相关的网络请求。产品定位是**本地单机单用户**，不含账号体系、多用户协作或云托管。
+它提供桌面窗口（Electron 加载本地服务）、本地 Web 界面、CLI 与 MCP stdio 服务；业务代码零运行时依赖（只用 Node 标准库），唯一第三方依赖是桌面外壳 Electron。所有推理都发生在你本机已有的 Harness CLI 里——iColink 自己不托管模型，但会按你的操作或明确配置发出与更新检查、模型清单、转译上游等相关的网络请求。产品定位是**本地单用户**（单机单用户），不含账号体系、多用户协作或云托管。
 
 ---
 
@@ -184,8 +184,37 @@ npm run compat              # 真实 Harness 兼容回归计划（默认不调�
 - 报告/导出/诊断包/MCP 输出按白名单脱敏与限长；密钥只写不回显；终端/审计不记录插话正文或密钥。
 - 工作区隔离 `task` 模式是文件可见范围与冲突控制，不是 OS 沙箱；OS 沙箱与资源上限按平台能力探测（Windows 无标准机制时 `required` 返回 `sandbox_unavailable`，`prefer` 如实降级），`off` 为默认。
 - 本仓库不包含正式代码签名证书、Developer ID 或公证；更新清单签名私钥在仓库外单独保存，不进构建产物。
+- 运行 `icolink doctor` 或打开 GUI「环境体检」可只读检查凭据来源/登录状态、版本兼容、模型可用性说明、最近失败摘要与安全/资源边界；设置页可查看当前安全/资源边界并启用「推荐安全基线」（一键恢复启用前设置，不删除 `~/.icolink` 现有数据）。Windows 安装包会在开始菜单放置「icolink 命令行」快捷方式（等价于打开终端运行安装目录里的 `icolink.cmd`）。
+- 仅配置文件可改/高级项包括 `citationPolicy`、`qualityModelReview`、`auditRetentionDays`、`resourceLimits` 等；修改前请参考 [`docs/operations.md`](docs/operations.md) 与相关测试口径。
 
----
+## 网络行为
+
+本节说明实际发生的外发请求，台账唯一来源是 `src/network.js`（设置页与 `/api/state` 渲染同一份表，测试会核对代码中的网络调用点）。**推理请求由各 Agent CLI 自己发出**，iColink 不代理、不记录 CLI 的访问目标（启用协议转译时除外），也无法保证 CLI 自身行为。
+
+**本地（不出这台机器）**
+
+- `127.0.0.1:<随机端口>`：界面与本地服务的全部通信（状态、历史、上传、流式输出）；只监听回环并校验 `Host`/`Origin`。MCP 走 stdio，不占端口。
+
+**由 iColink 自己发出（离开这台机器）**
+
+| 什么时候发 | 发到哪 | 带什么 / 说明 |
+| --- | --- | --- |
+| 点「检查更新」或点「更新到 x.y.z」（下载前重新确认最新版） | `api.github.com` 的 GitHub Releases | 只读公开接口，仅固定 user-agent；不带版本、令牌或机器信息；30 秒内重复点击走缓存 |
+| 点「更新到 x.y.z」下载 | `github.com` / `codeload.github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com` | 只下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.sig` 与 `icolink-<版本>-update.zip`；先验证 Ed25519 清单签名，再核对 ZIP 哈希与包内版本，任何一步失败都不安装 |
+| 打开 Harness 的**模型列表**（或点「重新读取」），且该 Harness 用 HTTP 网关列模型 | 该 Harness 的接口地址 + `/models` | 带上该 Harness 的密钥；靠本地 help/list 子命令列模型的 Harness 不发网络请求；结果缓存 10 分钟 |
+| 使用自有 API 作为规划模型（设置里的「规划接口」）或点「测试连接」 | 你在设置里填写的 OpenAI 兼容接口地址 | 仅在拆解复杂任务、分类复杂度或测试连接时发请求；API Key 只放在请求头发给该地址，拒绝重定向，响应有上限与超时；不填 API 就不发 |
+| 该 Harness 的请求走了**协议转译**（自动判定或手动强制） | 该 Harness 的接口地址 | CLI 请求先到本机转换层，再由 iColink 转发到配置的地址；未走转译则没有这条 |
+
+启用自动检查更新时，桌面应用启动约 15 秒后静默检查一次，之后每 24 小时一次（设置页可关闭 `settings.autoCheckUpdates`）；发现新版本只提示，不自动下载或安装。应用内更新只接受签名有效、哈希与版本一致的发布；macOS 打包版更新 fail-closed（`409 update_mac_manual`），需手动下载替换。
+
+## 隐私
+
+一句话：**iColink 不在后台采集任何东西；写下的内容留在这台机器上，发出去的内容由你触发并已列在「网络行为」一节。**
+
+- **只留在本机**：会话、任务图、知识条目、工作空间快照、产物索引、黑板、审计、草稿、工作流、触发器、日志等都在 `~/.icolink`（或 `ICOLINK_HOME` 指定目录）；附件与产物在你选的工作区里；界面偏好（本地服务令牌、侧栏、上次目录）在浏览器 `localStorage`，不含输出内容；MCP 走 stdio，不监听端口。
+- **会离开本机**：只有[网络行为](#网络行为)列出的检查更新、下载更新、模型列表、规划接口与协议转译；没有遥测、崩溃上报、第三方 CDN 或字体；不会上传会话、prompt、任务标题或文件内容。
+- **需要注意**：开启协议转译时 CLI 原始请求（含 prompt）会经本机转换层发往你配置的接口地址；模型列表请求会带上该 Harness 的密钥且只用于该次 GET；转译层转发调用方凭据但不保存密钥。
+- **保留与删除**：运行记录默认保留 40 条（可调 4–500），产物索引默认 30 天（`0` = 永久，只清元数据不删文件）；删除 `~/.icolink`（或 `ICOLINK_HOME` 目录）即清掉全部应用数据，工作区里的 `.icolink/uploads` 与导出目录需单独删除；导出包含脱敏文本与原始二进制附件，分享前请自行检查。
 
 ## 已知限制与诚实说明
 
